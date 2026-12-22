@@ -1647,7 +1647,7 @@ function bindEvents(): void {
   document.querySelector("#btn-reset-theme")?.addEventListener("click", () => {
     visualTheme.displayMode = "light";
     visualTheme.font = "system";
-    applyPreset("apple");
+    applyPreset("studio");
     openColorPicker = null;
     render();
   });

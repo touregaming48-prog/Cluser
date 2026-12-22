@@ -26,51 +26,51 @@ export interface VisualThemeConfig {
 
 export const FONT_STACKS: Record<FontChoice, { label: string; stack: string }> = {
   system: {
-    label: "SF Pro / Système",
+    label: "Système (Natifs)",
     stack: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", sans-serif',
   },
   inter: {
-    label: "Inter / Geometric",
+    label: "Géométrique",
     stack: '"Inter", "Helvetica Neue", -apple-system, BlinkMacSystemFont, sans-serif',
   },
   mono: {
-    label: "SF Mono / Code",
+    label: "Monospace",
     stack: '"SF Mono", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace',
   },
   serif: {
-    label: "New York / Editorial",
+    label: "Éditorial",
     stack: '"New York", "Iowan Old Style", Georgia, serif',
   },
 };
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
-    id: "apple",
-    name: "Apple Minimal",
+    id: "studio",
+    name: "Studio",
     light: { accent: "#111113", background: "#F7F7F8", foreground: "#111113" },
     dark: { accent: "#F5F5F7", background: "#0C0C0D", foreground: "#F5F5F7" },
   },
   {
-    id: "chatgpt-gold",
-    name: "ChatGPT Gold",
+    id: "velvet-gold",
+    name: "Velvet Gold",
     light: { accent: "#D97706", background: "#FAF8F5", foreground: "#1A1412" },
     dark: { accent: "#F6C543", background: "#14080A", foreground: "#F5EFEA" },
   },
   {
-    id: "cursor",
-    name: "Cursor Slate",
+    id: "nordic-slate",
+    name: "Nordic Slate",
     light: { accent: "#2563EB", background: "#F5F7FA", foreground: "#0F172A" },
     dark: { accent: "#60A5FA", background: "#0E1117", foreground: "#E6EDF3" },
   },
   {
-    id: "bevel",
-    name: "Bevel Sage",
+    id: "mineral-sage",
+    name: "Mineral Sage",
     light: { accent: "#059669", background: "#F4F7F5", foreground: "#101F18" },
     dark: { accent: "#34D399", background: "#0B1310", foreground: "#ECFDF5" },
   },
   {
-    id: "uber",
-    name: "Uber Matte",
+    id: "carbon-mono",
+    name: "Carbon Mono",
     light: { accent: "#000000", background: "#FFFFFF", foreground: "#000000" },
     dark: { accent: "#FFFFFF", background: "#000000", foreground: "#FFFFFF" },
   },
@@ -89,19 +89,29 @@ export function getPresetPalette(presetId: string, mode: DisplayMode): ThemePale
 export function loadVisualTheme(): VisualThemeConfig {
   const fallbackMode: DisplayMode =
     localStorage.getItem("noname_theme") === "dark" ? "dark" : "light";
-  const pal = getPresetPalette("apple", fallbackMode);
+  const pal = getPresetPalette("studio", fallbackMode);
   const defaults: VisualThemeConfig = {
     displayMode: fallbackMode,
-    presetId: "apple",
+    presetId: "studio",
     accent: pal.accent,
     background: pal.background,
     foreground: pal.foreground,
     font: "system",
   };
+  const legacyMap: Record<string, string> = {
+    apple: "studio",
+    "chatgpt-gold": "velvet-gold",
+    cursor: "nordic-slate",
+    bevel: "mineral-sage",
+    uber: "carbon-mono",
+  };
   try {
     const raw = localStorage.getItem("noname_visual_theme");
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<VisualThemeConfig>;
+      if (parsed.presetId && legacyMap[parsed.presetId]) {
+        parsed.presetId = legacyMap[parsed.presetId];
+      }
       return { ...defaults, ...parsed };
     }
   } catch {
