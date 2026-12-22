@@ -73,7 +73,7 @@ flowchart TD
 
 ### File B (Dev 2 — `app/`)
 
-- [ ] **B1 — Init Tauri v2 + Dashboard** (`feat/b1-tauri-init`)
+- [x] **B1 — Init Tauri v2 + Dashboard + Page Prompt** (`feat/b1-tauri-init`)
   - Initialiser le projet Tauri v2 + Vite + TypeScript dans `app/` (`src-tauri/` + `src/`).
   - Construire le Dashboard de base : statut MCP, flux des actions en direct, bouton Pause / Stop (testé avec de fausses données basées sur `protocol/ipc-events.ts`).
   - **Critère de fin :** `npm run tauri dev` lance l'app proprement sans erreur.
