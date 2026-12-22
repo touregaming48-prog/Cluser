@@ -6,9 +6,11 @@
 //! - [x] A2 : `click_point`, `type_text` (Unicode), `press_hotkey`, `scroll` via `SendInput` (DPI-aware).
 //! - [x] A5 : gestion des bureaux virtuels Windows (`manage_desktop` : `create`, `list`, `switch`, `close`)
 //!   + point d'extension documenté pour l'écran virtuel isolé IDD (V1.1/V2).
+//! - [x] A6 : opti navigateur Web (Chrome/Edge/Firefox/Brave) + capture de zone GDI ciblée (`capture_region`).
 
 use crate::{
-    format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter, ScrollDirection,
+    encode_base64, format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter,
+    RegionCapture, ScrollDirection, MAX_REGION_CAPTURE_DIM,
 };
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
 use std::sync::Once;
@@ -16,6 +18,10 @@ use std::thread;
 use std::time::Duration;
 use windows::core::{BSTR, PCWSTR};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HGLOBAL, RECT};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -717,6 +723,73 @@ fn list_windows_desktops() -> Vec<DesktopInfo> {
     desktops
 }
 
+/// Nombre maximal de nœuds texte décoratifs conservés sur les pages web (priorité aux contrôles interactifs).
+const MAX_BROWSER_TEXT_NODES: usize = 30;
+
+/// Détecte si la fenêtre active est un navigateur Web majeur.
+pub(crate) fn is_browser_window(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    [
+        "google chrome",
+        "microsoft edge",
+        "brave",
+        "mozilla firefox",
+        "opera",
+        "vivaldi",
+        "arc",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+/// Compacte les nœuds d'un navigateur : conserve tous les éléments interactifs/structurels et
+/// plafonne les nœuds `Text` décoratifs pour éviter de saturer le budget tokens sur YouTube/GitHub.
+pub(crate) fn compact_browser_nodes(nodes: Vec<UiNode>) -> Vec<UiNode> {
+    let mut text_kept = 0usize;
+    let mut out = Vec::with_capacity(nodes.len());
+    for mut node in nodes {
+        if node.role == UiRole::Text {
+            if text_kept >= MAX_BROWSER_TEXT_NODES {
+                continue;
+            }
+            text_kept += 1;
+        }
+        node.id = out.len() as u32 + 1;
+        out.push(node);
+    }
+    out
+}
+
+/// Emballe des pixels BGR 24-bit top-down (lignes alignées sur 4 octets) dans un fichier BMP standard.
+pub(crate) fn build_bmp_24(width: u32, height: u32, top_down_bgr_padded: &[u8]) -> Vec<u8> {
+    let file_header_size = 14u32;
+    let info_header_size = 40u32;
+    let pixel_offset = file_header_size + info_header_size;
+    let file_size = pixel_offset + top_down_bgr_padded.len() as u32;
+
+    let mut bmp = Vec::with_capacity(file_size as usize);
+    // En-tête BITMAPFILEHEADER (14 octets)
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&file_size.to_le_bytes());
+    bmp.extend_from_slice(&0u16.to_le_bytes());
+    bmp.extend_from_slice(&0u16.to_le_bytes());
+    bmp.extend_from_slice(&pixel_offset.to_le_bytes());
+    // En-tête BITMAPINFOHEADER (40 octets, height négatif = top-down)
+    bmp.extend_from_slice(&info_header_size.to_le_bytes());
+    bmp.extend_from_slice(&(width as i32).to_le_bytes());
+    bmp.extend_from_slice(&(-(height as i32)).to_le_bytes());
+    bmp.extend_from_slice(&1u16.to_le_bytes()); // planes
+    bmp.extend_from_slice(&24u16.to_le_bytes()); // bpp
+    bmp.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    bmp.extend_from_slice(&(top_down_bgr_padded.len() as u32).to_le_bytes());
+    bmp.extend_from_slice(&0i32.to_le_bytes());
+    bmp.extend_from_slice(&0i32.to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(top_down_bgr_padded);
+    bmp
+}
+
 struct Walk {
     max_depth: usize,
     nodes: Vec<UiNode>,
@@ -822,17 +895,30 @@ impl OsAdapter for WindowsAdapter {
                     h: 0,
                 });
 
+            let browser = is_browser_window(&window_title);
+            let effective_depth = if browser {
+                max_depth.max(16)
+            } else {
+                max_depth.max(1)
+            };
+
             let mut walk = Walk {
-                max_depth: max_depth.max(1),
+                max_depth: effective_depth,
                 nodes: Vec::new(),
             };
             walk.visit_children(&root, 1);
+
+            let nodes = if browser {
+                compact_browser_nodes(walk.nodes)
+            } else {
+                walk.nodes
+            };
 
             Ok(UiSnapshot {
                 window_id: format!("hwnd-{:x}", hwnd.0 as usize),
                 window_title: truncate_chars(&window_title, MAX_NAME_CHARS),
                 bounds,
-                nodes: walk.nodes,
+                nodes,
             })
         }
     }
@@ -989,6 +1075,101 @@ impl OsAdapter for WindowsAdapter {
                 Ok(format_desktop_list(&list_windows_desktops()))
             }
         }
+    }
+
+    fn capture_region(&mut self, region: Rect) -> Result<RegionCapture, String> {
+        if region.w == 0 || region.h == 0 {
+            return Err("Zone de capture invalide (largeur/hauteur nulle)".into());
+        }
+        if region.w > MAX_REGION_CAPTURE_DIM || region.h > MAX_REGION_CAPTURE_DIM {
+            return Err(format!(
+                "Zone trop grande ({}x{}) : max {}x{} px (pas de screenshot plein écran)",
+                region.w, region.h, MAX_REGION_CAPTURE_DIM, MAX_REGION_CAPTURE_DIM
+            ));
+        }
+        ensure_dpi_aware();
+
+        let w = region.w as i32;
+        let h = region.h as i32;
+        let row_stride = (region.w * 3).div_ceil(4) * 4;
+        let mut pixels = vec![0u8; (row_stride * region.h) as usize];
+
+        unsafe {
+            let screen_dc = GetDC(None);
+            if screen_dc.is_invalid() {
+                return Err("Impossible d'obtenir le DC écran (GetDC)".into());
+            }
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            if mem_dc.is_invalid() {
+                ReleaseDC(None, screen_dc);
+                return Err("Impossible de créer le DC mémoire (CreateCompatibleDC)".into());
+            }
+            let hbm = CreateCompatibleBitmap(screen_dc, w, h);
+            if hbm.is_invalid() {
+                let _ = DeleteDC(mem_dc);
+                ReleaseDC(None, screen_dc);
+                return Err("Impossible de créer le bitmap (CreateCompatibleBitmap)".into());
+            }
+            let old = SelectObject(mem_dc, hbm.into());
+            let blt_res = BitBlt(
+                mem_dc,
+                0,
+                0,
+                w,
+                h,
+                Some(screen_dc),
+                region.x,
+                region.y,
+                SRCCOPY,
+            );
+
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down
+                    biPlanes: 1,
+                    biBitCount: 24,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            let lines = if blt_res.is_ok() {
+                GetDIBits(
+                    mem_dc,
+                    hbm,
+                    0,
+                    region.h,
+                    Some(pixels.as_mut_ptr() as *mut _),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                )
+            } else {
+                0
+            };
+
+            SelectObject(mem_dc, old);
+            let _ = DeleteObject(hbm.into());
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(None, screen_dc);
+
+            if let Err(e) = blt_res {
+                return Err(format!("BitBlt a échoué : {e}"));
+            }
+            if lines == 0 {
+                return Err("GetDIBits n'a retourné aucune ligne".into());
+            }
+        }
+
+        let bmp = build_bmp_24(region.w, region.h, &pixels);
+        Ok(RegionCapture {
+            mime_type: "image/bmp".into(),
+            width: region.w,
+            height: region.h,
+            base64_data: encode_base64(&bmp),
+        })
     }
 }
 
@@ -1222,6 +1403,89 @@ mod tests {
         assert_eq!(resolve_desktop_index(&desktops, "1"), Some(0));
         assert_eq!(resolve_desktop_index(&desktops, "bureau ia"), Some(1));
         assert_eq!(resolve_desktop_index(&desktops, "inconnu"), None);
+    }
+
+    #[test]
+    fn is_browser_window_detects_major_browsers() {
+        assert!(is_browser_window("YouTube - Google Chrome"));
+        assert!(is_browser_window("GitHub - Microsoft Edge"));
+        assert!(is_browser_window("Docs — Mozilla Firefox"));
+        assert!(is_browser_window("Dashboard - Brave"));
+        assert!(!is_browser_window("Sans titre – Bloc-notes"));
+    }
+
+    #[test]
+    fn compact_browser_nodes_caps_text_and_keeps_interactive() {
+        let mut nodes = Vec::new();
+        for i in 1..=50 {
+            nodes.push(UiNode {
+                id: i,
+                role: UiRole::Text,
+                name: format!("Texte {i}"),
+                value: None,
+                enabled: true,
+                focused: false,
+                bounds: Rect {
+                    x: 0,
+                    y: i as i32 * 10,
+                    w: 100,
+                    h: 16,
+                },
+            });
+        }
+        nodes.push(UiNode {
+            id: 51,
+            role: UiRole::Btn,
+            name: "Rechercher".into(),
+            value: None,
+            enabled: true,
+            focused: false,
+            bounds: Rect {
+                x: 200,
+                y: 10,
+                w: 80,
+                h: 30,
+            },
+        });
+        let compacted = compact_browser_nodes(nodes);
+        assert_eq!(compacted.len(), MAX_BROWSER_TEXT_NODES + 1);
+        assert_eq!(compacted.last().unwrap().name, "Rechercher");
+        assert_eq!(
+            compacted.last().unwrap().id,
+            (MAX_BROWSER_TEXT_NODES + 1) as u32
+        );
+    }
+
+    #[test]
+    fn build_bmp_24_produces_valid_header() {
+        let raw = vec![0x11, 0x22, 0x33, 0x00]; // 1x1 BGR + 1 octet padding
+        let bmp = build_bmp_24(1, 1, &raw);
+        assert_eq!(&bmp[0..2], b"BM");
+        assert_eq!(bmp.len(), 58);
+        assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54);
+        assert_eq!(i32::from_le_bytes(bmp[18..22].try_into().unwrap()), 1);
+        assert_eq!(i32::from_le_bytes(bmp[22..26].try_into().unwrap()), -1);
+    }
+
+    #[test]
+    fn capture_region_rejects_empty_or_oversized_regions() {
+        let mut adapter = WindowsAdapter::default();
+        assert!(adapter
+            .capture_region(Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 10
+            })
+            .is_err());
+        assert!(adapter
+            .capture_region(Rect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080
+            })
+            .is_err());
     }
 
     #[test]

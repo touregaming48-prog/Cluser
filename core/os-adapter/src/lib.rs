@@ -54,6 +54,42 @@ pub fn format_desktop_list(desktops: &[DesktopInfo]) -> String {
     out
 }
 
+/// Taille maximale autorisée par côté pour une capture de zone ciblée (anti screenshot plein écran).
+pub const MAX_REGION_CAPTURE_DIM: u32 = 640;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionCapture {
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub base64_data: String,
+}
+
+/// Encodage Base64 RFC 4648 sans dépendance externe.
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 /// Contrat unique implémenté par chaque OS (Windows en priorité, macOS ensuite, Mock pour tests).
 pub trait OsAdapter {
     fn snapshot_active_window(&mut self, max_depth: usize) -> Result<UiSnapshot, String>;
@@ -81,5 +117,25 @@ pub trait OsAdapter {
     ) -> Result<String, String> {
         let _ = (action, desktop_id);
         Err("manage_desktop not supported on this platform yet".into())
+    }
+
+    fn capture_region(&mut self, region: Rect) -> Result<RegionCapture, String> {
+        let _ = region;
+        Err("capture_region not supported on this platform yet".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_base64_matches_rfc4648() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(encode_base64(b"BM"), "Qk0=");
     }
 }

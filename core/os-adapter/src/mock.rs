@@ -1,5 +1,6 @@
 use crate::{
-    format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter, ScrollDirection,
+    encode_base64, format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter,
+    RegionCapture, ScrollDirection, MAX_REGION_CAPTURE_DIM,
 };
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
 
@@ -206,5 +207,23 @@ impl OsAdapter for MockAdapter {
                 Ok(format_desktop_list(&self.desktops))
             }
         }
+    }
+
+    fn capture_region(&mut self, region: Rect) -> Result<RegionCapture, String> {
+        if region.w == 0 || region.h == 0 {
+            return Err("Zone de capture invalide (largeur/hauteur nulle)".into());
+        }
+        if region.w > MAX_REGION_CAPTURE_DIM || region.h > MAX_REGION_CAPTURE_DIM {
+            return Err(format!(
+                "Zone trop grande ({}x{}) : max {}x{} px (pas de screenshot plein écran)",
+                region.w, region.h, MAX_REGION_CAPTURE_DIM, MAX_REGION_CAPTURE_DIM
+            ));
+        }
+        Ok(RegionCapture {
+            mime_type: "image/bmp".into(),
+            width: region.w,
+            height: region.h,
+            base64_data: encode_base64(b"BMmock"),
+        })
     }
 }

@@ -4,7 +4,7 @@ use ipc::{IpcClient, DEFAULT_IPC_URL, DEFAULT_PERMISSION_TIMEOUT};
 use noname_os_adapter::mock::MockAdapter;
 use noname_os_adapter::{DesktopAction, MouseButton, OsAdapter, ScrollDirection};
 use noname_protocol::{
-    estimate_tokens, estimate_tokens_saved, format_compact, format_delta, stabilize_ids,
+    estimate_tokens, estimate_tokens_saved, format_compact, format_delta, stabilize_ids, Rect,
     UiSnapshot, SCREENSHOT_BASELINE_TOKENS,
 };
 use serde_json::{json, Value};
@@ -183,24 +183,104 @@ impl ServerState {
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 let max_depth = args.get("max_depth").and_then(Value::as_u64).unwrap_or(8) as usize;
+                let filter = args
+                    .get("filter")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let mut snap = self.adapter.snapshot_active_window(max_depth)?;
                 if let Some(prev) = &self.last_snapshot {
                     stabilize_ids(prev, &mut snap);
                 }
-                let rendered = match (&self.last_snapshot, diff_only) {
-                    (Some(prev), true) => format_delta(prev, &snap),
-                    _ => format_compact(&snap),
+                let rendered = if let Some(q) = filter {
+                    let ql = q.to_lowercase();
+                    let filtered = UiSnapshot {
+                        window_id: snap.window_id.clone(),
+                        window_title: snap.window_title.clone(),
+                        bounds: snap.bounds,
+                        nodes: snap
+                            .nodes
+                            .iter()
+                            .filter(|n| {
+                                n.focused
+                                    || n.name.to_lowercase().contains(&ql)
+                                    || n.value
+                                        .as_deref()
+                                        .is_some_and(|v| v.to_lowercase().contains(&ql))
+                                    || n.role.as_short().contains(&ql)
+                            })
+                            .cloned()
+                            .collect(),
+                    };
+                    format!("FILTER \"{q}\"\n{}", format_compact(&filtered))
+                } else {
+                    match (&self.last_snapshot, diff_only) {
+                        (Some(prev), true) => format_delta(prev, &snap),
+                        _ => format_compact(&snap),
+                    }
                 };
                 let est = estimate_tokens(&rendered);
                 let saved = estimate_tokens_saved(est);
-                let summary = format!(
-                    "Snapshot \"{}\" ({} nœuds)",
-                    snap.window_title,
-                    snap.nodes.len()
-                );
+                let summary = match filter {
+                    Some(q) => format!(
+                        "Snapshot filtré \"{q}\" sur \"{}\" ({} nœuds)",
+                        snap.window_title,
+                        snap.nodes.len()
+                    ),
+                    None => format!(
+                        "Snapshot \"{}\" ({} nœuds)",
+                        snap.window_title,
+                        snap.nodes.len()
+                    ),
+                };
                 self.ipc.emit_action_log("get_ui_tree", &summary, est);
                 self.last_snapshot = Some(snap);
                 Ok(format!("{rendered}\n[tokens≈{est}, saved≈{saved}]"))
+            }
+            "get_region_screenshot" => {
+                let region =
+                    if let Some(id) = args.get("id").and_then(Value::as_u64) {
+                        let id = id as u32;
+                        let snap = match &self.last_snapshot {
+                            Some(s) => s.clone(),
+                            None => self.adapter.snapshot_active_window(8)?,
+                        };
+                        let node = snap.nodes.iter().find(|n| n.id == id).ok_or_else(|| {
+                            format!("Element id={id} not found in current UI tree")
+                        })?;
+                        node.bounds
+                    } else {
+                        let x = args.get("x").and_then(Value::as_i64).ok_or_else(|| {
+                            "Missing required field: id or (x, y, w, h)".to_string()
+                        })? as i32;
+                        let y = args
+                            .get("y")
+                            .and_then(Value::as_i64)
+                            .ok_or_else(|| "Missing required integer field: y".to_string())?
+                            as i32;
+                        let w = args
+                            .get("w")
+                            .and_then(Value::as_u64)
+                            .ok_or_else(|| "Missing required integer field: w".to_string())?
+                            as u32;
+                        let h = args
+                            .get("h")
+                            .and_then(Value::as_u64)
+                            .ok_or_else(|| "Missing required integer field: h".to_string())?
+                            as u32;
+                        Rect { x, y, w, h }
+                    };
+                let cap = self.adapter.capture_region(region)?;
+                let summary = format!(
+                    "Capture zone {}x{} ({},{})",
+                    cap.width, cap.height, region.x, region.y
+                );
+                self.ipc
+                    .emit_action_log("get_region_screenshot", &summary, 250);
+                Ok(format!(
+                    "REGION {}x{} {}\ndata:{};base64,{}",
+                    cap.width, cap.height, cap.mime_type, cap.mime_type, cap.base64_data
+                ))
             }
             "click_element" => {
                 let id = args
@@ -968,5 +1048,42 @@ mod tests {
         assert!(err.contains("refusée"));
 
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn get_ui_tree_filter_reduces_output_while_keeping_clickable_ids() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+        let filtered = state
+            .handle_tool_call("get_ui_tree", &json!({ "filter": "enregistrer" }))
+            .expect("filtered snapshot");
+        assert!(filtered.contains("FILTER \"enregistrer\""));
+        assert!(filtered.contains("[2] btn \"Enregistrer\""));
+
+        // Clicking id=2 must still work because full snapshot is preserved in last_snapshot.
+        let clicked = state
+            .handle_tool_call("click_element", &json!({ "id": 2 }))
+            .expect("click filtered id");
+        assert!(clicked.contains("Clicked [2] \"Enregistrer\""));
+    }
+
+    #[test]
+    fn get_region_screenshot_captures_node_and_rejects_oversized() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+        state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .expect("snapshot");
+        let cap = state
+            .handle_tool_call("get_region_screenshot", &json!({ "id": 2 }))
+            .expect("capture node");
+        assert!(cap.contains("REGION 100x32 image/bmp"));
+        assert!(cap.contains("data:image/bmp;base64,"));
+
+        let err = state
+            .handle_tool_call(
+                "get_region_screenshot",
+                &json!({ "x": 0, "y": 0, "w": 1920, "h": 1080 }),
+            )
+            .expect_err("full screen capture must be rejected");
+        assert!(err.contains("Zone trop grande"));
     }
 }

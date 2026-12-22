@@ -33,8 +33,8 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ Base v0.1 posée | Valider les 8 outils MCP et types IPC avec le collaborateur |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **A1 → A5 terminés** (Windows UIA, `SendInput`, `launch_app`, bureaux virtuels `manage_desktop`) | **A6** : opti navigateur Web + fallback capture zone |
-| `core/mcp-server` | Dev 1 | ✅ **SYNC 1 + A3 + A4 + A5 terminés** (tous les 8 outils MCP branchés + gardien sécurité) | **A6** : `get_region_screenshot` ciblé + SYNC 3 |
+| `core/os-adapter` | Dev 1 | ✅ **File A complète (A1 → A6)** (Windows UIA + opti navigateur, `SendInput`, `launch_app`, bureaux virtuels, capture zone GDI) | Prêt pour SYNC 3 (test PC propre) & Release V1 |
+| `core/mcp-server` | Dev 1 | ✅ **File A complète (SYNC 1 + A3 → A6)** (8 outils MCP + `get_ui_tree(filter)` + `get_region_screenshot` fallback + sécurité) | SYNC 3 (packaging sidecar + test bout-en-bout) & Release V1 |
 | `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
@@ -50,6 +50,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Elies / Dev 1 (`feat/a6-browser-and-fallback`)
+- **Fait — 🎉 File A (`A1 → A6`) 100 % terminée :**
+  - **Opti Navigateur Web** (`core/os-adapter/src/windows.rs`) : détection des navigateurs majeurs (Chrome/Edge/Firefox/Brave/Opera/Vivaldi/Arc), profondeur UIA relevée (`max(16)`) pour atteindre les contrôles DOM et plafonnement des textes décoratifs (`30`) afin que les boutons/liens/champs ne soient plus noyés (aligné avec le retour YouTube de Drissa).
+  - **`get_ui_tree(filter)`** (`core/mcp-server/src/main.rs`) : filtrage insensible à la casse par nom/valeur/rôle (en gardant le snapshot complet en cache pour que `click_element(id)` reste valide), aligné avec la convention macOS `afb3ce1` de Drissa.
+  - **Fallback vision ciblé (`get_region_screenshot`)** : capture Win32 GDI 24-bit BMP + encodeur Base64 RFC 4648 sans dépendance externe (`core/os-adapter/src/lib.rs`, `windows.rs`, `mock.rs`), **plafonnée à `640×640` px** pour interdire toute capture plein écran en boucle.
+  - Tests : **37/37 passés** (`15/15` `noname-mcp-server`, `18/18` `noname-os-adapter`, `4/4` `noname-protocol`), **0 warning `clippy`** sur tout le workspace + capture GDI `32×32` validée en réel sur Windows 11 (`1920×1080` bien bloqué).
+- **Décisions / Changements de contrat :** Aucun changement unilatéral dans `protocol/` ni `app/` (à valider à deux avec Drissa pour déclarer formellement `filter` et `get_region_screenshot` dans `protocol/mcp-tools.json`).
+- **Prochaine étape :** Merge PR A6, puis **SYNC 3** (test bout-en-bout sur PC Windows propre + packaging sidecar `app/` + Release V1).
 
 ### 2026-12-22 — Elies / Dev 1 (`feat/a5-windows-desktop`)
 - **Fait :**
