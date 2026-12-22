@@ -41,6 +41,7 @@ interface AiPromptResponse {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  api_calls: number;
   traces: Array<{ tool: string; summary: string; tokens: number }>;
 }
 
@@ -503,10 +504,10 @@ function totalCostToday(): number {
   return Object.values(usageStore.byProvider).reduce((sum, p) => sum + p.estimatedUsd, 0);
 }
 
-function recordUsage(model: ModelMeta, inputTok: number, outputTok: number): void {
+function recordUsage(model: ModelMeta, inputTok: number, outputTok: number, apiCalls = 1): void {
   const total = inputTok + outputTok;
   const entry = usageStore.byProvider[model.provider];
-  entry.calls += 1;
+  entry.calls += Math.max(1, apiCalls);
   entry.inputTokens += inputTok;
   entry.outputTokens += outputTok;
   entry.totalTokens += total;
@@ -608,7 +609,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
             "Tu es l'agent desktop NoNameProject. Exécute directement la demande de l'utilisateur avec tes outils (launch_app, get_ui_tree, click_element, type_text, press_hotkey, wait_ms) sans jamais utiliser de captures d'écran.",
         },
       });
-      recordUsage(model, resp.input_tokens, resp.output_tokens);
+      recordUsage(model, resp.input_tokens, resp.output_tokens, resp.api_calls);
       pushActionLog("ai_prompt", `${model.name} · ${text.slice(0, 40)}`, resp.total_tokens);
       const displayTraces = [
         ...resp.traces.map((tr) => ({ tool: tr.tool, tokens: tr.tokens })),

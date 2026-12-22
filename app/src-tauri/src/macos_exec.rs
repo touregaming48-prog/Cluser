@@ -44,6 +44,8 @@ impl DesktopExecutor {
 
     fn show_cursor(&self, x: f64, y: f64, label: &str, bounds: Option<UiRect>) {
         if let Some(overlay) = self.app.get_webview_window("overlay") {
+            let _ = overlay.set_visible_on_all_workspaces(true);
+            let _ = overlay.set_always_on_top(true);
             let _ = overlay.show();
             let _ = overlay.set_ignore_cursor_events(true);
         }

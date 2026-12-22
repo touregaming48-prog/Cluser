@@ -75,6 +75,8 @@ fn configure_overlay_window(app: &AppHandle) -> Result<ScreenSize, String> {
         logical_h = (size.height as f64) / scale;
     }
 
+    let _ = overlay.set_visible_on_all_workspaces(true);
+    let _ = overlay.set_always_on_top(true);
     let _ = overlay.set_ignore_cursor_events(true);
 
     Ok(ScreenSize {
@@ -172,7 +174,9 @@ fn set_overlay_visible(app: AppHandle, visible: bool) -> Result<bool, String> {
 
     if visible {
         overlay.show().map_err(|e| e.to_string())?;
-        let _ = overlay.set_ignore_cursor_events(true);
+        let _ = overlay.set_visible_on_all_workspaces(true);
+    let _ = overlay.set_always_on_top(true);
+    let _ = overlay.set_ignore_cursor_events(true);
     } else {
         let _ = app.emit_to("overlay", "ai-cursor-hide", ());
         overlay.hide().map_err(|e| e.to_string())?;
@@ -185,7 +189,9 @@ fn emit_cursor_move(app: AppHandle, payload: CursorMovePayload) -> Result<(), St
     let _ = configure_overlay_window(&app)?;
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.show();
-        let _ = overlay.set_ignore_cursor_events(true);
+        let _ = overlay.set_visible_on_all_workspaces(true);
+    let _ = overlay.set_always_on_top(true);
+    let _ = overlay.set_ignore_cursor_events(true);
     }
     app.emit_to("overlay", "ai-cursor-move", payload)
         .map_err(|e| e.to_string())
@@ -204,7 +210,9 @@ fn run_cursor_demo(app: AppHandle, state: State<SharedState>) -> Result<(), Stri
     let screen = configure_overlay_window(&app)?;
     if let Some(overlay) = app.get_webview_window("overlay") {
         overlay.show().map_err(|e| e.to_string())?;
-        let _ = overlay.set_ignore_cursor_events(true);
+        let _ = overlay.set_visible_on_all_workspaces(true);
+    let _ = overlay.set_always_on_top(true);
+    let _ = overlay.set_ignore_cursor_events(true);
     }
 
     let w = screen.width;
