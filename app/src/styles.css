@@ -1261,6 +1261,52 @@ body,
   }
 }
 
+/* ───────── Debug Logs Console in Activity ───────── */
+.debug-console {
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  padding: 12px 16px;
+  background: var(--bg-sidebar);
+  max-height: 220px;
+  overflow-y: auto;
+  user-select: text;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.debug-line {
+  display: grid;
+  grid-template-columns: 60px 52px 1fr;
+  gap: 10px;
+  align-items: baseline;
+}
+
+.debug-lvl {
+  font-weight: 600;
+  font-size: 10.5px;
+}
+
+.debug-lvl.ERROR {
+  color: var(--danger-text);
+}
+
+.debug-lvl.WARN {
+  color: var(--dot-pause);
+}
+
+.debug-lvl.OK,
+.debug-lvl.DONE {
+  color: var(--dot-ok);
+}
+
+.debug-lvl.TOOL,
+.debug-lvl.API,
+.debug-lvl.INFO {
+  color: var(--text-secondary);
+}
+
 /* ───────── Prompt Page (ChatGPT × Apple × Cursor) ───────── */
 .prompt-shell {
   display: flex;

@@ -304,7 +304,14 @@ let lastCursorPos: { x: number; y: number; label: string } = { x: 0, y: 0, label
 let draftPrompt = "";
 let stepCursor = 0;
 let msgSeq = 1;
+interface DebugLogLine {
+  timestamp: number;
+  level: string;
+  message: string;
+}
+
 let logs: ActionLogEvent[] = [];
+let debugLogs: DebugLogLine[] = [];
 let auditLog: PermissionAuditEntry[] = [];
 let messages: ChatMessage[] = [];
 let runtimeInfo: AppStatus = {
@@ -902,7 +909,7 @@ function renderActivityPage(): string {
       </div>
     </section>
 
-    <section class="surface-card">
+    <section class="surface-card" style="min-height: 180px;">
       <div class="card-header">
         <span class="card-title">${dict.activity.feedTitle}</span>
         <div class="actions-bar">
@@ -932,6 +939,32 @@ function renderActivityPage(): string {
             )
             .join("")}
         </ul>`
+      }
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">Logs techniques (Debug)</span>
+        <div class="actions-bar">
+          ${debugLogs.length > 0 ? `<button id="btn-copy-debug" class="text-btn">${copiedKey === "debug" ? "Copié !" : "Copier logs"}</button>` : ""}
+          ${debugLogs.length > 0 ? `<button id="btn-clear-debug" class="text-btn">${dict.activity.clear}</button>` : ""}
+        </div>
+      </div>
+      ${
+        debugLogs.length === 0
+          ? `<div class="empty-state" style="padding: 18px;"><p class="empty-sub">Les appels API, temps en ms, arguments d'outils et erreurs apparaîtront ici en direct.</p></div>`
+          : `<div class="debug-console">
+              ${debugLogs
+                .map(
+                  (d) => `
+                <div class="debug-line">
+                  <span class="feed-time">${formatTime(d.timestamp)}</span>
+                  <span class="debug-lvl ${escapeHtml(d.level)}">${escapeHtml(d.level)}</span>
+                  <span>${escapeHtml(d.message)}</span>
+                </div>`
+                )
+                .join("")}
+            </div>`
       }
     </section>
   `;
@@ -2062,6 +2095,30 @@ function bindEvents(): void {
     render();
   });
 
+  document.querySelector("#btn-clear-debug")?.addEventListener("click", () => {
+    debugLogs = [];
+    render();
+  });
+
+  document.querySelector("#btn-copy-debug")?.addEventListener("click", async () => {
+    const text = debugLogs
+      .map((d) => `[${formatTime(d.timestamp)}] [${d.level}] ${d.message}`)
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      copiedKey = "debug";
+      render();
+      setTimeout(() => {
+        if (copiedKey === "debug") {
+          copiedKey = null;
+          render();
+        }
+      }, 1500);
+    } catch {
+      // ignore
+    }
+  });
+
   // Mode segmented control
   document.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2235,6 +2292,20 @@ async function bootstrap(): Promise<void> {
       };
       pushActionLog("cursor_move", `${label} (${lastCursorPos.x}, ${lastCursorPos.y})`, 18);
       render();
+    });
+
+    await listen<{ level: string; message: string }>("agent-debug-log", (event) => {
+      debugLogs = [
+        ...debugLogs.slice(-149),
+        {
+          timestamp: Date.now(),
+          level: event.payload.level,
+          message: event.payload.message,
+        },
+      ];
+      if (activeTab === "activity") {
+        render();
+      }
     });
 
     await listen<string>("agent-status", (event) => {

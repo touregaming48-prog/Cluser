@@ -266,7 +266,7 @@ if (procs.length === 0) {
   const keepRoles = new Set([
     "AXButton", "AXTextField", "AXSearchField", "AXTextArea",
     "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTabButton",
-    "AXMenuButton", "AXLink", "AXComboBox"
+    "AXMenuButton", "AXLink", "AXComboBox", "AXHeading"
   ]);
   function shortRole(r) {
     if (r === "AXButton" || r === "AXMenuButton" || r === "AXPopUpButton") return "btn";
@@ -276,10 +276,11 @@ if (procs.length === 0) {
     if (r === "AXRadioButton") return "radio";
     if (r === "AXTabButton") return "tab";
     if (r === "AXLink") return "link";
+    if (r === "AXHeading") return "link";
     return "other";
   }
   function walk(el, depth) {
-    if (depth > 6 || nodes.length >= 60) return;
+    if (depth > 16 || nodes.length >= 55) return;
     let role = "";
     try { role = el.role(); } catch (e) { return; }
     if (keepRoles.has(role)) {
@@ -310,7 +311,7 @@ if (procs.length === 0) {
     }
     let children = [];
     try { children = el.uiElements(); } catch (e) { return; }
-    for (let i = 0; i < children.length && nodes.length < 60; i++) {
+    for (let i = 0; i < children.length && nodes.length < 55; i++) {
       walk(children[i], depth + 1);
     }
   }

@@ -1,10 +1,27 @@
 use crate::macos_exec::DesktopExecutor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+
+fn emit_debug_log(app: &AppHandle, level: &str, message: &str) {
+    let _ = app.emit_to(
+        "main",
+        "agent-debug-log",
+        json!({
+            "level": level,
+            "message": message,
+        }),
+    );
+    let log_path = std::env::temp_dir().join("noname-agent.log");
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let _ = writeln!(file, "[{level}] {message}");
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct AiPromptRequest {
@@ -230,14 +247,25 @@ fn call_gemini_agent_loop(
     let mut total_out: u64 = 0;
     let mut traces: Vec<ExecutedTrace> = Vec::new();
     let mut final_text = String::new();
+    let mut last_call_sig = String::new();
+    let mut repeat_count: usize = 0;
 
-    for _turn in 0..max_turns {
+    emit_debug_log(
+        &app,
+        "INFO",
+        &format!("Prompt démarré ({}, max {} tours)", req.model, max_turns),
+    );
+
+    for turn in 0..max_turns {
         if executor.is_stopped() {
+            emit_debug_log(&app, "WARN", "Arrêt d'urgence reçu — boucle interrompue");
             final_text = "Exécution stoppée par arrêt d'urgence.".to_string();
             break;
         }
 
-        let _ = app.emit_to("main", "agent-status", "Recherche & réflexion...");
+        let _ = app.emit_to("main", "agent-status", format!("Recherche · tour {}/{}", turn + 1, max_turns));
+        emit_debug_log(&app, "API", &format!("Appel Gemini tour {}/{}...", turn + 1, max_turns));
+        let api_start = Instant::now();
 
         let body = json!({
             "systemInstruction": {
@@ -255,7 +283,7 @@ fn call_gemini_agent_loop(
         let val = match post_gemini_with_retry(&url, req.api_key.trim(), &body) {
             Ok(v) => v,
             Err(err) => {
-                // Si des actions ont déjà réussi et que seul le résumé final a échoué (ex. 429), on ne perd pas le résultat !
+                emit_debug_log(&app, "ERROR", &err);
                 if !traces.is_empty() {
                     final_text = format!(
                         "Actions exécutées ({} étape(s)). Note : {err}",
@@ -267,6 +295,7 @@ fn call_gemini_agent_loop(
             }
         };
 
+        let api_ms = api_start.elapsed().as_millis();
         let turn_in = val
             .pointer("/usageMetadata/promptTokenCount")
             .and_then(Value::as_u64)
@@ -277,8 +306,14 @@ fn call_gemini_agent_loop(
             .unwrap_or(0);
         total_in += turn_in;
         total_out += turn_out;
+        emit_debug_log(
+            &app,
+            "API",
+            &format!("Réponse reçue en {api_ms} ms (in={turn_in}, out={turn_out} tok)"),
+        );
 
         let Some(model_content) = val.pointer("/candidates/0/content").cloned() else {
+            emit_debug_log(&app, "WARN", "Aucun contenu renvoyé par Gemini");
             break;
         };
 
@@ -311,17 +346,54 @@ fn call_gemini_agent_loop(
 
         if function_calls.is_empty() {
             final_text = text_chunks.join("\n");
+            emit_debug_log(&app, "DONE", "Tâche terminée sans nouvel appel d'outil");
             break;
+        }
+
+        let turn_sig = serde_json::to_string(&function_calls).unwrap_or_default();
+        if turn_sig == last_call_sig {
+            repeat_count += 1;
+            emit_debug_log(
+                &app,
+                "WARN",
+                &format!("Répétition détectée ({repeat_count}x) sur le même appel — protection anti-boucle"),
+            );
+            if repeat_count >= 2 {
+                final_text = "Boucle répétitive détectée et stoppée automatiquement (voir les logs dans Activité).".to_string();
+                break;
+            }
+        } else {
+            last_call_sig = turn_sig;
+            repeat_count = 0;
         }
 
         let mut response_parts: Vec<Value> = Vec::new();
         for (tool_name, tool_args) in function_calls {
             let _ = app.emit_to("main", "agent-status", format!("Exécution · {tool_name}"));
+            emit_debug_log(
+                &app,
+                "TOOL",
+                &format!("{}({})", tool_name, tool_args.to_string().chars().take(120).collect::<String>()),
+            );
+            let tool_start = Instant::now();
             let result = executor.execute_tool(&tool_name, &tool_args);
-            let (ok, output_str) = match result {
-                Ok(out) => (true, out),
-                Err(err) => (false, err),
+            let tool_ms = tool_start.elapsed().as_millis();
+
+            let (ok, mut output_str) = match result {
+                Ok(out) => {
+                    let preview: String = out.lines().take(2).collect::<Vec<_>>().join(" | ").chars().take(140).collect();
+                    emit_debug_log(&app, "OK", &format!("{tool_name} terminé en {tool_ms} ms → {preview}"));
+                    (true, out)
+                }
+                Err(err) => {
+                    emit_debug_log(&app, "ERROR", &format!("{tool_name} échoué ({tool_ms} ms) → {err}"));
+                    (false, err)
+                }
             };
+
+            if repeat_count == 1 {
+                output_str.push_str("\n[ATTENTION ANTI-BOUCLE: Tu viens déjà d'appeler cet outil à l'identique. Choisis une autre action ou conclus directement.]");
+            }
 
             let summary = format!(
                 "{} → {}",
