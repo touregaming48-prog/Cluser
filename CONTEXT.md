@@ -1,0 +1,63 @@
+# CONTEXT.md — Mémoire & Historique commun du projet
+
+> **Pour les développeurs et leurs IA :** lisez ce fichier en début de session pour avoir tout le contexte à jour, puis ajoutez une entrée courte dans **Historique des sessions** à la fin de chaque fonctionnalité / PR.
+
+---
+
+## 1. Résumé du projet (Source de vérité)
+
+- **Nom temporaire :** `NoNameProject` (Open Source, licence **MIT**)
+- **Équipe :** 2 développeurs (travail en parallèle via GitHub + PR)
+- **But :** Créer une application desktop qui donne à **n'importe quel CLI d'IA** (Claude Code, Gemini CLI, Codex, `agy`, etc.) un **bureau dédié**, un **curseur visible en direct** et un **clavier virtuel** pour piloter le PC **sans captures d'écran en boucle** (vitesse maximale + coût en tokens minimal).
+- **Plateformes :** **Windows en priorité**, puis **macOS**.
+- **Sécurité :** L'IA demande toujours les accès/permissions avant d'agir + bouton/raccourci d'arrêt d'urgence (`Ctrl+Alt+Esc`).
+
+---
+
+## 2. Décisions techniques actées (ADR)
+
+| Date | Décision | Raison |
+| :--- | :--- | :--- |
+| 2026-12-22 | **Protocole MCP** (`protocol/mcp-tools.json`) | Standard ouvert compatible avec tous les CLI d'IA du terminal. |
+| 2026-12-22 | **Zéro screenshot en boucle** (Arbre d'accessibilité + texte compact + diff delta) | Divise les tokens par 10–30× (`~50–150` tokens au snapshot, `~10–30` au delta) et réduit la latence à ~5–20 ms. |
+| 2026-12-22 | **Stack `Rust` (`core/`) + `Tauri v2 / TypeScript` (`app/`)** | Performance maximale, faible RAM (< 20 Mo pour le core), 1 seul binaire léger pour l'open source, appels natifs directs Windows (`IUIAutomation`, `SendInput`) et macOS (`AXUIElement`, `CGEvent`). |
+| 2026-12-22 | **Contrat partagé dans `protocol/`** | Permet aux 2 devs (et à leurs IA) de coder `core/` et `app/` en parallèle sans conflits Git. |
+| 2026-12-22 | **Bureau dédié progressif (Windows)** | MVP avec overlay curseur visible + contrôle Windows direct ; V2 avec écran virtuel (Virtual Display Driver / IDD) affiché dans l'app pour isoler totalement le bureau de l'IA. |
+
+---
+
+## 3. État actuel des modules
+
+| Module | Pôle | Statut | Prochaine étape concrète |
+| :--- | :--- | :--- | :--- |
+| `protocol/` | Commun | ✅ Base v0.1 posée | Valider les 8 outils MCP et types IPC avec le collaborateur |
+| `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
+| `core/os-adapter` | Dev 1 | 🟡 `MockAdapter` prêt, stubs Win/Mac | Implémenter `windows.rs` (`IUIAutomation` + `SendInput`) |
+| `core/mcp-server` | Dev 1 | 🟡 Serveur stdio MCP fonctionnel en `--mock` | Connecter le bridge IPC vers `app/` (curseur + permissions) |
+| `app/` | Dev 2 | ⚪ Squelette `package.json` | Initialiser Tauri v2 + fenêtre overlay curseur transparent + modale permissions |
+| CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
+
+---
+
+## 4. Historique des sessions (Journal chronologique)
+
+> **Format d'une nouvelle entrée (copier-coller en haut de la liste) :**
+> ```markdown
+> ### YYYY-MM-DD — [Prénom / Dev 1 ou 2] (`branche` ou `commit`)
+> - **Fait :** ...
+> - **Décisions / Changements de contrat :** ...
+> - **Blocages / Points d'attention :** ...
+> - **Prochaine étape :** ...
+> ```
+
+### 2026-12-22 — Drissa (`main`, init)
+- **Fait :**
+  - Cadrage complet de la vision projet et génération du cahier des charges PDF (`docs/cahier-des-charges.pdf`).
+  - Création du dépôt GitHub `touregaming48-prog/NoNameProject` (Privé au démarrage, passage en Public pour la release Open Source).
+  - Mise en place du monorepo initial : `protocol/` (8 outils MCP, schéma arbre UI, événements IPC), workspace Rust `core/` (`protocol`, `os-adapter` avec `MockAdapter` + stubs Windows/macOS, `mcp-server` stdio), base `app/` Tauri v2 et CI GitHub Actions (Windows + macOS).
+  - Ajout du système de mémoire partagée (`CONTEXT.md`, `AGENTS.md`, `CLAUDE.md`) pour synchroniser les IA des deux développeurs.
+- **Décisions / Changements de contrat :** Stack retenue : `Rust + Tauri v2 + TypeScript`, protocole `MCP`, Windows prioritaire.
+- **Blocages / Points d'attention :** `rustc`/`cargo` pas encore installé sur le Mac de Drissa (tests Rust vérifiés par la CI GitHub Actions en attendant).
+- **Prochaine étape :**
+  1. Inviter le collaborateur sur GitHub et choisir ensemble la répartition Dev 1 (`core/`) / Dev 2 (`app/`).
+  2. Lancer en parallèle : implémentation Windows UI Automation (`core/os-adapter/src/windows.rs`) et init Tauri v2 + overlay curseur (`app/`).

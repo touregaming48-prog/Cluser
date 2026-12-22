@@ -72,9 +72,11 @@ cargo test
 cargo run -p noname-mcp-server -- --mock
 ```
 
-## Organisation à deux & Contribution
+## Organisation à deux & Contexte IA partagé
 
-Consultez [CONTRIBUTING.md](CONTRIBUTING.md) pour la répartition des pôles (**Dev 1 : `core/`**, **Dev 2 : `app/`**, contrat commun dans **`protocol/`**) et le workflow Git/PR.
+- **[CONTEXT.md](CONTEXT.md)** : mémoire commune et journal chronologique des sessions (mis à jour à chaque PR pour que vos IA respectives aient toujours le même contexte).
+- **[AGENTS.md](AGENTS.md)** / **[CLAUDE.md](CLAUDE.md)** : règles automatiques lues par les assistants IA (Antigravity, Codex, Claude Code, Cursor, Gemini CLI).
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** : répartition des pôles (**Dev 1 : `core/`**, **Dev 2 : `app/`**, contrat commun dans **`protocol/`**) et workflow Git/PR.
 
 ## Licence
 
