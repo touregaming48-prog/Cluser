@@ -1,17 +1,22 @@
 import "./styles.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { CoreToAppEvent } from "../../protocol/ipc-events";
+import type { CoreToAppEvent, PermissionScope } from "../../protocol/ipc-events";
 import { LOCALE_LABELS, TRANSLATIONS, type Locale } from "./i18n";
 
 type ActionLogEvent = Extract<CoreToAppEvent, { type: "action_log" }>;
+type PermissionReqEvent = Extract<CoreToAppEvent, { type: "permission_request" }>;
 type AgentState = "ready" | "paused" | "stopped";
 type TabId = "prompt" | "activity" | "desktop" | "permissions" | "cli" | "settings";
 type ControlMode = "supervised" | "autonomous";
+type ScopePolicy = "ask" | "session" | "deny";
 
 interface AppStatus {
   platform: string;
   mcp_mode: string;
+  ipc_endpoint: string;
+  ipc_connected: boolean;
+  emergency_shortcut: string;
 }
 
 interface ModelMeta {
@@ -29,6 +34,14 @@ interface ChatMessage {
   traces?: Array<{ tool: string; tokens: number }>;
 }
 
+interface PermissionAuditEntry {
+  timestamp: number;
+  scope: PermissionScope;
+  tool_name: string;
+  description: string;
+  decision: "once" | "session" | "denied";
+}
+
 const MODELS: ModelMeta[] = [
   { id: "claude-sonnet", cli: "Claude Code", name: "Claude Sonnet" },
   { id: "claude-opus", cli: "Claude Code", name: "Claude Opus" },
@@ -36,6 +49,14 @@ const MODELS: ModelMeta[] = [
   { id: "gemini-flash", cli: "Gemini CLI", name: "Gemini Flash" },
   { id: "codex-cli", cli: "Codex CLI", name: "Codex" },
   { id: "local-ollama", cli: "Local (Ollama)", name: "Qwen / Llama Local" },
+];
+
+const SCOPES: PermissionScope[] = [
+  "read_ui_tree",
+  "mouse_keyboard",
+  "launch_app",
+  "manage_desktop",
+  "filesystem",
 ];
 
 const MOCK_SCENARIO: Array<{ tool: string; summary: string; tokens: number }> = [
@@ -48,16 +69,32 @@ const MOCK_SCENARIO: Array<{ tool: string; summary: string; tokens: number }> = 
 
 const savedTheme = localStorage.getItem("noname_theme");
 const savedLocale = localStorage.getItem("noname_lang");
+const onboardingDone = localStorage.getItem("noname_onboarding_done") === "1";
 
 let theme: "dark" | "light" = savedTheme === "dark" ? "dark" : "light";
 let locale: Locale = savedLocale === "en" || savedLocale === "zh" ? savedLocale : "fr";
-let activeTab: TabId = "settings";
+let activeTab: TabId = "prompt";
 let agentState: AgentState = "ready";
 let controlMode: ControlMode = "supervised";
 let selectedModelId: string = MODELS[0].id;
 let modelMenuOpen = false;
 let overlayVisible = false;
+let desktopSessionOpen = false;
 let demoRunning = false;
+let copiedKey: string | null = null;
+let toastMessage: string | null = null;
+let onboardingStep: number | null = onboardingDone ? null : 1;
+let pendingPermission: PermissionReqEvent | null = null;
+let pendingPromptCallback: (() => void) | null = null;
+
+let policies: Record<PermissionScope, ScopePolicy> = {
+  read_ui_tree: "session",
+  mouse_keyboard: "ask",
+  launch_app: "ask",
+  manage_desktop: "ask",
+  filesystem: "deny",
+};
+
 let lastCursorPos: { x: number; y: number; label: string } = {
   x: 0,
   y: 0,
@@ -67,8 +104,15 @@ let draftPrompt = "";
 let stepCursor = 0;
 let msgSeq = 1;
 let logs: ActionLogEvent[] = [];
+let auditLog: PermissionAuditEntry[] = [];
 let messages: ChatMessage[] = [];
-let runtimeInfo: AppStatus = { platform: "macos", mcp_mode: "MCP local" };
+let runtimeInfo: AppStatus = {
+  platform: "macos",
+  mcp_mode: "MCP local",
+  ipc_endpoint: "ws://127.0.0.1:47890",
+  ipc_connected: false,
+  emergency_shortcut: "Ctrl+Alt+Esc",
+};
 
 const ICONS = {
   brand: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l7.07 17 2.51-7.39L21 11.07z"/></svg>`,
@@ -90,6 +134,17 @@ const ICONS = {
 
 function t() {
   return TRANSLATIONS[locale];
+}
+
+function showToast(msg: string): void {
+  toastMessage = msg;
+  render();
+  setTimeout(() => {
+    if (toastMessage === msg) {
+      toastMessage = null;
+      render();
+    }
+  }, 3200);
 }
 
 function escapeHtml(raw: string): string {
@@ -134,6 +189,40 @@ function pushActionLog(tool: string, summary: string, tokens: number): void {
   ];
 }
 
+function resolvePermission(granted: boolean, remember: boolean): void {
+  if (!pendingPermission) return;
+  const req = pendingPermission;
+  pendingPermission = null;
+
+  if (granted && remember) {
+    policies[req.scope] = "session";
+  }
+
+  auditLog = [
+    {
+      timestamp: Date.now(),
+      scope: req.scope,
+      tool_name: req.tool_name,
+      description: req.description,
+      decision: !granted ? "denied" : remember ? "session" : "once",
+    },
+    ...auditLog,
+  ];
+
+  void invoke("send_permission_decision", {
+    requestId: req.request_id,
+    granted,
+    rememberForSession: remember,
+  }).catch(() => {});
+
+  const cb = pendingPromptCallback;
+  pendingPromptCallback = null;
+  if (granted && cb) {
+    cb();
+  }
+  render();
+}
+
 function submitPrompt(rawText: string): void {
   const text = rawText.trim();
   if (!text) return;
@@ -147,44 +236,123 @@ function submitPrompt(rawText: string): void {
 
   messages = [
     ...messages,
-    {
-      id: msgSeq++,
-      role: "user",
-      text,
-      timestamp: now,
-    },
+    { id: msgSeq++, role: "user", text, timestamp: now },
   ];
 
-  const traces = [
-    { tool: "get_ui_tree", tokens: 58 },
-    { tool: "click_element", tokens: 18 },
-    { tool: "get_ui_tree (delta)", tokens: 19 },
-  ];
-  pushActionLog("get_ui_tree", `${model.name} · UI tree`, 58);
-  pushActionLog("click_element", text.slice(0, 46), 18);
+  const runAction = () => {
+    const traces = [
+      { tool: "get_ui_tree", tokens: 58 },
+      { tool: "click_element", tokens: 18 },
+      { tool: "get_ui_tree (delta)", tokens: 19 },
+    ];
+    pushActionLog("get_ui_tree", `${model.name} · UI tree`, 58);
+    pushActionLog("click_element", text.slice(0, 46), 18);
 
-  const modeNote =
-    controlMode === "supervised"
-      ? dict.prompt.modeSupervisedNote
-      : dict.prompt.modeAutonomousNote;
+    const modeNote =
+      controlMode === "supervised"
+        ? dict.prompt.modeSupervisedNote
+        : dict.prompt.modeAutonomousNote;
 
-  messages = [
-    ...messages,
-    {
-      id: msgSeq++,
-      role: "assistant",
-      text: `${dict.prompt.planPrefix(model.cli, model.name)} ${modeNote}`,
-      timestamp: now + 1,
-      modelLabel: `${model.cli} · ${model.name}`,
-      traces,
-    },
-  ];
+    messages = [
+      ...messages,
+      {
+        id: msgSeq++,
+        role: "assistant",
+        text: `${dict.prompt.planPrefix(model.cli, model.name)} ${modeNote}`,
+        timestamp: Date.now(),
+        modelLabel: `${model.cli} · ${model.name}`,
+        traces,
+      },
+    ];
+    render();
+    const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+    if (thread) thread.scrollTop = thread.scrollHeight;
+  };
 
-  render();
-  const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
-  if (thread) {
-    thread.scrollTop = thread.scrollHeight;
+  if (controlMode === "supervised" && policies.mouse_keyboard === "ask") {
+    pendingPromptCallback = runAction;
+    pendingPermission = {
+      type: "permission_request",
+      request_id: `local-${now}`,
+      scope: "mouse_keyboard",
+      tool_name: "click_element / type_text",
+      description: text,
+    };
+    render();
+    return;
   }
+
+  runAction();
+}
+
+function cliSnippets(): Array<{ key: string; title: string; code: string }> {
+  const binPath =
+    runtimeInfo.platform === "windows"
+      ? "C:\\\\NoNameProject\\\\target\\\\release\\\\noname-mcp-server.exe"
+      : "/Users/idrissa/.gemini/antigravity/scratch/NoNameProject/target/release/noname-mcp-server";
+
+  return [
+    {
+      key: "claude",
+      title: "Claude Code",
+      code: `claude mcp add noname-desktop -- ${binPath}`,
+    },
+    {
+      key: "gemini",
+      title: "Gemini CLI",
+      code: JSON.stringify(
+        {
+          mcpServers: {
+            "noname-desktop": {
+              command: binPath,
+              args: [],
+            },
+          },
+        },
+        null,
+        2
+      ),
+    },
+    {
+      key: "codex",
+      title: "Codex CLI",
+      code: `[mcp_servers.noname-desktop]\ncommand = "${binPath}"\nargs = []`,
+    },
+    {
+      key: "generic",
+      title: "MCP JSON",
+      code: JSON.stringify(
+        {
+          name: "noname-desktop",
+          transport: "stdio",
+          command: binPath,
+          args: ["--mock"],
+        },
+        null,
+        2
+      ),
+    },
+  ];
+}
+
+function exportLogsAsJson(): void {
+  const payload = JSON.stringify(
+    {
+      exported_at: new Date().toISOString(),
+      platform: runtimeInfo.platform,
+      actions: logs,
+      permission_audit: auditLog,
+    },
+    null,
+    2
+  );
+  const blob = new Blob([payload], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `noname-session-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 function renderModelPopover(): string {
@@ -368,7 +536,10 @@ function renderActivityPage(): string {
     <section class="surface-card">
       <div class="card-header">
         <span class="card-title">${dict.activity.feedTitle}</span>
-        ${logs.length > 0 ? `<button id="btn-clear" class="text-btn">${dict.activity.clear}</button>` : ""}
+        <div class="actions-bar">
+          ${logs.length > 0 ? `<button id="btn-export-logs" class="text-btn">${dict.activity.exportJson}</button>` : ""}
+          ${logs.length > 0 ? `<button id="btn-clear" class="text-btn">${dict.activity.clear}</button>` : ""}
+        </div>
       </div>
       ${
         logs.length === 0
@@ -437,7 +608,23 @@ function renderDesktopPage(): string {
       </div>
     </section>
 
-    <section class="surface-card">
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.desktop.sessionTitle}</span>
+        <button id="btn-toggle-desktop-session" class="btn ${desktopSessionOpen ? "" : "btn-primary"}">
+          <span>${desktopSessionOpen ? dict.desktop.closeDesktop : dict.desktop.createDesktop}</span>
+        </button>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${desktopSessionOpen ? dict.desktop.desktopCreated : dict.desktop.desktopIdle}</div>
+          <div class="toggle-desc">${dict.desktop.desktopDesc}</div>
+        </div>
+        <span class="nav-badge">${desktopSessionOpen ? dict.desktop.active : dict.desktop.waiting}</span>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="card-header">
         <span class="card-title">${dict.desktop.controlsTitle}</span>
       </div>
@@ -460,8 +647,135 @@ function renderDesktopPage(): string {
           <div class="toggle-title">${dict.desktop.syncTitle}</div>
           <div class="toggle-desc">${dict.desktop.syncDesc}</div>
         </div>
-        <span class="nav-badge">${dict.desktop.readyBadge}</span>
+        <span class="nav-badge">${runtimeInfo.ipc_connected ? dict.desktop.connectedBadge : dict.desktop.waitingBridgeBadge}</span>
       </div>
+    </section>
+  `;
+}
+
+function renderPermissionsPage(): string {
+  const dict = t();
+  return `
+    <header class="header">
+      <div class="header-title">
+        <h1>${dict.permissions.title}</h1>
+        <p>${dict.permissions.subtitle}</p>
+      </div>
+      <div class="actions-bar">
+        <button id="btn-test-permission" class="btn btn-primary">
+          ${ICONS.shield}
+          <span>${dict.permissions.testPrompt}</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.permissions.shortcutCard}</div>
+          <div class="toggle-desc">${dict.permissions.shortcutSub}</div>
+        </div>
+        <span class="kbd">${runtimeInfo.emergency_shortcut}</span>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.permissions.policySection}</span>
+      </div>
+      ${SCOPES.map((scope) => {
+        const meta = dict.permissions.scopes[scope];
+        const current = policies[scope];
+        return `
+          <div class="toggle-row">
+            <div>
+              <div class="toggle-title">${meta.title}</div>
+              <div class="toggle-desc">${meta.desc}</div>
+            </div>
+            <div class="segmented">
+              <button class="seg-btn ${current === "ask" ? "active" : ""}" data-scope="${scope}" data-policy="ask">${dict.permissions.ask}</button>
+              <button class="seg-btn ${current === "session" ? "active" : ""}" data-scope="${scope}" data-policy="session">${dict.permissions.session}</button>
+              <button class="seg-btn ${current === "deny" ? "active" : ""}" data-scope="${scope}" data-policy="deny">${dict.permissions.deny}</button>
+            </div>
+          </div>`;
+      }).join("")}
+    </section>
+
+    <section class="surface-card" style="min-height: 150px;">
+      <div class="card-header">
+        <span class="card-title">${dict.permissions.auditTitle}</span>
+      </div>
+      ${
+        auditLog.length === 0
+          ? `<div class="empty-state"><p class="empty-sub">${dict.permissions.auditEmpty}</p></div>`
+          : `<ul class="feed">
+              ${auditLog
+                .map((entry) => {
+                  const decisionLabel =
+                    entry.decision === "once"
+                      ? dict.permissions.grantedOnce
+                      : entry.decision === "session"
+                      ? dict.permissions.grantedSession
+                      : dict.permissions.denied;
+                  return `
+                  <li class="feed-row">
+                    <span class="feed-time">${formatTime(entry.timestamp)}</span>
+                    <span class="feed-tag">${entry.scope}</span>
+                    <span class="feed-desc">${escapeHtml(entry.description)}</span>
+                    <span class="feed-tok">${decisionLabel}</span>
+                  </li>`;
+                })
+                .join("")}
+            </ul>`
+      }
+    </section>
+  `;
+}
+
+function renderCliPage(): string {
+  const dict = t();
+  const snippets = cliSnippets();
+  return `
+    <header class="header">
+      <div class="header-title">
+        <h1>${dict.cli.title}</h1>
+        <p>${dict.cli.subtitle}</p>
+      </div>
+    </header>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.cli.bridgeCard}</div>
+          <div class="toggle-desc">${runtimeInfo.ipc_connected ? dict.cli.bridgeConnected : dict.cli.bridgeReady}</div>
+        </div>
+        <span class="kbd">${runtimeInfo.ipc_endpoint}</span>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-desc" style="margin-top: 0;">${dict.cli.stepHint}</div>
+      </div>
+    </section>
+
+    <section class="cli-grid">
+      ${snippets
+        .map((item) => {
+          const meta = dict.cli.providers[item.key];
+          const isCopied = copiedKey === item.key;
+          return `
+            <div class="code-card">
+              <div class="code-card-head">
+                <div>
+                  <div class="code-card-title">${item.title} · ${meta.subtitle}</div>
+                  <div class="code-card-sub">${meta.note}</div>
+                </div>
+                <button class="btn ${isCopied ? "btn-primary" : ""}" data-copy-key="${item.key}" data-copy-text="${escapeHtml(item.code)}">
+                  <span>${isCopied ? dict.cli.copied : dict.cli.copy}</span>
+                </button>
+              </div>
+              <pre class="code-block">${escapeHtml(item.code)}</pre>
+            </div>`;
+        })
+        .join("")}
     </section>
   `;
 }
@@ -527,6 +841,14 @@ function renderSettingsPage(): string {
           <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">${dict.prompt.autonomous}</button>
         </div>
       </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.onboardingTitle}</div>
+          <div class="toggle-desc">${dict.settings.onboardingDesc}</div>
+        </div>
+        <button id="btn-replay-onboarding" class="btn">${dict.settings.replayOnboarding}</button>
+      </div>
     </section>
 
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
@@ -551,39 +873,123 @@ function renderSettingsPage(): string {
   `;
 }
 
+function renderPermissionModal(): string {
+  if (!pendingPermission) return "";
+  const dict = t();
+  const scopeMeta = dict.permissions.scopes[pendingPermission.scope];
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-sheet">
+        <div class="modal-head">
+          <div class="empty-icon" style="margin-bottom: 0;">${ICONS.shield}</div>
+          <div class="modal-title">${dict.permissions.modalTitle}</div>
+        </div>
+        <p class="modal-sub">${dict.permissions.modalSub}</p>
+        <div class="modal-detail">
+          <div><strong>${scopeMeta?.title ?? pendingPermission.scope}</strong> · <code>${escapeHtml(pendingPermission.tool_name)}</code></div>
+          <div style="color: var(--text-secondary);">${escapeHtml(pendingPermission.description)}</div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-perm-deny" class="btn btn-danger">${dict.permissions.refuse}</button>
+          <button id="btn-perm-session" class="btn">${dict.permissions.allowSession}</button>
+          <button id="btn-perm-once" class="btn btn-primary">${dict.permissions.allowOnce}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderOnboardingModal(): string {
+  if (onboardingStep === null) return "";
+  const dict = t();
+  const locales: Locale[] = ["fr", "en", "zh"];
+
+  let title = dict.onboarding.step1Title;
+  let sub = dict.onboarding.step1Sub;
+  let body = `
+    <div class="modal-detail">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+        <span>${dict.settings.languageTitle}</span>
+        <div class="segmented">
+          ${locales
+            .map(
+              (code) =>
+                `<button class="seg-btn ${locale === code ? "active" : ""}" data-locale="${code}">${LOCALE_LABELS[code]}</button>`
+            )
+            .join("")}
+        </div>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:6px;">
+        <span>${dict.settings.appearanceTitle}</span>
+        <div class="segmented">
+          <button class="seg-btn ${theme === "light" ? "active" : ""}" data-theme-choice="light">${dict.settings.light}</button>
+          <button class="seg-btn ${theme === "dark" ? "active" : ""}" data-theme-choice="dark">${dict.settings.dark}</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (onboardingStep === 2) {
+    title = dict.onboarding.step2Title;
+    sub = dict.onboarding.step2Sub;
+    body = `
+      <div class="modal-detail">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span>${dict.permissions.shortcutCard}</span>
+          <span class="kbd">${runtimeInfo.emergency_shortcut}</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+          <span>${dict.settings.defaultModeTitle}</span>
+          <div class="segmented">
+            <button class="seg-btn ${controlMode === "supervised" ? "active" : ""}" data-mode="supervised">${dict.prompt.supervised}</button>
+            <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">${dict.prompt.autonomous}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (onboardingStep === 3) {
+    title = dict.onboarding.step3Title;
+    sub = dict.onboarding.step3Sub;
+    body = `
+      <div class="modal-detail">
+        <div><strong>MCP Bridge</strong> · <code>${runtimeInfo.ipc_endpoint}</code></div>
+        <div style="color: var(--text-secondary);">${dict.cli.stepHint}</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-sheet">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div class="step-dots">
+            <span class="step-dot ${onboardingStep === 1 ? "active" : ""}"></span>
+            <span class="step-dot ${onboardingStep === 2 ? "active" : ""}"></span>
+            <span class="step-dot ${onboardingStep === 3 ? "active" : ""}"></span>
+          </div>
+          <button id="btn-onb-skip" class="text-btn">${dict.onboarding.skip}</button>
+        </div>
+        <div class="modal-title">${title}</div>
+        <p class="modal-sub">${sub}</p>
+        ${body}
+        <div class="modal-actions">
+          ${onboardingStep > 1 ? `<button id="btn-onb-back" class="btn">${dict.onboarding.back}</button>` : ""}
+          <button id="btn-onb-next" class="btn btn-primary">
+            ${onboardingStep < 3 ? dict.onboarding.next : dict.onboarding.finish}
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderMainContent(): string {
   if (activeTab === "prompt") return renderPromptPage();
   if (activeTab === "activity") return renderActivityPage();
   if (activeTab === "desktop") return renderDesktopPage();
-  if (activeTab === "settings") return renderSettingsPage();
-
-  const dict = t();
-  const info =
-    activeTab === "permissions"
-      ? {
-          title: dict.placeholders.permissionsTitle,
-          stage: dict.placeholders.permissionsStage,
-          desc: dict.placeholders.permissionsDesc,
-        }
-      : {
-          title: dict.placeholders.cliTitle,
-          stage: dict.placeholders.cliStage,
-          desc: dict.placeholders.cliDesc,
-        };
-
-  return `
-    <header class="header">
-      <div class="header-title">
-        <h1>${info.title}</h1>
-        <p>${info.stage}</p>
-      </div>
-    </header>
-    <section class="placeholder-view">
-      <div class="empty-icon">${ICONS.brand}</div>
-      <div class="empty-title">${dict.placeholders.nextStageTitle}</div>
-      <p class="empty-sub">${info.desc}</p>
-    </section>
-  `;
+  if (activeTab === "permissions") return renderPermissionsPage();
+  if (activeTab === "cli") return renderCliPage();
+  return renderSettingsPage();
 }
 
 function bindEvents(): void {
@@ -601,7 +1007,7 @@ function bindEvents(): void {
     render();
   });
 
-  // Settings controls
+  // Settings & Onboarding shared controls
   document.querySelectorAll<HTMLButtonElement>("[data-locale]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.locale as Locale;
@@ -624,7 +1030,82 @@ function bindEvents(): void {
     });
   });
 
-  // Bureau IA (B2) overlay controls
+  document.querySelector("#btn-replay-onboarding")?.addEventListener("click", () => {
+    onboardingStep = 1;
+    render();
+  });
+
+  // Onboarding navigation
+  const closeOnboarding = () => {
+    onboardingStep = null;
+    localStorage.setItem("noname_onboarding_done", "1");
+    render();
+  };
+  document.querySelector("#btn-onb-skip")?.addEventListener("click", closeOnboarding);
+  document.querySelector("#btn-onb-back")?.addEventListener("click", () => {
+    if (onboardingStep && onboardingStep > 1) {
+      onboardingStep -= 1;
+      render();
+    }
+  });
+  document.querySelector("#btn-onb-next")?.addEventListener("click", () => {
+    if (onboardingStep && onboardingStep < 3) {
+      onboardingStep += 1;
+      render();
+    } else {
+      closeOnboarding();
+    }
+  });
+
+  // Permissions (B3)
+  document.querySelectorAll<HTMLButtonElement>("[data-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const scope = btn.dataset.scope as PermissionScope;
+      const policy = btn.dataset.policy as ScopePolicy;
+      if (scope && policy) {
+        policies[scope] = policy;
+        render();
+      }
+    });
+  });
+
+  document.querySelector("#btn-test-permission")?.addEventListener("click", () => {
+    pendingPermission = {
+      type: "permission_request",
+      request_id: `demo-${Date.now()}`,
+      scope: "launch_app",
+      tool_name: "launch_app",
+      description: "Ouvrir Notepad et écrire un résumé (test B3)",
+    };
+    render();
+  });
+
+  document.querySelector("#btn-perm-once")?.addEventListener("click", () => resolvePermission(true, false));
+  document.querySelector("#btn-perm-session")?.addEventListener("click", () => resolvePermission(true, true));
+  document.querySelector("#btn-perm-deny")?.addEventListener("click", () => resolvePermission(false, false));
+
+  // CLI Copy buttons (B4)
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-key]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.copyKey ?? "";
+      const text = btn.dataset.copyText ?? "";
+      try {
+        await navigator.clipboard.writeText(text);
+        copiedKey = key;
+        render();
+        setTimeout(() => {
+          if (copiedKey === key) {
+            copiedKey = null;
+            render();
+          }
+        }, 1600);
+      } catch {
+        // ignore clipboard fallback
+      }
+    });
+  });
+
+  // Bureau IA (B2 + B5)
   const toggleOverlay = async () => {
     const next = !overlayVisible;
     const dict = t();
@@ -646,10 +1127,21 @@ function bindEvents(): void {
   document.querySelector("#switch-overlay")?.addEventListener("click", toggleOverlay);
   document.querySelector("#btn-hide-overlay")?.addEventListener("click", toggleOverlay);
 
+  document.querySelector("#btn-toggle-desktop-session")?.addEventListener("click", () => {
+    desktopSessionOpen = !desktopSessionOpen;
+    pushActionLog(
+      "manage_desktop",
+      desktopSessionOpen ? "create → AI Desktop #1" : "close → AI Desktop #1",
+      14
+    );
+    render();
+  });
+
   document.querySelector("#btn-run-cursor-demo")?.addEventListener("click", async () => {
     if (demoRunning) return;
     demoRunning = true;
     overlayVisible = true;
+    agentState = "ready";
     render();
     try {
       await invoke("run_cursor_demo");
@@ -674,13 +1166,19 @@ function bindEvents(): void {
 
   document.querySelector("#btn-pause")?.addEventListener("click", () => {
     agentState = agentState === "paused" ? "ready" : "paused";
+    void invoke("send_pause_state", { paused: agentState === "paused" }).catch(() => {});
     render();
   });
 
   document.querySelector("#btn-stop")?.addEventListener("click", () => {
     agentState = "stopped";
-    render();
+    overlayVisible = false;
+    demoRunning = false;
+    void invoke("trigger_emergency_stop", { reason: "Bouton Stop" }).catch(() => {});
+    showToast(t().permissions.stopToast);
   });
+
+  document.querySelector("#btn-export-logs")?.addEventListener("click", exportLogsAsJson);
 
   document.querySelector("#btn-clear")?.addEventListener("click", () => {
     logs = [];
@@ -689,7 +1187,7 @@ function bindEvents(): void {
     render();
   });
 
-  // Mode segmented control (Prompt + Settings)
+  // Mode segmented control (Prompt + Settings + Onboarding)
   document.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       controlMode = (btn.dataset.mode as ControlMode) ?? "supervised";
@@ -759,11 +1257,13 @@ function render(): void {
   document.documentElement.setAttribute("lang", locale);
 
   const statusText =
-    agentState === "ready"
-      ? dict.status.listening
+    agentState === "stopped"
+      ? dict.status.stopped
       : agentState === "paused"
       ? dict.status.paused
-      : dict.status.stopped;
+      : runtimeInfo.ipc_connected
+      ? dict.status.connected
+      : dict.status.listening;
 
   const dotClass =
     agentState === "ready" ? "" : agentState === "paused" ? "paused" : "stopped";
@@ -777,7 +1277,7 @@ function render(): void {
             <div class="brand-mark">${ICONS.brand}</div>
             <div>
               <div class="brand-name">NoNameProject</div>
-              <div class="brand-ver">v0.1 · B2</div>
+              <div class="brand-ver">v0.1 · V1 UI</div>
             </div>
           </div>
 
@@ -793,11 +1293,9 @@ function render(): void {
             </button>
             <button class="nav-item ${activeTab === "permissions" ? "active" : ""}" data-tab="permissions">
               <span class="nav-left">${ICONS.shield}<span>${dict.nav.permissions}</span></span>
-              <span class="nav-badge">B3</span>
             </button>
             <button class="nav-item ${activeTab === "cli" ? "active" : ""}" data-tab="cli">
               <span class="nav-left">${ICONS.terminal}<span>${dict.nav.cli}</span></span>
-              <span class="nav-badge">B4</span>
             </button>
             <button class="nav-item ${activeTab === "settings" ? "active" : ""}" data-tab="settings">
               <span class="nav-left">${ICONS.settings}<span>${dict.nav.settings}</span></span>
@@ -823,6 +1321,9 @@ function render(): void {
         ${renderMainContent()}
       </main>
     </div>
+    ${renderPermissionModal()}
+    ${renderOnboardingModal()}
+    ${toastMessage ? `<div class="toast-banner">${escapeHtml(toastMessage)}</div>` : ""}
   `;
 
   bindEvents();
@@ -838,6 +1339,7 @@ window.addEventListener("click", () => {
 async function bootstrap(): Promise<void> {
   try {
     runtimeInfo = await invoke<AppStatus>("get_app_status");
+
     await listen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {
       const label = event.payload.label ?? "Cursor move";
       lastCursorPos = {
@@ -847,6 +1349,55 @@ async function bootstrap(): Promise<void> {
       };
       pushActionLog("cursor_move", `${label} (${lastCursorPos.x}, ${lastCursorPos.y})`, 18);
       render();
+    });
+
+    await listen<boolean>("ipc-connection", (event) => {
+      runtimeInfo.ipc_connected = event.payload;
+      render();
+    });
+
+    await listen<string>("emergency-stop-triggered", () => {
+      agentState = "stopped";
+      overlayVisible = false;
+      demoRunning = false;
+      pendingPermission = null;
+      showToast(t().permissions.stopToast);
+    });
+
+    await listen<CoreToAppEvent>("ipc-core-event", (event) => {
+      const ev = event.payload;
+      if (ev.type === "action_log") {
+        logs = [ev, ...logs];
+        render();
+      } else if (ev.type === "cursor_move") {
+        overlayVisible = true;
+        lastCursorPos = {
+          x: Math.round(ev.x),
+          y: Math.round(ev.y),
+          label: ev.label ?? "Cursor",
+        };
+        render();
+      } else if (ev.type === "permission_request") {
+        const policy = policies[ev.scope];
+        if (policy === "session") {
+          void invoke("send_permission_decision", {
+            requestId: ev.request_id,
+            granted: true,
+            rememberForSession: true,
+          });
+          return;
+        }
+        if (policy === "deny") {
+          void invoke("send_permission_decision", {
+            requestId: ev.request_id,
+            granted: false,
+            rememberForSession: false,
+          });
+          return;
+        }
+        pendingPermission = ev;
+        render();
+      }
     });
   } catch {
     // Fallback hors Tauri

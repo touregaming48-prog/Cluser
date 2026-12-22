@@ -11,6 +11,7 @@ export interface Dictionary {
   };
   status: {
     listening: string;
+    connected: string;
     paused: string;
     stopped: string;
     toggleTheme: string;
@@ -39,6 +40,7 @@ export interface Dictionary {
     pause: string;
     resume: string;
     stop: string;
+    exportJson: string;
     actions: string;
     currentSession: string;
     tokensUsed: string;
@@ -73,8 +75,49 @@ export interface Dictionary {
     alwaysOn: string;
     syncTitle: string;
     syncDesc: string;
-    readyBadge: string;
+    connectedBadge: string;
+    waitingBridgeBadge: string;
     cursorActiveLabel: string;
+    sessionTitle: string;
+    createDesktop: string;
+    closeDesktop: string;
+    desktopCreated: string;
+    desktopIdle: string;
+    desktopDesc: string;
+  };
+  permissions: {
+    title: string;
+    subtitle: string;
+    testPrompt: string;
+    shortcutCard: string;
+    shortcutSub: string;
+    policySection: string;
+    ask: string;
+    session: string;
+    deny: string;
+    auditTitle: string;
+    auditEmpty: string;
+    grantedOnce: string;
+    grantedSession: string;
+    denied: string;
+    scopes: Record<string, { title: string; desc: string }>;
+    modalTitle: string;
+    modalSub: string;
+    allowOnce: string;
+    allowSession: string;
+    refuse: string;
+    stopToast: string;
+  };
+  cli: {
+    title: string;
+    subtitle: string;
+    bridgeCard: string;
+    bridgeReady: string;
+    bridgeConnected: string;
+    copy: string;
+    copied: string;
+    stepHint: string;
+    providers: Record<string, { subtitle: string; note: string }>;
   };
   settings: {
     title: string;
@@ -89,20 +132,26 @@ export interface Dictionary {
     controlSection: string;
     defaultModeTitle: string;
     defaultModeDesc: string;
+    onboardingTitle: string;
+    onboardingDesc: string;
+    replayOnboarding: string;
     aboutSection: string;
     platformTitle: string;
     platformDesc: string;
     protocolTitle: string;
     protocolDesc: string;
   };
-  placeholders: {
-    nextStageTitle: string;
-    permissionsTitle: string;
-    permissionsStage: string;
-    permissionsDesc: string;
-    cliTitle: string;
-    cliStage: string;
-    cliDesc: string;
+  onboarding: {
+    step1Title: string;
+    step1Sub: string;
+    step2Title: string;
+    step2Sub: string;
+    step3Title: string;
+    step3Sub: string;
+    back: string;
+    next: string;
+    finish: string;
+    skip: string;
   };
 }
 
@@ -123,7 +172,8 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       settings: "Paramètres",
     },
     status: {
-      listening: "En écoute · MCP",
+      listening: "Prêt · MCP local",
+      connected: "Connecté · Moteur OS",
       paused: "En pause",
       stopped: "Arrêté",
       toggleTheme: "Changer de thème",
@@ -147,7 +197,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       you: "Toi",
       planPrefix: (cli, model) =>
         `Plan préparé avec ${cli} (${model}) sans capture d'écran — 95 tokens estimés au lieu de ~1 500.`,
-      modeSupervisedNote: "Demande d'accès prête avant exécution système.",
+      modeSupervisedNote: "Validation utilisateur demandée avant l'action.",
       modeAutonomousNote: "Exécution autonome sur le bureau dédié.",
       models: {
         "claude-sonnet": { desc: "Équilibre vitesse & précision d'actions", tag: "Recommandé" },
@@ -165,6 +215,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       pause: "Pause",
       resume: "Reprendre",
       stop: "Stop",
+      exportJson: "Exporter JSON",
       actions: "Actions",
       currentSession: "Session en cours",
       tokensUsed: "Tokens utilisés",
@@ -191,16 +242,95 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       lastAction: "Dernière action",
       waiting: "En attente",
       realtimeIpc: "Temps réel via Tauri IPC",
-      controlsTitle: "Contrôles de l'overlay (B2)",
+      controlsTitle: "Contrôles de l'overlay & Bridge IPC",
       visibleTitle: "Curseur IA visible par-dessus toutes les fenêtres",
       visibleDesc: "Affiche le pointeur animé, le halo de clic et le cadre autour des éléments ciblés.",
       clickThroughTitle: "Mode Click-Through permanent",
       clickThroughDesc: "Tous tes clics traversent la couche transparente — l'overlay ne te bloque jamais.",
       alwaysOn: "Toujours actif",
-      syncTitle: "Liaison moteur Windows / Mac (SYNC 1)",
-      syncDesc: "Prêt à recevoir les coordonnées réelles du moteur OS via WebSocket local.",
-      readyBadge: "Prêt",
+      syncTitle: "Pont WebSocket local (SYNC 1)",
+      syncDesc: "Écoute les événements du moteur OS sur ws://127.0.0.1:47890.",
+      connectedBadge: "Connecté",
+      waitingBridgeBadge: "En attente",
       cursorActiveLabel: "Curseur IA actif",
+      sessionTitle: "Session Bureau dédié (B5)",
+      createDesktop: "Créer bureau IA",
+      closeDesktop: "Fermer bureau",
+      desktopCreated: "Bureau IA #1 ouvert",
+      desktopIdle: "Aucun bureau isolé actif",
+      desktopDesc: "Espace dédié pour exécuter les fenêtres de l'IA séparément de ton écran principal.",
+    },
+    permissions: {
+      title: "Permissions & Sécurité",
+      subtitle: "Contrôle explicite des accès système et arrêt d'urgence global",
+      testPrompt: "Tester une demande",
+      shortcutCard: "Arrêt d'urgence global",
+      shortcutSub: "Coupe l'IA et masque le curseur même en arrière-plan",
+      policySection: "Politique d'accès par catégorie",
+      ask: "Demander",
+      session: "Session",
+      deny: "Bloquer",
+      auditTitle: "Historique des décisions",
+      auditEmpty: "Aucune demande d'accès traitée pour l'instant.",
+      grantedOnce: "Autorisé (1×)",
+      grantedSession: "Autorisé (session)",
+      denied: "Refusé",
+      scopes: {
+        read_ui_tree: {
+          title: "Lecture de l'arbre UI",
+          desc: "Lire les noms et positions des boutons/champs (sans capture d'écran).",
+        },
+        mouse_keyboard: {
+          title: "Curseur & Clavier",
+          desc: "Déplacer le curseur IA, cliquer et saisir du texte dans les applications.",
+        },
+        launch_app: {
+          title: "Lancement d'applications",
+          desc: "Ouvrir un logiciel installé sur l'ordinateur (ex. Notepad, navigateur).",
+        },
+        manage_desktop: {
+          title: "Gestion du bureau IA",
+          desc: "Créer, basculer ou fermer un espace/bureau dédié à l'IA.",
+        },
+        filesystem: {
+          title: "Accès fichiers",
+          desc: "Lire ou modifier des fichiers en dehors du dossier du projet.",
+        },
+      },
+      modalTitle: "Demande d'accès système",
+      modalSub: "L'agent IA souhaite exécuter cette action :",
+      allowOnce: "Autoriser 1 fois",
+      allowSession: "Autoriser la session",
+      refuse: "Refuser",
+      stopToast: "Arrêt d'urgence activé — curseur masqué et commandes stoppées.",
+    },
+    cli: {
+      title: "Connecter un CLI",
+      subtitle: "Branche ton CLI d'IA en 1 clic via le protocole MCP",
+      bridgeCard: "Pont IPC local",
+      bridgeReady: "Actif sur ws://127.0.0.1:47890 (en attente de core/mcp-server)",
+      bridgeConnected: "Connecté en direct à core/mcp-server",
+      copy: "Copier",
+      copied: "Copié !",
+      stepHint: "Compile d'abord le serveur : cargo build --release -p noname-mcp-server",
+      providers: {
+        claude: {
+          subtitle: "Claude Code (terminal)",
+          note: "Ajoute le serveur MCP directement dans Claude Code.",
+        },
+        gemini: {
+          subtitle: "Gemini CLI (~/.gemini/settings.json)",
+          note: "Colle ce bloc dans la section mcpServers de Gemini CLI.",
+        },
+        codex: {
+          subtitle: "Codex CLI (~/.codex/config.toml)",
+          note: "Ajoute cette entrée MCP dans la configuration Codex.",
+        },
+        generic: {
+          subtitle: "JSON MCP standard (tout client compatible)",
+          note: "Compatible avec Cursor, Antigravity et tout client MCP stdio.",
+        },
+      },
     },
     settings: {
       title: "Paramètres",
@@ -215,21 +345,28 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       controlSection: "Exécution IA",
       defaultModeTitle: "Mode de contrôle par défaut",
       defaultModeDesc: "Supervisé demande ton accord avant les actions sensibles.",
+      onboardingTitle: "Guide de démarrage",
+      onboardingDesc: "Revoir les 3 étapes de configuration initiale (langue, sécurité, CLI).",
+      replayOnboarding: "Revoir le guide",
       aboutSection: "Système",
       platformTitle: "Système détecté",
       platformDesc: "Application multiplateforme Windows & macOS (Tauri v2).",
       protocolTitle: "Protocole de communication",
       protocolDesc: "Model Context Protocol (MCP) · perception par arbre UI sans screenshots.",
     },
-    placeholders: {
-      nextStageTitle: "Module prévu à l'étape suivante",
-      permissionsTitle: "Permissions & Sécurité",
-      permissionsStage: "Étape B3",
-      permissionsDesc:
-        "Validation explicite avant chaque accès sensible et raccourci d'arrêt d'urgence Ctrl+Alt+Esc.",
-      cliTitle: "Connecter un CLI",
-      cliStage: "Étape B4",
-      cliDesc: "Configuration MCP en un clic pour Claude Code, Gemini CLI et Codex.",
+    onboarding: {
+      step1Title: "Bienvenue sur NoNameProject",
+      step1Sub: "Choisis ta langue et ton thème. Tu pourras les modifier à tout moment dans Paramètres.",
+      step2Title: "Contrôle transparent & sécurisé",
+      step2Sub:
+        "L'IA pilote via l'arbre UI (zéro screenshot) avec un curseur visible. Appuie sur Ctrl+Alt+Esc à tout moment pour tout stopper instantanément.",
+      step3Title: "Prêt à brancher ton CLI",
+      step3Sub:
+        "Copie la config MCP dans l'onglet CLI ou teste dès maintenant le curseur IA dans Bureau IA.",
+      back: "Retour",
+      next: "Continuer",
+      finish: "Commencer",
+      skip: "Passer",
     },
   },
 
@@ -243,7 +380,8 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       settings: "Settings",
     },
     status: {
-      listening: "Listening · MCP",
+      listening: "Ready · Local MCP",
+      connected: "Connected · OS Engine",
       paused: "Paused",
       stopped: "Stopped",
       toggleTheme: "Toggle theme",
@@ -267,7 +405,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       you: "You",
       planPrefix: (cli, model) =>
         `Plan prepared with ${cli} (${model}) without screenshots — ~95 tokens instead of ~1,500.`,
-      modeSupervisedNote: "Permission prompt armed before system execution.",
+      modeSupervisedNote: "User confirmation requested before execution.",
       modeAutonomousNote: "Autonomous execution on the dedicated desktop.",
       models: {
         "claude-sonnet": { desc: "Balanced speed & action accuracy", tag: "Recommended" },
@@ -285,6 +423,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       pause: "Pause",
       resume: "Resume",
       stop: "Stop",
+      exportJson: "Export JSON",
       actions: "Actions",
       currentSession: "Current session",
       tokensUsed: "Tokens used",
@@ -311,16 +450,95 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       lastAction: "Last action",
       waiting: "Waiting",
       realtimeIpc: "Real-time via Tauri IPC",
-      controlsTitle: "Overlay controls (B2)",
+      controlsTitle: "Overlay Controls & IPC Bridge",
       visibleTitle: "Visible AI cursor above all windows",
       visibleDesc: "Displays the animated pointer, click ripple, and target highlight box.",
       clickThroughTitle: "Always-on Click-Through mode",
       clickThroughDesc: "All your clicks pass right through the transparent layer without blocking you.",
       alwaysOn: "Always on",
-      syncTitle: "Windows / macOS engine link (SYNC 1)",
-      syncDesc: "Ready to receive live OS adapter coordinates over local WebSocket.",
-      readyBadge: "Ready",
+      syncTitle: "Local WebSocket Bridge (SYNC 1)",
+      syncDesc: "Listening for OS engine events on ws://127.0.0.1:47890.",
+      connectedBadge: "Connected",
+      waitingBridgeBadge: "Waiting",
       cursorActiveLabel: "AI cursor active",
+      sessionTitle: "Dedicated AI Desktop Session (B5)",
+      createDesktop: "Create AI desktop",
+      closeDesktop: "Close desktop",
+      desktopCreated: "AI Desktop #1 active",
+      desktopIdle: "No isolated desktop active",
+      desktopDesc: "Dedicated workspace to run AI windows separately from your main screen.",
+    },
+    permissions: {
+      title: "Permissions & Security",
+      subtitle: "Explicit system access control and global emergency stop",
+      testPrompt: "Test request",
+      shortcutCard: "Global Emergency Stop",
+      shortcutSub: "Immediately halts the AI and hides the cursor even in background",
+      policySection: "Access policy by scope",
+      ask: "Ask",
+      session: "Session",
+      deny: "Block",
+      auditTitle: "Decision log",
+      auditEmpty: "No permission requests processed yet.",
+      grantedOnce: "Allowed (1×)",
+      grantedSession: "Allowed (session)",
+      denied: "Denied",
+      scopes: {
+        read_ui_tree: {
+          title: "UI Tree inspection",
+          desc: "Read visible button/input labels and bounds (no screenshots).",
+        },
+        mouse_keyboard: {
+          title: "Cursor & Keyboard",
+          desc: "Move the AI cursor, click elements, and type into apps.",
+        },
+        launch_app: {
+          title: "Launch applications",
+          desc: "Start installed desktop apps (e.g. Notepad, browser).",
+        },
+        manage_desktop: {
+          title: "AI Desktop management",
+          desc: "Create, switch, or close the AI's dedicated workspace.",
+        },
+        filesystem: {
+          title: "File access",
+          desc: "Read or modify files outside the active workspace.",
+        },
+      },
+      modalTitle: "System access request",
+      modalSub: "The AI agent requests permission to run this action:",
+      allowOnce: "Allow once",
+      allowSession: "Allow for session",
+      refuse: "Deny",
+      stopToast: "Emergency stop triggered — cursor hidden and actions halted.",
+    },
+    cli: {
+      title: "Connect a CLI",
+      subtitle: "Connect any terminal AI CLI in one click via MCP",
+      bridgeCard: "Local IPC Bridge",
+      bridgeReady: "Active on ws://127.0.0.1:47890 (waiting for core/mcp-server)",
+      bridgeConnected: "Live connection to core/mcp-server",
+      copy: "Copy",
+      copied: "Copied!",
+      stepHint: "First build the server: cargo build --release -p noname-mcp-server",
+      providers: {
+        claude: {
+          subtitle: "Claude Code (terminal)",
+          note: "Registers the local MCP server directly in Claude Code.",
+        },
+        gemini: {
+          subtitle: "Gemini CLI (~/.gemini/settings.json)",
+          note: "Paste this block into Gemini CLI's mcpServers config.",
+        },
+        codex: {
+          subtitle: "Codex CLI (~/.codex/config.toml)",
+          note: "Add this MCP entry to your Codex CLI configuration.",
+        },
+        generic: {
+          subtitle: "Standard MCP JSON (any compatible client)",
+          note: "Works with Cursor, Antigravity, and any stdio MCP host.",
+        },
+      },
     },
     settings: {
       title: "Settings",
@@ -335,21 +553,28 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       controlSection: "AI Execution",
       defaultModeTitle: "Default control mode",
       defaultModeDesc: "Supervised asks for your approval before sensitive system actions.",
+      onboardingTitle: "Quick start guide",
+      onboardingDesc: "Replay the 3-step onboarding walkthrough (language, safety, CLI).",
+      replayOnboarding: "Replay guide",
       aboutSection: "System",
       platformTitle: "Detected OS",
       platformDesc: "Cross-platform Windows & macOS desktop app (Tauri v2).",
       protocolTitle: "Communication protocol",
       protocolDesc: "Model Context Protocol (MCP) · screenshot-free UI tree perception.",
     },
-    placeholders: {
-      nextStageTitle: "Scheduled for the next milestone",
-      permissionsTitle: "Permissions & Security",
-      permissionsStage: "Step B3",
-      permissionsDesc:
-        "Explicit user consent before sensitive access plus global emergency stop shortcut Ctrl+Alt+Esc.",
-      cliTitle: "Connect a CLI",
-      cliStage: "Step B4",
-      cliDesc: "One-click MCP setup for Claude Code, Gemini CLI, and Codex.",
+    onboarding: {
+      step1Title: "Welcome to NoNameProject",
+      step1Sub: "Pick your language and theme. You can change them anytime in Settings.",
+      step2Title: "Transparent & safe control",
+      step2Sub:
+        "AI acts via the UI tree (zero screenshots) with a visible cursor. Press Ctrl+Alt+Esc anytime to halt everything immediately.",
+      step3Title: "Ready to connect your CLI",
+      step3Sub:
+        "Copy the MCP config from the CLI tab, or test the visible AI cursor right now in AI Desktop.",
+      back: "Back",
+      next: "Continue",
+      finish: "Get started",
+      skip: "Skip",
     },
   },
 
@@ -363,7 +588,8 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       settings: "设置",
     },
     status: {
-      listening: "监听中 · MCP",
+      listening: "就绪 · 本地 MCP",
+      connected: "已连接 · 系统引擎",
       paused: "已暂停",
       stopped: "已停止",
       toggleTheme: "切换主题",
@@ -386,7 +612,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       you: "你",
       planPrefix: (cli, model) =>
         `已通过 ${cli}（${model}）生成无截图执行计划 — 预计仅需 95 tokens（截图模式约 1,500）。`,
-      modeSupervisedNote: "执行系统操作前将请求你的确认。",
+      modeSupervisedNote: "执行前将请求你的确认。",
       modeAutonomousNote: "将在专属 AI 桌面中自主执行。",
       models: {
         "claude-sonnet": { desc: "速度与操作精准度兼顾", tag: "推荐" },
@@ -404,6 +630,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       pause: "暂停",
       resume: "继续",
       stop: "停止",
+      exportJson: "导出 JSON",
       actions: "执行次数",
       currentSession: "当前会话",
       tokensUsed: "已消耗 Tokens",
@@ -430,16 +657,95 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       lastAction: "最近操作",
       waiting: "等待中",
       realtimeIpc: "通过 Tauri IPC 实时同步",
-      controlsTitle: "悬浮层控制（B2）",
+      controlsTitle: "悬浮层控制与 IPC 桥接",
       visibleTitle: "在所有窗口上方显示 AI 光标",
       visibleDesc: "显示平滑移动的虚拟指针、点击涟漪与目标元素高亮框。",
       clickThroughTitle: "永久鼠标穿透模式",
       clickThroughDesc: "你的所有点击都会直接穿透透明层，不会遮挡正常操作。",
       alwaysOn: "始终开启",
-      syncTitle: "Windows / macOS 引擎桥接（SYNC 1）",
-      syncDesc: "已准备就绪，可通过本地 WebSocket 接收真实系统坐标。",
-      readyBadge: "就绪",
+      syncTitle: "本地 WebSocket 桥接（SYNC 1）",
+      syncDesc: "正在 ws://127.0.0.1:47890 监听系统引擎事件。",
+      connectedBadge: "已连接",
+      waitingBridgeBadge: "等待中",
       cursorActiveLabel: "AI 光标已启用",
+      sessionTitle: "专属 AI 桌面会话（B5）",
+      createDesktop: "创建 AI 桌面",
+      closeDesktop: "关闭桌面",
+      desktopCreated: "AI 桌面 #1 运行中",
+      desktopIdle: "未启动独立桌面",
+      desktopDesc: "独立空间，让 AI 窗口与主屏幕分离运行。",
+    },
+    permissions: {
+      title: "权限与安全",
+      subtitle: "显式系统权限控制与全局紧急停止",
+      testPrompt: "测试授权弹窗",
+      shortcutCard: "全局紧急停止",
+      shortcutSub: "即使应用在后台也能立即停止 AI 并隐藏光标",
+      policySection: "按能力配置访问策略",
+      ask: "询问",
+      session: "本会话",
+      deny: "禁止",
+      auditTitle: "授权记录",
+      auditEmpty: "暂无权限请求记录。",
+      grantedOnce: "已允许（单次）",
+      grantedSession: "已允许（本会话）",
+      denied: "已拒绝",
+      scopes: {
+        read_ui_tree: {
+          title: "读取 UI 树",
+          desc: "读取可见按钮/输入框的名称与位置（不截图）。",
+        },
+        mouse_keyboard: {
+          title: "光标与键盘",
+          desc: "移动 AI 光标、点击界面元素并在应用中输入文本。",
+        },
+        launch_app: {
+          title: "启动应用程序",
+          desc: "打开电脑上安装的软件（如记事本、浏览器）。",
+        },
+        manage_desktop: {
+          title: "管理 AI 桌面",
+          desc: "创建、切换或关闭 AI 专属虚拟桌面。",
+        },
+        filesystem: {
+          title: "文件访问",
+          desc: "读取或修改项目目录之外的文件。",
+        },
+      },
+      modalTitle: "系统访问请求",
+      modalSub: "AI 代理请求执行以下操作：",
+      allowOnce: "仅允许本次",
+      allowSession: "本会话均允许",
+      refuse: "拒绝",
+      stopToast: "已触发紧急停止 — 光标已隐藏，所有任务已中止。",
+    },
+    cli: {
+      title: "连接 CLI",
+      subtitle: "通过 MCP 协议一键接入任意终端 AI CLI",
+      bridgeCard: "本地 IPC 桥接",
+      bridgeReady: "已在 ws://127.0.0.1:47890 就绪（等待 core/mcp-server 连接）",
+      bridgeConnected: "已实时连接至 core/mcp-server",
+      copy: "复制",
+      copied: "已复制！",
+      stepHint: "先编译服务器：cargo build --release -p noname-mcp-server",
+      providers: {
+        claude: {
+          subtitle: "Claude Code（终端）",
+          note: "直接将本地 MCP 服务器注册到 Claude Code。",
+        },
+        gemini: {
+          subtitle: "Gemini CLI（~/.gemini/settings.json）",
+          note: "将此配置粘贴到 Gemini CLI 的 mcpServers 中。",
+        },
+        codex: {
+          subtitle: "Codex CLI（~/.codex/config.toml）",
+          note: "将此 MCP 条目添加到 Codex CLI 配置文件。",
+        },
+        generic: {
+          subtitle: "标准 MCP JSON（兼容任意客户端）",
+          note: "兼容 Cursor、Antigravity 及所有 stdio MCP 客户端。",
+        },
+      },
     },
     settings: {
       title: "设置",
@@ -454,20 +760,26 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       controlSection: "AI 执行",
       defaultModeTitle: "默认控制模式",
       defaultModeDesc: "监督模式会在执行敏感系统操作前请求你的授权。",
+      onboardingTitle: "快速上手引导",
+      onboardingDesc: "重新查看 3 步初始配置引导（语言、安全、CLI）。",
+      replayOnboarding: "重看引导",
       aboutSection: "系统信息",
       platformTitle: "当前系统",
       platformDesc: "Windows 与 macOS 跨平台桌面应用（Tauri v2）。",
       protocolTitle: "通信协议",
       protocolDesc: "Model Context Protocol（MCP）· 基于 UI 树的无截图感知。",
     },
-    placeholders: {
-      nextStageTitle: "下一阶段开发模块",
-      permissionsTitle: "权限与安全",
-      permissionsStage: "阶段 B3",
-      permissionsDesc: "在访问敏感系统能力前弹出授权确认，并支持全局紧急停止快捷键 Ctrl+Alt+Esc。",
-      cliTitle: "连接 CLI",
-      cliStage: "阶段 B4",
-      cliDesc: "一键生成 Claude Code、Gemini CLI 与 Codex 的 MCP 配置。",
+    onboarding: {
+      step1Title: "欢迎使用 NoNameProject",
+      step1Sub: "选择你的语言与外观主题，随时可在「设置」中调整。",
+      step2Title: "透明且安全的系统控制",
+      step2Sub: "AI 通过 UI 树操作（零截图）并显示可见光标。随时按下 Ctrl+Alt+Esc 立即紧急停止。",
+      step3Title: "准备好连接你的 CLI",
+      step3Sub: "前往「CLI」页一键复制 MCP 配置，或在「AI 桌面」中测试可见光标。",
+      back: "上一步",
+      next: "继续",
+      finish: "开始使用",
+      skip: "跳过",
     },
   },
 };

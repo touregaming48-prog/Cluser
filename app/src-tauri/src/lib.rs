@@ -1,12 +1,27 @@
+mod ipc;
+
+use ipc::{IpcBridge, IPC_ADDR};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+struct SharedState {
+    stop_flag: Arc<AtomicBool>,
+    ipc: IpcBridge,
+}
 
 #[derive(Serialize)]
 struct AppStatus {
     platform: String,
     mcp_mode: String,
+    ipc_endpoint: String,
+    ipc_connected: bool,
+    emergency_shortcut: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,7 +72,6 @@ fn configure_overlay_window(app: &AppHandle) -> Result<ScreenSize, String> {
         logical_h = (size.height as f64) / scale;
     }
 
-    // Indispensable : les clics de l'utilisateur traversent l'overlay sans jamais bloquer
     let _ = overlay.set_ignore_cursor_events(true);
 
     Ok(ScreenSize {
@@ -66,12 +80,71 @@ fn configure_overlay_window(app: &AppHandle) -> Result<ScreenSize, String> {
     })
 }
 
+fn execute_emergency_stop(app: &AppHandle, state: &SharedState, reason: &str) {
+    state.stop_flag.store(true, Ordering::SeqCst);
+    let _ = app.emit_to("overlay", "ai-cursor-hide", ());
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.hide();
+    }
+    state.ipc.send_command(&json!({
+        "type": "emergency_stop",
+        "reason": reason
+    }));
+    let _ = app.emit_to("main", "emergency-stop-triggered", reason);
+}
+
 #[tauri::command]
-fn get_app_status() -> AppStatus {
+fn get_app_status(state: State<SharedState>) -> AppStatus {
     AppStatus {
         platform: std::env::consts::OS.to_string(),
-        mcp_mode: "MCP local · Overlay prêt".to_string(),
+        mcp_mode: if state.ipc.is_connected() {
+            "MCP connecté".to_string()
+        } else {
+            "MCP local · Prêt".to_string()
+        },
+        ipc_endpoint: format!("ws://{IPC_ADDR}"),
+        ipc_connected: state.ipc.is_connected(),
+        emergency_shortcut: "Ctrl+Alt+Esc".to_string(),
     }
+}
+
+#[tauri::command]
+fn trigger_emergency_stop(
+    app: AppHandle,
+    state: State<SharedState>,
+    reason: Option<String>,
+) -> Result<(), String> {
+    let why = reason.unwrap_or_else(|| "Arrêt demandé par l'utilisateur".to_string());
+    execute_emergency_stop(&app, &state, &why);
+    Ok(())
+}
+
+#[tauri::command]
+fn send_permission_decision(
+    state: State<SharedState>,
+    request_id: String,
+    granted: bool,
+    remember_for_session: bool,
+) -> Result<bool, String> {
+    let sent = state.ipc.send_command(&json!({
+        "type": "permission_response",
+        "request_id": request_id,
+        "granted": granted,
+        "remember_for_session": remember_for_session
+    }));
+    Ok(sent)
+}
+
+#[tauri::command]
+fn send_pause_state(state: State<SharedState>, paused: bool) -> Result<bool, String> {
+    if !paused {
+        state.stop_flag.store(false, Ordering::SeqCst);
+    }
+    let sent = state.ipc.send_command(&json!({
+        "type": "set_paused",
+        "paused": paused
+    }));
+    Ok(sent)
 }
 
 #[tauri::command]
@@ -109,7 +182,9 @@ fn emit_cursor_click(app: AppHandle, payload: CursorClickPayload) -> Result<(), 
 }
 
 #[tauri::command]
-fn run_cursor_demo(app: AppHandle) -> Result<(), String> {
+fn run_cursor_demo(app: AppHandle, state: State<SharedState>) -> Result<(), String> {
+    state.stop_flag.store(false, Ordering::SeqCst);
+    let stop_flag = Arc::clone(&state.stop_flag);
     let screen = configure_overlay_window(&app)?;
     if let Some(overlay) = app.get_webview_window("overlay") {
         overlay.show().map_err(|e| e.to_string())?;
@@ -167,6 +242,9 @@ fn run_cursor_demo(app: AppHandle) -> Result<(), String> {
         ];
 
         for (x, y, label, bounds, should_click) in steps {
+            if stop_flag.load(Ordering::SeqCst) {
+                break;
+            }
             let _ = app.emit_to(
                 "overlay",
                 "ai-cursor-move",
@@ -189,6 +267,9 @@ fn run_cursor_demo(app: AppHandle) -> Result<(), String> {
             );
             thread::sleep(Duration::from_millis(620));
 
+            if stop_flag.load(Ordering::SeqCst) {
+                break;
+            }
             if should_click {
                 let _ = app.emit_to(
                     "overlay",
@@ -210,13 +291,34 @@ fn run_cursor_demo(app: AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let emergency_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Escape);
+
     tauri::Builder::default()
-        .setup(|app| {
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, shortcut, event| {
+                    if event.state() == ShortcutState::Pressed && shortcut == &emergency_shortcut {
+                        let state = app.state::<SharedState>();
+                        execute_emergency_stop(app, &state, "Raccourci global Ctrl+Alt+Esc");
+                    }
+                })
+                .build(),
+        )
+        .setup(move |app| {
+            let ipc = IpcBridge::start(app.handle().clone());
+            app.manage(SharedState {
+                stop_flag: Arc::new(AtomicBool::new(false)),
+                ipc,
+            });
             let _ = configure_overlay_window(&app.handle());
+            let _ = app.global_shortcut().register(emergency_shortcut);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_app_status,
+            trigger_emergency_stop,
+            send_permission_decision,
+            send_pause_state,
             set_overlay_visible,
             emit_cursor_move,
             emit_cursor_click,

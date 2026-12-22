@@ -34,7 +34,7 @@
 | `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
 | `core/os-adapter` | Dev 1 | 🟡 `MockAdapter` prêt, stubs Win/Mac | Implémenter `windows.rs` (`IUIAutomation` + `SendInput`) |
 | `core/mcp-server` | Dev 1 | 🟡 Serveur stdio MCP fonctionnel en `--mock` | Connecter le bridge IPC vers `app/` (curseur + permissions) |
-| `app/` | Dev 2 | 🟡 **B1 & B2 terminés** (Tauri v2 + Prompt + Overlay Curseur visible) | **B3** : modale de permissions + raccourci global `Ctrl+Alt+Esc` |
+| `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
 ---
@@ -49,6 +49,17 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Drissa (`main`, B3 + B4 + B5 UI + B6 Onboarding + Pont WebSocket IPC)
+- **Fait :**
+  - **B3 (Permissions & Sécurité)** : onglet **Permissions** avec politiques par catégorie (`Demander / Session / Bloquer`), journal d'audit, modale de consentement (*Autoriser 1× / Session / Refuser*) et **raccourci global d'arrêt d'urgence `Ctrl+Alt+Esc`** (`tauri-plugin-global-shortcut`).
+  - **B4 (Connecteur CLI 1-clic)** : onglet **CLI** générant les configurations MCP prêtes à copier pour **Claude Code**, **Gemini CLI**, **Codex CLI** et **JSON MCP standard**.
+  - **Préparation SYNC 1 (`app/src-tauri/src/ipc.rs`)** : serveur **WebSocket IPC local sur `ws://127.0.0.1:47890`** prêt à recevoir `CoreToAppEvent` depuis `core/mcp-server` (curseur, clics, permissions, logs) et renvoyer `AppToCoreCommand` (`permission_response`, `emergency_stop`, `set_paused`).
+  - **B5 (UI Session & Export)** : gestion de session Bureau IA + export JSON du journal d'actions et d'audit.
+  - **B6 (Onboarding)** : guide de bienvenue en 3 étapes (langue/thème, sécurité `Ctrl+Alt+Esc`, CLI) rejouable depuis **Paramètres**.
+  - Traduction complète **Français / English / 中文** sur toutes les pages.
+- **Décisions / Changements de contrat :** Port WebSocket IPC local fixé à **`ws://127.0.0.1:47890`** (aucun fichier `core/` Windows modifié — zéro conflit avec Elies).
+- **Prochaine étape :** Attendre **A1 + A2** d'Elies sur Windows (`core/os-adapter/src/windows.rs`), puis **SYNC 1** (brancher `core/mcp-server` sur `ws://127.0.0.1:47890`).
 
 ### 2026-12-22 — Drissa (`main`, merge B2)
 - **Fait :**
