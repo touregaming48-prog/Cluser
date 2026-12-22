@@ -3,7 +3,10 @@ mod ipc;
 use ipc::{IpcClient, DEFAULT_IPC_URL, DEFAULT_PERMISSION_TIMEOUT};
 use noname_os_adapter::mock::MockAdapter;
 use noname_os_adapter::{MouseButton, OsAdapter, ScrollDirection};
-use noname_protocol::{estimate_tokens, format_compact, format_delta, UiSnapshot};
+use noname_protocol::{
+    estimate_tokens, estimate_tokens_saved, format_compact, format_delta, stabilize_ids,
+    UiSnapshot, SCREENSHOT_BASELINE_TOKENS,
+};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::thread;
@@ -72,8 +75,102 @@ impl ServerState {
 
         self.adapter.click_point(cx, cy, button, double_click)?;
         let summary = format!("Clicked [{id}] \"{}\" at ({cx}, {cy})", node.name);
-        self.ipc.emit_action_log("click_element", &summary, 18);
         Ok(summary)
+    }
+
+    fn execute_type_text(
+        &mut self,
+        id: Option<u32>,
+        text: &str,
+        clear_first: bool,
+        submit: bool,
+    ) -> Result<String, String> {
+        let count = text.chars().count();
+        if let Some(target_id) = id {
+            let _ = self.execute_click(target_id, MouseButton::Left, "left", false)?;
+            thread::sleep(Duration::from_millis(30));
+        }
+        self.ipc.check_execution_allowed()?;
+        if clear_first {
+            self.adapter.press_hotkey(&["Ctrl".into(), "A".into()])?;
+            self.adapter.press_hotkey(&["Backspace".into()])?;
+        }
+        self.ipc
+            .emit_keyboard_activity(&format!("Saisie ({count} caractères)"));
+        self.adapter.type_text(text, submit)?;
+        Ok(format!("Typed {count} chars (submit={submit})"))
+    }
+
+    fn execute_scroll(
+        &mut self,
+        id: Option<u32>,
+        dir_str: &str,
+        direction: ScrollDirection,
+        amount: u32,
+    ) -> Result<String, String> {
+        let target = if let Some(target_id) = id {
+            let snap = match &self.last_snapshot {
+                Some(s) => s.clone(),
+                None => self.adapter.snapshot_active_window(8)?,
+            };
+            let node = snap
+                .nodes
+                .iter()
+                .find(|n| n.id == target_id)
+                .ok_or_else(|| format!("Element id={target_id} not found in current UI tree"))?;
+            Some(node.bounds)
+        } else {
+            None
+        };
+        if let Some(bounds) = target {
+            let (cx, cy) = bounds.center();
+            self.ipc
+                .emit_cursor_move(cx, cy, Some(bounds), Some(&format!("Scroll : {dir_str}")));
+        }
+        self.adapter.scroll(target, direction, amount)?;
+        Ok(format!("Scrolled {dir_str} by {amount}"))
+    }
+
+    fn execute_hotkey(&mut self, keys: &[String]) -> Result<String, String> {
+        let joined = keys.join("+");
+        self.ipc
+            .emit_keyboard_activity(&format!("Raccourci : {joined}"));
+        self.adapter.press_hotkey(keys)?;
+        Ok(format!("Pressed hotkey: {joined}"))
+    }
+
+    fn execute_wait_ms(&self, ms: u64) -> Result<String, String> {
+        let capped = ms.min(10_000);
+        let step = Duration::from_millis(20);
+        let mut remaining = Duration::from_millis(capped);
+        while !remaining.is_zero() {
+            self.ipc.check_execution_allowed()?;
+            let slice = remaining.min(step);
+            thread::sleep(slice);
+            remaining = remaining.saturating_sub(slice);
+        }
+        self.ipc.check_execution_allowed()?;
+        Ok(format!("Waited {capped}ms"))
+    }
+
+    fn parse_scroll_direction(dir_str: &str) -> Result<ScrollDirection, String> {
+        match dir_str {
+            "up" => Ok(ScrollDirection::Up),
+            "down" => Ok(ScrollDirection::Down),
+            "left" => Ok(ScrollDirection::Left),
+            "right" => Ok(ScrollDirection::Right),
+            other => Err(format!(
+                "Invalid scroll direction '{other}' (expected up|down|left|right)"
+            )),
+        }
+    }
+
+    fn parse_button(args: &Value) -> (MouseButton, &'static str) {
+        match args.get("button").and_then(Value::as_str).unwrap_or("left") {
+            "right" => (MouseButton::Right, "right"),
+            "middle" => (MouseButton::Middle, "middle"),
+            _ => (MouseButton::Left, "left"),
+        }
     }
 
     fn handle_tool_call(&mut self, name: &str, args: &Value) -> Result<String, String> {
@@ -86,12 +183,16 @@ impl ServerState {
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 let max_depth = args.get("max_depth").and_then(Value::as_u64).unwrap_or(8) as usize;
-                let snap = self.adapter.snapshot_active_window(max_depth)?;
+                let mut snap = self.adapter.snapshot_active_window(max_depth)?;
+                if let Some(prev) = &self.last_snapshot {
+                    stabilize_ids(prev, &mut snap);
+                }
                 let rendered = match (&self.last_snapshot, diff_only) {
                     (Some(prev), true) => format_delta(prev, &snap),
                     _ => format_compact(&snap),
                 };
                 let est = estimate_tokens(&rendered);
+                let saved = estimate_tokens_saved(est);
                 let summary = format!(
                     "Snapshot \"{}\" ({} nœuds)",
                     snap.window_title,
@@ -99,7 +200,7 @@ impl ServerState {
                 );
                 self.ipc.emit_action_log("get_ui_tree", &summary, est);
                 self.last_snapshot = Some(snap);
-                Ok(format!("{rendered}\n[tokens≈{est}]"))
+                Ok(format!("{rendered}\n[tokens≈{est}, saved≈{saved}]"))
             }
             "click_element" => {
                 let id = args
@@ -111,12 +212,7 @@ impl ServerState {
                     .get("double_click")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let (button, button_str) =
-                    match args.get("button").and_then(Value::as_str).unwrap_or("left") {
-                        "right" => (MouseButton::Right, "right"),
-                        "middle" => (MouseButton::Middle, "middle"),
-                        _ => (MouseButton::Left, "left"),
-                    };
+                let (button, button_str) = Self::parse_button(args);
 
                 let node_name = self
                     .last_snapshot
@@ -131,13 +227,16 @@ impl ServerState {
                     &desc,
                     DEFAULT_PERMISSION_TIMEOUT,
                 )?;
-                self.execute_click(id, button, button_str, double_click)
+                let summary = self.execute_click(id, button, button_str, double_click)?;
+                self.ipc.emit_action_log("click_element", &summary, 18);
+                Ok(summary)
             }
             "type_text" => {
                 let text = args
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "Missing required string field: text".to_string())?;
+                let id = args.get("id").and_then(Value::as_u64).map(|v| v as u32);
                 let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
                 let clear_first = args
                     .get("clear_first")
@@ -151,19 +250,7 @@ impl ServerState {
                     &desc,
                     DEFAULT_PERMISSION_TIMEOUT,
                 )?;
-                if let Some(id) = args.get("id").and_then(Value::as_u64) {
-                    let _ = self.execute_click(id as u32, MouseButton::Left, "left", false)?;
-                    thread::sleep(Duration::from_millis(30));
-                }
-                self.ipc.check_execution_allowed()?;
-                if clear_first {
-                    self.adapter.press_hotkey(&["Ctrl".into(), "A".into()])?;
-                    self.adapter.press_hotkey(&["Backspace".into()])?;
-                }
-                self.ipc
-                    .emit_keyboard_activity(&format!("Saisie ({count} caractères)"));
-                self.adapter.type_text(text, submit)?;
-                let summary = format!("Typed {count} chars (submit={submit})");
+                let summary = self.execute_type_text(id, text, clear_first, submit)?;
                 self.ipc.emit_action_log("type_text", &summary, 16);
                 Ok(summary)
             }
@@ -172,18 +259,9 @@ impl ServerState {
                     .get("direction")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "Missing required string field: direction".to_string())?;
-                let direction = match dir_str {
-                    "up" => ScrollDirection::Up,
-                    "down" => ScrollDirection::Down,
-                    "left" => ScrollDirection::Left,
-                    "right" => ScrollDirection::Right,
-                    other => {
-                        return Err(format!(
-                            "Invalid scroll direction '{other}' (expected up|down|left|right)"
-                        ))
-                    }
-                };
+                let direction = Self::parse_scroll_direction(dir_str)?;
                 let amount = args.get("amount").and_then(Value::as_u64).unwrap_or(3) as u32;
+                let id = args.get("id").and_then(Value::as_u64).map(|v| v as u32);
                 let desc = format!("Défiler {dir_str} (×{amount})");
                 self.ipc.request_permission(
                     "mouse_keyboard",
@@ -191,31 +269,7 @@ impl ServerState {
                     &desc,
                     DEFAULT_PERMISSION_TIMEOUT,
                 )?;
-                let target = if let Some(id) = args.get("id").and_then(Value::as_u64) {
-                    let id = id as u32;
-                    let snap = match &self.last_snapshot {
-                        Some(s) => s.clone(),
-                        None => self.adapter.snapshot_active_window(8)?,
-                    };
-                    let node =
-                        snap.nodes.iter().find(|n| n.id == id).ok_or_else(|| {
-                            format!("Element id={id} not found in current UI tree")
-                        })?;
-                    Some(node.bounds)
-                } else {
-                    None
-                };
-                if let Some(bounds) = target {
-                    let (cx, cy) = bounds.center();
-                    self.ipc.emit_cursor_move(
-                        cx,
-                        cy,
-                        Some(bounds),
-                        Some(&format!("Scroll : {dir_str}")),
-                    );
-                }
-                self.adapter.scroll(target, direction, amount)?;
-                let summary = format!("Scrolled {dir_str} by {amount}");
+                let summary = self.execute_scroll(id, dir_str, direction, amount)?;
                 self.ipc.emit_action_log("scroll_element", &summary, 14);
                 Ok(summary)
             }
@@ -236,12 +290,146 @@ impl ServerState {
                     &desc,
                     DEFAULT_PERMISSION_TIMEOUT,
                 )?;
-                self.ipc
-                    .emit_keyboard_activity(&format!("Raccourci : {joined}"));
-                self.adapter.press_hotkey(&keys)?;
-                let summary = format!("Pressed hotkey: {joined}");
+                let summary = self.execute_hotkey(&keys)?;
                 self.ipc.emit_action_log("press_hotkey", &summary, 12);
                 Ok(summary)
+            }
+            "batch_actions" => {
+                let actions = args
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "Missing required array field: actions".to_string())?;
+                if actions.is_empty() || actions.len() > 10 {
+                    return Err(format!(
+                        "batch_actions expects 1..=10 actions (got {})",
+                        actions.len()
+                    ));
+                }
+
+                let mut parsed: Vec<(&str, Value)> = Vec::with_capacity(actions.len());
+                let mut needs_input_perm = false;
+                let mut tool_names: Vec<&str> = Vec::with_capacity(actions.len());
+                for item in actions {
+                    let tool = item
+                        .get("tool")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "Each batch item requires string field: tool".to_string())?;
+                    match tool {
+                        "click_element" | "type_text" | "press_hotkey" | "scroll_element" => {
+                            needs_input_perm = true;
+                        }
+                        "wait_ms" => {}
+                        other => {
+                            return Err(format!("Unsupported tool '{other}' inside batch_actions"));
+                        }
+                    }
+                    let sub_args = item.get("args").cloned().unwrap_or_else(|| json!({}));
+                    tool_names.push(tool);
+                    parsed.push((tool, sub_args));
+                }
+
+                if needs_input_perm {
+                    let desc = format!(
+                        "Lot de {} actions ({})",
+                        parsed.len(),
+                        tool_names.join(" → ")
+                    );
+                    self.ipc.request_permission(
+                        "mouse_keyboard",
+                        "batch_actions",
+                        &desc,
+                        DEFAULT_PERMISSION_TIMEOUT,
+                    )?;
+                }
+
+                let mut step_logs = Vec::with_capacity(parsed.len());
+                for (tool, sub_args) in &parsed {
+                    self.ipc.check_execution_allowed()?;
+                    let line = match *tool {
+                        "click_element" => {
+                            let id =
+                                sub_args.get("id").and_then(Value::as_u64).ok_or_else(|| {
+                                    "Missing required integer field: id".to_string()
+                                })? as u32;
+                            let double_click = sub_args
+                                .get("double_click")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let (button, button_str) = Self::parse_button(sub_args);
+                            self.execute_click(id, button, button_str, double_click)?
+                        }
+                        "type_text" => {
+                            let text = sub_args
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| "Missing required string field: text".to_string())?;
+                            let id = sub_args.get("id").and_then(Value::as_u64).map(|v| v as u32);
+                            let submit = sub_args
+                                .get("submit")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let clear_first = sub_args
+                                .get("clear_first")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            self.execute_type_text(id, text, clear_first, submit)?
+                        }
+                        "scroll_element" => {
+                            let dir_str = sub_args
+                                .get("direction")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    "Missing required string field: direction".to_string()
+                                })?;
+                            let direction = Self::parse_scroll_direction(dir_str)?;
+                            let amount =
+                                sub_args.get("amount").and_then(Value::as_u64).unwrap_or(3) as u32;
+                            let id = sub_args.get("id").and_then(Value::as_u64).map(|v| v as u32);
+                            self.execute_scroll(id, dir_str, direction, amount)?
+                        }
+                        "press_hotkey" => {
+                            let keys: Vec<String> = sub_args
+                                .get("keys")
+                                .and_then(Value::as_array)
+                                .ok_or_else(|| "Missing required array field: keys".to_string())?
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(String::from)
+                                .collect();
+                            self.execute_hotkey(&keys)?
+                        }
+                        "wait_ms" => {
+                            let ms = sub_args.get("ms").and_then(Value::as_u64).unwrap_or(100);
+                            self.execute_wait_ms(ms)?
+                        }
+                        _ => unreachable!(),
+                    };
+                    step_logs.push(line);
+                }
+
+                let mut snap = self.adapter.snapshot_active_window(8)?;
+                if let Some(prev) = &self.last_snapshot {
+                    stabilize_ids(prev, &mut snap);
+                }
+                let diff = match &self.last_snapshot {
+                    Some(prev) => format_delta(prev, &snap),
+                    None => format_compact(&snap),
+                };
+                self.last_snapshot = Some(snap);
+
+                let body = format!(
+                    "BATCH ({} ok): {}\n{diff}",
+                    step_logs.len(),
+                    step_logs.join(" | ")
+                );
+                let est = estimate_tokens(&body);
+                let saved = (step_logs.len() * SCREENSHOT_BASELINE_TOKENS).saturating_sub(est);
+                self.ipc.emit_action_log(
+                    "batch_actions",
+                    &format!("{} actions exécutées", step_logs.len()),
+                    est,
+                );
+                Ok(format!("{body}\n[tokens≈{est}, saved≈{saved}]"))
             }
             "launch_app" => {
                 let app_name = args
@@ -536,6 +724,117 @@ mod tests {
             .expect_err("denied permission must block click");
         assert!(err.contains("refusée"));
 
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn five_action_batch_scenario_uses_under_400_tokens() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+        let snap = state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .expect("initial snapshot");
+        let batch = state
+            .handle_tool_call(
+                "batch_actions",
+                &json!({
+                    "actions": [
+                        { "tool": "click_element", "args": { "id": 1 } },
+                        { "tool": "type_text", "args": { "text": "Salut" } },
+                        { "tool": "wait_ms", "args": { "ms": 10 } },
+                        { "tool": "click_element", "args": { "id": 2 } },
+                        { "tool": "press_hotkey", "args": { "keys": ["Ctrl", "S"] } }
+                    ]
+                }),
+            )
+            .expect("batch_actions");
+        assert!(batch.contains("BATCH (5 ok)"));
+        assert!(batch.contains("Fichier enregistré"));
+        let total_tokens = estimate_tokens(&snap) + estimate_tokens(&batch);
+        assert!(
+            total_tokens < 400,
+            "expected < 400 tokens for 5-action scenario, got {total_tokens}"
+        );
+    }
+
+    #[test]
+    fn batch_actions_rejects_empty_too_many_or_unknown_tools() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+        assert!(state
+            .handle_tool_call("batch_actions", &json!({ "actions": [] }))
+            .is_err());
+        let eleven: Vec<Value> = (0..11)
+            .map(|_| json!({ "tool": "wait_ms", "args": { "ms": 1 } }))
+            .collect();
+        assert!(state
+            .handle_tool_call("batch_actions", &json!({ "actions": eleven }))
+            .is_err());
+        assert!(state
+            .handle_tool_call(
+                "batch_actions",
+                &json!({ "actions": [{ "tool": "launch_app", "args": { "name": "calc" } }] })
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn batch_actions_aborts_on_emergency_stop_during_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let ws_url = format!("ws://127.0.0.1:{port}");
+
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept client");
+            let mut ws = accept(stream).expect("ws handshake");
+            let Message::Text(txt) = ws.read().expect("read permission_request") else {
+                panic!("expected text");
+            };
+            let v: Value = serde_json::from_str(&txt).unwrap();
+            assert_eq!(v["type"], "permission_request");
+            assert_eq!(v["tool_name"], "batch_actions");
+            ws.send(Message::Text(
+                json!({
+                    "type": "permission_response",
+                    "request_id": v["request_id"],
+                    "granted": true,
+                    "remember_for_session": false
+                })
+                .to_string(),
+            ))
+            .unwrap();
+            thread::sleep(Duration::from_millis(25));
+            ws.send(Message::Text(
+                json!({ "type": "emergency_stop", "reason": "Ctrl+Alt+Esc" }).to_string(),
+            ))
+            .unwrap();
+            thread::sleep(Duration::from_millis(60));
+        });
+
+        let ipc = IpcClient::start(ws_url);
+        let start = Instant::now();
+        while !ipc.is_connected() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ipc.is_connected());
+
+        let mut state = ServerState::new(true, ipc);
+        let t0 = Instant::now();
+        let err = state
+            .handle_tool_call(
+                "batch_actions",
+                &json!({
+                    "actions": [
+                        { "tool": "wait_ms", "args": { "ms": 2000 } },
+                        { "tool": "click_element", "args": { "id": 2 } }
+                    ]
+                }),
+            )
+            .expect_err("batch must abort on emergency_stop");
+        let elapsed = t0.elapsed();
+        assert!(err.contains("arrêt d'urgence"));
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "batch took {elapsed:?} to abort"
+        );
         server.join().expect("server thread");
     }
 }

@@ -101,7 +101,7 @@ flowchart TD
   - Gérer `emergency_stop` et `set_paused` pour couper immédiatement l'exécution.
   - **Critère de fin :** impossible d'agir sans accord utilisateur, et `emergency_stop` stoppe tout en < 50 ms.
 
-- [ ] **A4 — Optimisation Tokens : Batching + Delta + `launch_app`** (`feat/a4-batch-and-delta`)
+- [x] **A4 — Optimisation Tokens : Batching + Delta + `launch_app`** (`feat/a4-batch-and-delta`)
   - Implémenter `batch_actions` (enchaîner plusieurs actions en 1 seul appel LLM), `scroll_element` et `launch_app`.
   - Affiner le filtre UIA (tronquer les textes trop longs, dédupliquer, calculer `estimated_tokens` et `estimated_tokens_saved`).
   - **Critère de fin :** un scénario de 5 actions consomme **< 400 tokens au total** (contre ~7 500+ en screenshots).
