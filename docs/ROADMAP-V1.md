@@ -133,7 +133,7 @@ flowchart TD
   - Implémenter `manage_desktop` (`create`, `list`, `switch`, `close`) sous Windows (bureaux virtuels Windows + préparation écran virtuel IDD pour l'isolation complète en V1.1/V2).
   - **Critère de fin :** l'IA peut créer son propre espace et y ouvrir ses fenêtres.
 
-- [ ] **A6 — Opti Navigateur Web + Fallback Vision ciblé** (`feat/a6-browser-and-fallback`)
+- [x] **A6 — Opti Navigateur Web + Fallback Vision ciblé** (`feat/a6-browser-and-fallback`)
   - Améliorer la lecture des pages web dans Chrome/Edge (accessibilité web UIA ou bridge CDP léger).
   - Ajouter un outil optionnel `get_region_screenshot` réservé uniquement aux éléments opaques (canvas, images) sur zone réduite.
   - **Critère de fin :** l'IA remplit un formulaire web ou navigue sur GitHub de façon rapide et fiable.
