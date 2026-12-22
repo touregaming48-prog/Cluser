@@ -34,7 +34,7 @@
 | `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
 | `core/os-adapter` | Dev 1 | 🟡 `MockAdapter` prêt, stubs Win/Mac | Implémenter `windows.rs` (`IUIAutomation` + `SendInput`) |
 | `core/mcp-server` | Dev 1 | 🟡 Serveur stdio MCP fonctionnel en `--mock` | Connecter le bridge IPC vers `app/` (curseur + permissions) |
-| `app/` | Dev 2 | 🟡 **B1 terminé** (Tauri v2 + Prompt + Activité) | **B2** : fenêtre overlay transparente + curseur IA visible |
+| `app/` | Dev 2 | 🟡 **B1 & B2 terminés** (Tauri v2 + Prompt + Overlay Curseur visible) | **B3** : modale de permissions + raccourci global `Ctrl+Alt+Esc` |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
 ---
@@ -49,6 +49,12 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Drissa (`main`, merge B2)
+- **Fait :**
+  - Implémentation et validation sur macOS de **B2 (`feat/b2-cursor-overlay`)** : fenêtre Tauri transparente plein écran *click-through*, curseur IA monochrome animé avec cadre cible, étiquette d'action et halo de clic (`app/overlay.html`, `app/src/overlay.ts`, `app/src-tauri/src/lib.rs`).
+  - Onglet **Bureau IA** activé avec bouton **Tester le curseur**, switch Afficher/Masquer et coordonnées temps réel remontées dans **Activité**.
+- **Prochaine étape :** Ajout page **Paramètres** + support multilingue (**FR / EN / 中文**), puis **B3** (modale de permissions + raccourci `Ctrl+Alt+Esc`) et **SYNC 1** avec Elies dès que `A1+A2` sont prêts.
 
 ### 2026-12-22 — Drissa (`main`, merge B1)
 - **Fait :**
