@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NoNameProject MCP Tools Contract",
+  "version": "0.1.0",
+  "tools": [
+    {
+      "name": "get_ui_tree",
+      "description": "Retourne une vue texte ultra-compacte des éléments interactifs visibles (sans screenshot). Utiliser diff_only=true après la première lecture pour minimiser les tokens.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "diff_only": {
+            "type": "boolean",
+            "default": true,
+            "description": "Ne renvoyer que les changements depuis le dernier snapshot."
+          },
+          "window_id": {
+            "type": "string",
+            "description": "Optionnel : cibler une fenêtre précise plutôt que la fenêtre active."
+          },
+          "max_depth": {
+            "type": "integer",
+            "default": 8,
+            "minimum": 1,
+            "maximum": 20
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "click_element",
+      "description": "Déplace le curseur IA visible sur l'élément ciblé par son ID et effectue un clic.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "button": {
+            "type": "string",
+            "enum": ["left", "right", "middle"],
+            "default": "left"
+          },
+          "double_click": { "type": "boolean", "default": false }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "type_text",
+      "description": "Saisit du texte via le clavier virtuel (optionnellement en cliquant d'abord sur un champ cible par son ID).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "text": { "type": "string" },
+          "clear_first": { "type": "boolean", "default": false },
+          "submit": { "type": "boolean", "default": false }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "press_hotkey",
+      "description": "Exécute un raccourci clavier (ex: ['Ctrl', 'S'] ou ['Cmd', 'C']).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["keys"],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "scroll_element",
+      "description": "Fait défiler une zone ou la fenêtre active.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["direction"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+          "amount": { "type": "integer", "default": 3, "minimum": 1, "maximum": 20 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "batch_actions",
+      "description": "Exécute une séquence d'actions en un seul tour LLM pour diviser la latence et les tokens.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["actions"],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "required": ["tool", "args"],
+              "properties": {
+                "tool": {
+                  "type": "string",
+                  "enum": ["click_element", "type_text", "press_hotkey", "scroll_element", "wait_ms"]
+                },
+                "args": { "type": "object" }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "launch_app",
+      "description": "Lance une application système (soumis à validation de permission utilisateur).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string" },
+          "args": {
+            "type": "array",
+            "items": { "type": "string" },
+            "default": []
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_desktop",
+      "description": "Crée, liste ou bascule sur le bureau dédié de l'IA.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["create", "list", "switch", "close"]
+          },
+          "desktop_id": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

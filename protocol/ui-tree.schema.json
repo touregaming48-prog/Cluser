@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NoNameProject UI Tree Snapshot",
+  "type": "object",
+  "required": ["window_id", "window_title", "bounds", "nodes"],
+  "properties": {
+    "window_id": { "type": "string" },
+    "window_title": { "type": "string" },
+    "bounds": { "$ref": "#/$defs/rect" },
+    "nodes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/uiNode" }
+    }
+  },
+  "$defs": {
+    "rect": {
+      "type": "object",
+      "required": ["x", "y", "w", "h"],
+      "properties": {
+        "x": { "type": "integer" },
+        "y": { "type": "integer" },
+        "w": { "type": "integer", "minimum": 0 },
+        "h": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "uiNode": {
+      "type": "object",
+      "required": ["id", "role", "name", "bounds"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "role": {
+          "type": "string",
+          "enum": ["btn", "input", "edit", "link", "menu", "tab", "chk", "radio", "list", "item", "dialog", "text", "other"]
+        },
+        "name": { "type": "string" },
+        "value": { "type": ["string", "null"] },
+        "enabled": { "type": "boolean", "default": true },
+        "focused": { "type": "boolean", "default": false },
+        "bounds": { "$ref": "#/$defs/rect" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

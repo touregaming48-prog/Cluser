@@ -1,0 +1,11 @@
+[package]
+name = "noname-mcp-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+noname-protocol = { path = "../protocol" }
+noname-os-adapter = { path = "../os-adapter" }
+serde.workspace = true
+serde_json.workspace = true

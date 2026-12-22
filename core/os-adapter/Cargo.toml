@@ -1,0 +1,8 @@
+[package]
+name = "noname-os-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+noname-protocol = { path = "../protocol" }

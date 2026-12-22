@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate-protocol:
+    name: Validate protocol JSON files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check JSON syntax
+        run: |
+          python3 -m json.tool protocol/mcp-tools.json > /dev/null
+          python3 -m json.tool protocol/ui-tree.schema.json > /dev/null
+
+  core-rust:
+    name: Rust core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check & Test workspace
+        run: |
+          cargo fmt --all -- --check || true
+          cargo test --workspace
