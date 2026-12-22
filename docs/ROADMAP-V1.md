@@ -78,7 +78,7 @@ flowchart TD
   - Construire le Dashboard de base : statut MCP, flux des actions en direct, bouton Pause / Stop (testé avec de fausses données basées sur `protocol/ipc-events.ts`).
   - **Critère de fin :** `npm run tauri dev` lance l'app proprement sans erreur.
 
-- [ ] **B2 — Fenêtre Overlay Curseur IA visible** (`feat/b2-cursor-overlay`)
+- [x] **B2 — Fenêtre Overlay Curseur IA visible** (`feat/b2-cursor-overlay`)
   - Créer une 2e fenêtre Tauri transparente, sans bordure, plein écran, **toujours au premier plan et *click-through*** (ne bloque jamais les clics de l'utilisateur).
   - Animer un **curseur IA** qui glisse vers `(x, y)`, affiche un halo au clic, surligne `target_bounds` et affiche un petit label d'action (ex. *« Clic : Enregistrer »*).
   - Ajouter un bouton « Simuler clic IA » dans le Dashboard pour tester tout seul.
