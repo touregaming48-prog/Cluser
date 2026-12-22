@@ -85,10 +85,10 @@ flowchart TD
   - **Critère de fin :** le curseur IA se déplace fluidement au-dessus de tes autres applis sans gêner ta souris.
 
 ### 🤝 SYNC 1 — Mise en commun & Merge #1
-1. Relecture croisée + merge des PR **A1, A2, B1, B2** dans `main`.
-2. **Branchement ensemble (1–2h)** : connecter `core/mcp-server` et `app/` via un **WebSocket local** (ex. `ws://127.0.0.1:47890`) pour envoyer `cursor_move`, `cursor_click` et `action_log`.
+1. ~~Relecture croisée + merge des PR **A1, A2, B1, B2** dans `main`.~~ ✅
+2. ~~**Branchement ensemble (1–2h)** : connecter `core/mcp-server` et `app/` via un **WebSocket local** (`ws://127.0.0.1:47890`) pour envoyer `cursor_move`, `cursor_click`, `keyboard_activity` et `action_log`.~~ ✅ (`feat/sync1-ipc-bridge`)
 3. **Validation SYNC 1 :** un CLI d'IA pilote Notepad → tu vois le curseur IA bouger et cliquer en direct + logs dans le Dashboard.
-4. Mettre à jour `CONTEXT.md`.
+4. ~~Mettre à jour `CONTEXT.md`.~~ ✅
 
 ---
 

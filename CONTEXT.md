@@ -33,7 +33,7 @@
 | `protocol/` | Commun | ✅ Base v0.1 posée | Valider les 8 outils MCP et types IPC avec le collaborateur |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
 | `core/os-adapter` | Dev 1 | ✅ **A1 + A2 terminés** (`MockAdapter` + Windows UIA + `SendInput` clics/clavier/raccourcis/scroll) | **A3** : gardien permissions & arrêt d'urgence (après SYNC 1) |
-| `core/mcp-server` | Dev 1 | 🟡 Serveur stdio MCP fonctionnel en réel Windows (A1+A2) et `--mock` | **SYNC 1** : connecter le client WebSocket IPC vers `ws://127.0.0.1:47890` (`app/`) |
+| `core/mcp-server` | Dev 1 | ✅ **SYNC 1 branché** (serveur stdio MCP réel Windows + client WebSocket IPC `ws://127.0.0.1:47890`) | **A3** : bloquer les actions sensibles via `permission_request` / `permission_response` et appliquer `emergency_stop` / `set_paused` |
 | `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
@@ -49,6 +49,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Elies / Dev 1 (`feat/sync1-ipc-bridge`)
+- **Fait :**
+  - Ajout du client WebSocket IPC local dans `core/mcp-server/src/ipc.rs` (`tungstenite = "0.24"`, même version que `app/src-tauri`, URL par défaut `ws://127.0.0.1:47890`) avec reconnexion automatique et dégradation gracieuse si `app/` n'est pas lancée.
+  - Branchement dans `core/mcp-server/src/main.rs` : émission en direct de `cursor_move`, `cursor_click`, `keyboard_activity` (sans jamais logger le texte saisi) et `action_log` (avec `estimated_tokens` / `estimated_tokens_saved`), plus flags CLI `--ipc <url>` / `--no-ipc` et env `NONAME_IPC_URL`.
+  - Réception et stockage en arrière-plan des commandes `set_paused` et `emergency_stop` (prêts à être appliqués dans **A3**).
+  - Tests WebSocket locaux ajoutés (`3/3` `noname-mcp-server`, `9/9` `noname-os-adapter`, `2/2` `noname-protocol`, 0 warning `clippy` sur `noname-mcp-server`).
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/` ni `app/` (conforme à `protocol/ipc-events.ts` et `app/src-tauri/src/ipc.rs`).
+- **Prochaine étape :** Merge PR SYNC 1, puis démarrage de **A3** (`feat/a3-permission-gate` : modale de permissions bloquante + arrêt d'urgence `Ctrl+Alt+Esc` effectif côté `core/`).
 
 ### 2026-12-22 — Elies / Dev 1 (`feat/a2-windows-input`)
 - **Fait :**
