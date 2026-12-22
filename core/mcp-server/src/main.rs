@@ -1,5 +1,5 @@
 use noname_os_adapter::mock::MockAdapter;
-use noname_os_adapter::{MouseButton, OsAdapter};
+use noname_os_adapter::{MouseButton, OsAdapter, ScrollDirection};
 use noname_protocol::{estimate_tokens, format_compact, format_delta, UiSnapshot};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -39,7 +39,10 @@ impl ServerState {
     fn handle_tool_call(&mut self, name: &str, args: &Value) -> Result<String, String> {
         match name {
             "get_ui_tree" => {
-                let diff_only = args.get("diff_only").and_then(Value::as_bool).unwrap_or(true);
+                let diff_only = args
+                    .get("diff_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 let max_depth = args.get("max_depth").and_then(Value::as_u64).unwrap_or(8) as usize;
                 let snap = self.adapter.snapshot_active_window(max_depth)?;
                 let rendered = match (&self.last_snapshot, diff_only) {
@@ -54,8 +57,12 @@ impl ServerState {
                 let id = args
                     .get("id")
                     .and_then(Value::as_u64)
-                    .ok_or_else(|| "Missing required integer field: id".to_string())? as u32;
-                let double_click = args.get("double_click").and_then(Value::as_bool).unwrap_or(false);
+                    .ok_or_else(|| "Missing required integer field: id".to_string())?
+                    as u32;
+                let double_click = args
+                    .get("double_click")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let button = match args.get("button").and_then(Value::as_str).unwrap_or("left") {
                     "right" => MouseButton::Right,
                     "middle" => MouseButton::Middle,
@@ -83,11 +90,57 @@ impl ServerState {
                     .and_then(Value::as_str)
                     .ok_or_else(|| "Missing required string field: text".to_string())?;
                 let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+                let clear_first = args
+                    .get("clear_first")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if let Some(id) = args.get("id").and_then(Value::as_u64) {
                     let _ = self.handle_tool_call("click_element", &json!({ "id": id }))?;
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+                if clear_first {
+                    self.adapter.press_hotkey(&["Ctrl".into(), "A".into()])?;
+                    self.adapter.press_hotkey(&["Backspace".into()])?;
                 }
                 self.adapter.type_text(text, submit)?;
-                Ok(format!("Typed {} chars (submit={submit})", text.chars().count()))
+                Ok(format!(
+                    "Typed {} chars (submit={submit})",
+                    text.chars().count()
+                ))
+            }
+            "scroll_element" => {
+                let dir_str = args
+                    .get("direction")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing required string field: direction".to_string())?;
+                let direction = match dir_str {
+                    "up" => ScrollDirection::Up,
+                    "down" => ScrollDirection::Down,
+                    "left" => ScrollDirection::Left,
+                    "right" => ScrollDirection::Right,
+                    other => {
+                        return Err(format!(
+                            "Invalid scroll direction '{other}' (expected up|down|left|right)"
+                        ))
+                    }
+                };
+                let amount = args.get("amount").and_then(Value::as_u64).unwrap_or(3) as u32;
+                let target = if let Some(id) = args.get("id").and_then(Value::as_u64) {
+                    let id = id as u32;
+                    let snap = match &self.last_snapshot {
+                        Some(s) => s.clone(),
+                        None => self.adapter.snapshot_active_window(8)?,
+                    };
+                    let node =
+                        snap.nodes.iter().find(|n| n.id == id).ok_or_else(|| {
+                            format!("Element id={id} not found in current UI tree")
+                        })?;
+                    Some(node.bounds)
+                } else {
+                    None
+                };
+                self.adapter.scroll(target, direction, amount)?;
+                Ok(format!("Scrolled {dir_str} by {amount}"))
             }
             "press_hotkey" => {
                 let keys: Vec<String> = args
@@ -109,18 +162,26 @@ impl ServerState {
                 let app_args: Vec<String> = args
                     .get("args")
                     .and_then(Value::as_array)
-                    .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 self.adapter.launch_app(app_name, &app_args)?;
                 Ok(format!("Launched app: {app_name}"))
             }
-            other => Err(format!("Tool '{other}' is declared in contract but not wired yet")),
+            other => Err(format!(
+                "Tool '{other}' is declared in contract but not wired yet"
+            )),
         }
     }
 }
 
 fn tools_list_value() -> Value {
-    let parsed: Value = serde_json::from_str(TOOLS_CONTRACT).expect("valid protocol/mcp-tools.json");
+    let parsed: Value =
+        serde_json::from_str(TOOLS_CONTRACT).expect("valid protocol/mcp-tools.json");
     parsed.get("tools").cloned().unwrap_or_else(|| json!([]))
 }
 
@@ -170,7 +231,10 @@ fn main() {
             }),
             "tools/call" => {
                 let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let tool_args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 match state.handle_tool_call(tool_name, &tool_args) {
                     Ok(text) => json!({
                         "jsonrpc": "2.0",
