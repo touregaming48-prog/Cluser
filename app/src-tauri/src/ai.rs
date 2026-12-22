@@ -35,8 +35,8 @@ pub struct AiPromptResponse {
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(45))
+        .timeout_connect(Duration::from_secs(12))
+        .timeout_read(Duration::from_secs(120))
         .build()
 }
 
@@ -69,6 +69,18 @@ fn gemini_tool_declarations() -> Value {
                         "name": { "type": "STRING", "description": "Nom exact de l'application macOS/Windows." }
                     },
                     "required": ["name"]
+                }
+            },
+            {
+                "name": "open_url",
+                "description": "Ouvre directement une URL web (ex: YouTube, recherche YouTube/Google, GitHub) dans Safari, Google Chrome ou le navigateur par défaut. Ultra rapide, à privilégier pour tout site web.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "url": { "type": "STRING", "description": "URL complète commençant par https:// (ex: https://www.youtube.com/results?search_query=Squeezie)." },
+                        "browser": { "type": "STRING", "description": "Navigateur souhaité (ex: Safari, Google Chrome). Optionnel." }
+                    },
+                    "required": ["url"]
                 }
             },
             {
@@ -230,6 +242,11 @@ fn call_gemini_agent_loop(
         let body = json!({
             "systemInstruction": {
                 "parts": [{ "text": system_instruction }]
+            },
+            "generationConfig": {
+                "thinkingConfig": {
+                    "thinkingLevel": "LOW"
+                }
             },
             "contents": contents,
             "tools": tools

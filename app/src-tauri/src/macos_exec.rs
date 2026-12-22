@@ -95,6 +95,14 @@ impl DesktopExecutor {
                     .ok_or_else(|| "Paramètre manquant: name".to_string())?;
                 self.launch_app(app_name)
             }
+            "open_url" => {
+                let url = args
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Paramètre manquant: url".to_string())?;
+                let browser = args.get("browser").and_then(Value::as_str);
+                self.open_url(url, browser)
+            }
             "get_ui_tree" => self.get_ui_tree(),
             "click_element" => {
                 let id = args
@@ -198,6 +206,47 @@ impl DesktopExecutor {
         Err(format!(
             "launch_app('{app_name}') natif en cours d'intégration sur cet OS (disponible via SYNC 1 Windows)"
         ))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_url(&mut self, url: &str, browser: Option<&str>) -> Result<String, String> {
+        use std::process::Command;
+
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("URL invalide : doit commencer par http:// ou https://".into());
+        }
+
+        let target_label = browser.unwrap_or("Navigateur");
+        self.show_cursor(480.0, 180.0, &format!("URL · {target_label}"), None);
+
+        let mut cmd = Command::new("open");
+        if let Some(b) = browser.filter(|s| !s.trim().is_empty()) {
+            let normalized = match b.trim().to_lowercase().as_str() {
+                "chrome" | "google chrome" => "Google Chrome",
+                "safari" => "Safari",
+                "firefox" => "Firefox",
+                "brave" => "Brave Browser",
+                "arc" => "Arc",
+                _ => b.trim(),
+            };
+            cmd.args(["-a", normalized, url]);
+        } else {
+            cmd.arg(url);
+        }
+
+        let status = cmd
+            .status()
+            .map_err(|e| format!("Impossible d'ouvrir l'URL : {e}"))?;
+        if !status.success() {
+            return Err(format!("Échec d'ouverture de {url}"));
+        }
+        thread::sleep(Duration::from_millis(650));
+        Ok(format!("URL ouverte dans {target_label} : {url}"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn open_url(&mut self, url: &str, _browser: Option<&str>) -> Result<String, String> {
+        Err(format!("open_url('{url}') non branché sur cet OS"))
     }
 
     #[cfg(target_os = "macos")]
