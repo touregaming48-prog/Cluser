@@ -33,6 +33,8 @@ interface AppStatus {
   mcp_mode: string;
   ipc_endpoint: string;
   ipc_connected: boolean;
+  browser_endpoint: string;
+  browser_connected: boolean;
   emergency_shortcut: string;
 }
 
@@ -409,6 +411,8 @@ let runtimeInfo: AppStatus = {
   mcp_mode: "MCP local",
   ipc_endpoint: "ws://127.0.0.1:47890",
   ipc_connected: false,
+  browser_endpoint: "ws://127.0.0.1:47891",
+  browser_connected: false,
   emergency_shortcut: "Ctrl+Alt+Esc",
 };
 
@@ -1159,6 +1163,13 @@ function renderDesktopPage(): string {
           <div class="toggle-desc">${dict.desktop.syncDesc}</div>
         </div>
         <span class="nav-badge">${runtimeInfo.ipc_connected ? dict.desktop.connectedBadge : dict.desktop.waitingBridgeBadge}</span>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Extension Navigateur (Comet / Chrome DOM 5 ms)</div>
+          <div class="toggle-desc">Charge <code>extensions/browser-bridge</code> dans <code>chrome://extensions</code> pour lire et cliquer Wikipédia, Amazon, YouTube sans screenshot.</div>
+        </div>
+        <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${runtimeInfo.browser_connected ? "Connectée · DOM 5 ms" : "Non connectée"}</span>
       </div>
     </section>
   `;
@@ -2505,6 +2516,11 @@ async function bootstrap(): Promise<void> {
 
     await listen<boolean>("ipc-connection", (event) => {
       runtimeInfo.ipc_connected = event.payload;
+      render();
+    });
+
+    await listen<boolean>("browser-bridge-connection", (event) => {
+      runtimeInfo.browser_connected = event.payload;
       render();
     });
 

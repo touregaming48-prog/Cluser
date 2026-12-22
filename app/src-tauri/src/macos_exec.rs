@@ -1,3 +1,4 @@
+use crate::browser_bridge::BrowserBridge;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -5,6 +6,20 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push('+'),
+            byte => out.push_str(&format!("%{:02X}", byte)),
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiRect {
@@ -26,15 +41,19 @@ pub struct CachedNode {
 pub struct DesktopExecutor {
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
+    browser: BrowserBridge,
     last_nodes: Vec<CachedNode>,
+    last_tree_from_browser: bool,
 }
 
 impl DesktopExecutor {
-    pub fn new(app: AppHandle, stop_flag: Arc<AtomicBool>) -> Self {
+    pub fn new(app: AppHandle, stop_flag: Arc<AtomicBool>, browser: BrowserBridge) -> Self {
         Self {
             app,
             stop_flag,
+            browser,
             last_nodes: Vec::new(),
+            last_tree_from_browser: false,
         }
     }
 
@@ -104,6 +123,18 @@ impl DesktopExecutor {
                     .ok_or_else(|| "Paramètre manquant: url".to_string())?;
                 let browser = args.get("browser").and_then(Value::as_str);
                 self.open_url(url, browser)
+            }
+            "open_search" => {
+                let site = args
+                    .get("site")
+                    .and_then(Value::as_str)
+                    .unwrap_or("google");
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Paramètre manquant: query".to_string())?;
+                let browser = args.get("browser").and_then(Value::as_str);
+                self.open_search(site, query, browser)
             }
             "get_ui_tree" => {
                 let filter = args.get("filter").and_then(Value::as_str);
@@ -221,6 +252,18 @@ impl DesktopExecutor {
         ))
     }
 
+    fn open_search(&mut self, site: &str, query: &str, browser: Option<&str>) -> Result<String, String> {
+        let q = percent_encode(query.trim());
+        let url = match site.trim().to_lowercase().as_str() {
+            "wikipedia" | "wiki" => format!("https://fr.wikipedia.org/w/index.php?search={q}"),
+            "amazon" | "amazon.fr" => format!("https://www.amazon.fr/s?k={q}"),
+            "youtube" | "yt" => format!("https://www.youtube.com/results?search_query={q}"),
+            "github" => format!("https://github.com/search?q={q}"),
+            _ => format!("https://www.google.com/search?q={q}"),
+        };
+        self.open_url(&url, browser)
+    }
+
     #[cfg(target_os = "macos")]
     fn open_url(&mut self, url: &str, browser: Option<&str>) -> Result<String, String> {
         use std::process::Command;
@@ -231,6 +274,19 @@ impl DesktopExecutor {
 
         let target_label = browser.unwrap_or("Navigateur");
         self.show_cursor(480.0, 180.0, &format!("URL · {target_label}"), None);
+
+        // Si l'extension Browser Bridge est connectée et aucun navigateur différent n'est forcé,
+        // on navigue dans le MÊME onglet actif (0 onglet dupliqué !).
+        if self.browser.is_connected() && browser.is_none() {
+            if let Ok(res) = self.browser.call("navigate", json!({ "url": url })) {
+                thread::sleep(Duration::from_millis(900));
+                let msg = res
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Navigation effectuée dans l'onglet actif");
+                return Ok(msg.to_string());
+            }
+        }
 
         let mut cmd = Command::new("open");
         if let Some(b) = browser.filter(|s| !s.trim().is_empty()) {
@@ -266,6 +322,38 @@ impl DesktopExecutor {
     fn get_ui_tree(&mut self, filter: Option<&str>) -> Result<String, String> {
         use std::process::Command;
 
+        // Niveau 1 (Adaptive App Driver) : si l'extension navigateur est connectée,
+        // on lit le vrai DOM en ~5 ms au lieu de 7 000 ms !
+        if self.browser.is_connected() {
+            if let Ok(res) = self.browser.call("snapshot", json!({ "filter": filter.unwrap_or("") })) {
+                let title = res.get("title").and_then(Value::as_str).unwrap_or("Page web");
+                let url = res.get("url").and_then(Value::as_str).unwrap_or("");
+                let nodes: Vec<CachedNode> = res
+                    .get("nodes")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+
+                self.last_nodes = nodes.clone();
+                self.last_tree_from_browser = true;
+
+                let mut compact = format!("WEB-DOM \"{title}\" ({url})\n");
+                if nodes.is_empty() {
+                    compact.push_str("(0 élément DOM trouvé — essaie scroll(direction=\"down\") ou un autre filtre)\n");
+                } else {
+                    for n in &nodes {
+                        if let Some(val) = &n.value {
+                            compact.push_str(&format!("[{}] {} \"{}\" val=\"{}\"\n", n.id, n.role, n.name, val));
+                        } else {
+                            compact.push_str(&format!("[{}] {} \"{}\"\n", n.id, n.role, n.name));
+                        }
+                    }
+                }
+                return Ok(compact);
+            }
+        }
+
+        self.last_tree_from_browser = false;
         let jxa = r#"
 ObjC.import("stdlib");
 const rawFilter = $.getenv("NONAME_UI_FILTER");
@@ -458,6 +546,13 @@ if (procs.length === 0) {
     #[cfg(target_os = "macos")]
     fn scroll(&mut self, direction: &str, amount: i32) -> Result<String, String> {
         let dir = direction.trim().to_lowercase();
+        if self.last_tree_from_browser && self.browser.is_connected() {
+            self.show_cursor(640.0, 420.0, &format!("Scroll DOM · {dir}"), None);
+            if self.browser.call("scroll", json!({ "direction": dir })).is_ok() {
+                thread::sleep(Duration::from_millis(320));
+                return Ok(format!("Défilement page web ({dir}) effectué"));
+            }
+        }
         let lines = amount.clamp(1, 20);
         let delta = if dir == "up" { lines } else { -lines };
         self.show_cursor(640.0, 420.0, &format!("Scroll · {dir}"), None);
@@ -473,6 +568,20 @@ if (procs.length === 0) {
 
     #[cfg(target_os = "macos")]
     fn click_element(&mut self, id: u32, double_click: bool) -> Result<String, String> {
+        if self.last_tree_from_browser && self.browser.is_connected() {
+            let res = self.browser.call("click", json!({ "id": id }))?;
+            let clicked = res.get("clicked").and_then(Value::as_str).unwrap_or("élément");
+            if let Some(b) = res.get("bounds").cloned().and_then(|v| serde_json::from_value::<UiRect>(v).ok()) {
+                let cx = b.x + b.w / 2.0;
+                let cy = b.y + b.h / 2.0;
+                self.show_cursor(cx, cy, &format!("Clic DOM · {clicked}"), Some(b));
+                thread::sleep(Duration::from_millis(160));
+                self.pulse_click(cx, cy, double_click);
+            }
+            thread::sleep(Duration::from_millis(320));
+            return Ok(format!("Clic DOM effectué sur [{id}] \"{clicked}\""));
+        }
+
         let node = self
             .last_nodes
             .iter()
@@ -512,6 +621,19 @@ if (procs.length === 0) {
     #[cfg(target_os = "macos")]
     fn type_text(&mut self, text: &str, id: Option<u32>, submit: bool) -> Result<String, String> {
         if let Some(target_id) = id {
+            if self.last_tree_from_browser && self.browser.is_connected() {
+                let res = self.browser.call(
+                    "type",
+                    json!({ "id": target_id, "text": text, "submit": submit }),
+                )?;
+                if let Some(b) = res.get("bounds").cloned().and_then(|v| serde_json::from_value::<UiRect>(v).ok()) {
+                    let cx = b.x + b.w / 2.0;
+                    let cy = b.y + b.h / 2.0;
+                    self.show_cursor(cx, cy, &format!("Saisie DOM · {}", &text.chars().take(22).collect::<String>()), Some(b));
+                }
+                thread::sleep(Duration::from_millis(240));
+                return Ok(format!("Texte saisi dans champ DOM [{target_id}] : \"{text}\" (submit={submit})"));
+            }
             let _ = self.click_element(target_id, false)?;
         }
         self.show_cursor(520.0, 260.0, &format!("Clavier · {}", &text.chars().take(24).collect::<String>()), None);

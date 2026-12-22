@@ -1,3 +1,4 @@
+use crate::browser_bridge::BrowserBridge;
 use crate::macos_exec::DesktopExecutor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -83,10 +84,11 @@ fn http_agent() -> ureq::Agent {
 pub fn call_provider(
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
+    browser: BrowserBridge,
     req: AiPromptRequest,
 ) -> Result<AiPromptResponse, String> {
     match req.provider.as_str() {
-        "gemini" => call_gemini_agent_loop(app, stop_flag, req),
+        "gemini" => call_gemini_agent_loop(app, stop_flag, browser, req),
         "claude" => call_claude(req),
         "openai" => call_openai_compatible(req, "https://api.openai.com/v1/chat/completions"),
         "deepseek" => call_openai_compatible(req, "https://api.deepseek.com/chat/completions"),
@@ -109,6 +111,19 @@ fn gemini_tool_declarations() -> Value {
                         "name": { "type": "STRING", "description": "Nom exact de l'application macOS/Windows." }
                     },
                     "required": ["name"]
+                }
+            },
+            {
+                "name": "open_search",
+                "description": "Ouvre directement une recherche vérifiée (jamais de 404) sur wikipedia, amazon, youtube, google ou github. TOUJOURS utiliser cet outil en premier pour toute recherche sur un site !",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "site": { "type": "STRING", "description": "Un parmi: wikipedia, amazon, youtube, google, github." },
+                        "query": { "type": "STRING", "description": "Mots-clés de recherche (ex: \"DualSense\", \"Squeezie\", \"Alan Turing\")." },
+                        "browser": { "type": "STRING", "description": "Navigateur optionnel (laisser vide pour utiliser l'onglet actif)." }
+                    },
+                    "required": ["site", "query"]
                 }
             },
             {
@@ -256,6 +271,7 @@ fn post_gemini_with_retry(url: &str, api_key: &str, body: &Value) -> Result<Valu
 fn call_gemini_agent_loop(
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
+    browser: BrowserBridge,
     req: AiPromptRequest,
 ) -> Result<AiPromptResponse, String> {
     if req.api_key.trim().is_empty() {
@@ -268,11 +284,17 @@ fn call_gemini_agent_loop(
     );
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = gemini_tool_declarations();
-    let mut executor = DesktopExecutor::new(app.clone(), stop_flag);
+    let bridge_live = browser.is_connected();
+    let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
 
     let system_instruction = format!(
-        "{}\n\nIMPORTANT : Tu as de VRAIS outils connectés à ce Mac. Ne décris PAS un plan sans agir — APPELLE les outils. Sur un site web (Amazon, YouTube, etc.) : 1) utilise `open_url` directement, 2) attends 1500 ms si la page charge, 3) appelle `get_ui_tree(filter=\"Ajouter au panier\")` (ou le texte exact du bouton/vidéo voulu) pour obtenir son ID en ~25 tokens, 4) si `(offscreen)` ou 0 résultat, fais `scroll(direction=\"down\")` puis rappelle `get_ui_tree(filter=...)`, 5) clique réellement dessus avec `click_element(id)`. N'affirme JAMAIS qu'un bouton a été cliqué si tu n'as pas exécuté `click_element` (appuyer sur Entrée dans Cmd+F ne clique PAS sur un bouton).",
-        req.system_prompt
+        "{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour TOUTE recherche sur Wikipédia, Amazon, YouTube, Google ou GitHub, commence TOUJOURS par `open_search(site, query)` (n'invente JAMAIS une URL produit/article de mémoire !).\n2) Ne fais JAMAIS d'action dangereuse : aucun achat, paiement, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n3) Après `open_search`, attends 1200 ms puis appelle `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir un article Wikipédia, une vidéo ou un produit.\n4) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.",
+        req.system_prompt,
+        if bridge_live {
+            "CONNECTÉE (DOM 5 ms actif — utilise get_ui_tree + click_element)"
+        } else {
+            "NON CONNECTÉE (privilégie open_search sans boucler sur get_ui_tree)"
+        }
     );
 
     let mut contents: Vec<Value> = vec![json!({

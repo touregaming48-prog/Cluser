@@ -1,8 +1,10 @@
 mod ai;
+mod browser_bridge;
 mod ipc;
 mod macos_exec;
 
 use ai::{call_provider, AiPromptRequest, AiPromptResponse};
+use browser_bridge::{BrowserBridge, BROWSER_BRIDGE_ADDR};
 use ipc::{IpcBridge, IPC_ADDR};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,6 +18,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 struct SharedState {
     stop_flag: Arc<AtomicBool>,
     ipc: IpcBridge,
+    browser: BrowserBridge,
 }
 
 #[derive(Serialize)]
@@ -24,6 +27,8 @@ struct AppStatus {
     mcp_mode: String,
     ipc_endpoint: String,
     ipc_connected: bool,
+    browser_endpoint: String,
+    browser_connected: bool,
     emergency_shortcut: String,
 }
 
@@ -106,7 +111,8 @@ async fn send_ai_prompt(
 ) -> Result<AiPromptResponse, String> {
     state.stop_flag.store(false, Ordering::SeqCst);
     let stop_flag = Arc::clone(&state.stop_flag);
-    tauri::async_runtime::spawn_blocking(move || call_provider(app, stop_flag, request))
+    let browser = state.browser.clone();
+    tauri::async_runtime::spawn_blocking(move || call_provider(app, stop_flag, browser, request))
         .await
         .map_err(|e| format!("Erreur tâche agent: {e}"))?
 }
@@ -122,6 +128,8 @@ fn get_app_status(state: State<SharedState>) -> AppStatus {
         },
         ipc_endpoint: format!("ws://{IPC_ADDR}"),
         ipc_connected: state.ipc.is_connected(),
+        browser_endpoint: format!("ws://{BROWSER_BRIDGE_ADDR}"),
+        browser_connected: state.browser.is_connected(),
         emergency_shortcut: "Ctrl+Alt+Esc".to_string(),
     }
 }
@@ -330,9 +338,11 @@ pub fn run() {
         )
         .setup(move |app| {
             let ipc = IpcBridge::start(app.handle().clone());
+            let browser = BrowserBridge::start(app.handle().clone());
             app.manage(SharedState {
                 stop_flag: Arc::new(AtomicBool::new(false)),
                 ipc,
+                browser,
             });
             let _ = configure_overlay_window(&app.handle());
             let _ = app.global_shortcut().register(emergency_shortcut);
