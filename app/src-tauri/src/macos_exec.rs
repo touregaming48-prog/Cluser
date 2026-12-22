@@ -1,0 +1,535 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedNode {
+    pub id: u32,
+    pub role: String,
+    pub name: String,
+    pub value: Option<String>,
+    pub bounds: UiRect,
+}
+
+pub struct DesktopExecutor {
+    app: AppHandle,
+    stop_flag: Arc<AtomicBool>,
+    last_nodes: Vec<CachedNode>,
+}
+
+impl DesktopExecutor {
+    pub fn new(app: AppHandle, stop_flag: Arc<AtomicBool>) -> Self {
+        Self {
+            app,
+            stop_flag,
+            last_nodes: Vec::new(),
+        }
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop_flag.load(Ordering::SeqCst)
+    }
+
+    fn show_cursor(&self, x: f64, y: f64, label: &str, bounds: Option<UiRect>) {
+        if let Some(overlay) = self.app.get_webview_window("overlay") {
+            let _ = overlay.show();
+            let _ = overlay.set_ignore_cursor_events(true);
+        }
+        let _ = self.app.emit_to(
+            "overlay",
+            "ai-cursor-move",
+            json!({
+                "x": x,
+                "y": y,
+                "label": label,
+                "target_bounds": bounds,
+            }),
+        );
+        let _ = self.app.emit_to(
+            "main",
+            "demo-cursor-step",
+            json!({
+                "x": x.round(),
+                "y": y.round(),
+                "label": label,
+            }),
+        );
+    }
+
+    fn pulse_click(&self, x: f64, y: f64, double_click: bool) {
+        let _ = self.app.emit_to(
+            "overlay",
+            "ai-cursor-click",
+            json!({
+                "x": x,
+                "y": y,
+                "button": "left",
+                "double_click": double_click,
+            }),
+        );
+    }
+
+    pub fn execute_tool(&mut self, name: &str, args: &Value) -> Result<String, String> {
+        if self.is_stopped() {
+            return Err("Exécution interrompue par arrêt d'urgence".into());
+        }
+
+        match name {
+            "launch_app" => {
+                let app_name = args
+                    .get("name")
+                    .or_else(|| args.get("app_name"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Paramètre manquant: name".to_string())?;
+                self.launch_app(app_name)
+            }
+            "get_ui_tree" => self.get_ui_tree(),
+            "click_element" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| "Paramètre manquant: id".to_string())? as u32;
+                let double_click = args
+                    .get("double_click")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.click_element(id, double_click)
+            }
+            "type_text" => {
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Paramètre manquant: text".to_string())?;
+                let id = args.get("id").and_then(Value::as_u64).map(|v| v as u32);
+                let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+                self.type_text(text, id, submit)
+            }
+            "press_hotkey" => {
+                let keys: Vec<String> = args
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "Paramètre manquant: keys".to_string())?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect();
+                self.press_hotkey(&keys)
+            }
+            "wait_ms" => {
+                let ms = args
+                    .get("ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(400)
+                    .min(5000);
+                thread::sleep(Duration::from_millis(ms));
+                Ok(format!("Attente de {ms} ms terminée"))
+            }
+            other => Err(format!("Outil inconnu: {other}")),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
+        use std::process::Command;
+
+        self.show_cursor(420.0, 220.0, &format!("Ouverture · {app_name}"), None);
+
+        if app_name.eq_ignore_ascii_case("finder") {
+            let script = r#"
+                tell application "Finder"
+                    activate
+                    if (count of windows) is 0 then
+                        make new Finder window
+                    end if
+                end tell
+            "#;
+            let status = Command::new("osascript")
+                .args(["-e", script])
+                .status()
+                .map_err(|e| format!("Impossible d'ouvrir Finder: {e}"))?;
+            if !status.success() {
+                return Err("osascript Finder a échoué".into());
+            }
+        } else {
+            let status = Command::new("open")
+                .args(["-a", app_name])
+                .status()
+                .map_err(|e| format!("Impossible de lancer {app_name}: {e}"))?;
+            if !status.success() {
+                return Err(format!("Application introuvable sur macOS: {app_name}"));
+            }
+        }
+
+        thread::sleep(Duration::from_millis(550));
+        Ok(format!("Application '{app_name}' ouverte et mise au premier plan."))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
+        Err(format!(
+            "launch_app('{app_name}') natif en cours d'intégration sur cet OS (disponible via SYNC 1 Windows)"
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn get_ui_tree(&mut self) -> Result<String, String> {
+        use std::process::Command;
+
+        let jxa = r#"
+const se = Application("System Events");
+const procs = se.applicationProcesses.whose({ frontmost: true });
+if (procs.length === 0) {
+  JSON.stringify({ app: "", title: "", nodes: [] });
+} else {
+  const proc = procs[0];
+  const appName = proc.name();
+  let winTitle = "";
+  const nodes = [];
+  const keepRoles = new Set([
+    "AXButton", "AXTextField", "AXSearchField", "AXTextArea",
+    "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTabButton",
+    "AXMenuButton", "AXLink", "AXComboBox"
+  ]);
+  function shortRole(r) {
+    if (r === "AXButton" || r === "AXMenuButton" || r === "AXPopUpButton") return "btn";
+    if (r === "AXTextField" || r === "AXSearchField" || r === "AXComboBox") return "input";
+    if (r === "AXTextArea") return "edit";
+    if (r === "AXCheckBox") return "chk";
+    if (r === "AXRadioButton") return "radio";
+    if (r === "AXTabButton") return "tab";
+    if (r === "AXLink") return "link";
+    return "other";
+  }
+  function walk(el, depth) {
+    if (depth > 6 || nodes.length >= 60) return;
+    let role = "";
+    try { role = el.role(); } catch (e) { return; }
+    if (keepRoles.has(role)) {
+      try {
+        const pos = el.position();
+        const sz = el.size();
+        if (sz[0] > 0 && sz[1] > 0) {
+          let label = "";
+          try { label = el.title() || ""; } catch (e) {}
+          if (!label) { try { label = el.description() || ""; } catch (e) {} }
+          if (!label) { try { label = el.help() || ""; } catch (e) {} }
+          let val = null;
+          if (role === "AXTextField" || role === "AXSearchField" || role === "AXTextArea") {
+            try {
+              const v = el.value();
+              if (typeof v === "string") val = v.slice(0, 120);
+            } catch (e) {}
+          }
+          nodes.push({
+            id: nodes.length + 1,
+            role: shortRole(role),
+            name: String(label).replace(/\s+/g, " ").trim().slice(0, 60),
+            value: val,
+            bounds: { x: pos[0], y: pos[1], w: sz[0], h: sz[1] }
+          });
+        }
+      } catch (e) {}
+    }
+    let children = [];
+    try { children = el.uiElements(); } catch (e) { return; }
+    for (let i = 0; i < children.length && nodes.length < 60; i++) {
+      walk(children[i], depth + 1);
+    }
+  }
+  try {
+    const wins = proc.windows();
+    if (wins.length > 0) {
+      try { winTitle = wins[0].name() || ""; } catch (e) {}
+      walk(wins[0], 0);
+    }
+  } catch (e) {}
+  JSON.stringify({ app: appName, title: winTitle, nodes });
+}
+"#;
+
+        let output = Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", jxa])
+            .output()
+            .map_err(|e| format!("Impossible de lire l'arbre UI macOS: {e}"))?;
+
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "Accès Accessibilité macOS requis (Réglages Système → Confidentialité et sécurité → Accessibilité). Détail: {}",
+                err.trim()
+            ));
+        }
+
+        let raw = String::from_utf8_lossy(&output.stdout);
+        let parsed: Value = serde_json::from_str(raw.trim())
+            .map_err(|e| format!("Arbre UI invalide: {e}"))?;
+
+        let app_name = parsed.get("app").and_then(Value::as_str).unwrap_or("macOS");
+        let win_title = parsed.get("title").and_then(Value::as_str).unwrap_or("");
+        let nodes: Vec<CachedNode> = parsed
+            .get("nodes")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+
+        self.last_nodes = nodes.clone();
+
+        let mut compact = format!("WIN \"{app_name} — {win_title}\"\n");
+        for n in &nodes {
+            if let Some(val) = &n.value {
+                compact.push_str(&format!("[{}] {} \"{}\" val=\"{}\"\n", n.id, n.role, n.name, val));
+            } else {
+                compact.push_str(&format!("[{}] {} \"{}\"\n", n.id, n.role, n.name));
+            }
+        }
+        Ok(compact)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn get_ui_tree(&mut self) -> Result<String, String> {
+        Err("get_ui_tree natif en cours d'intégration sur cet OS (disponible via SYNC 1 Windows)".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn click_element(&mut self, id: u32, double_click: bool) -> Result<String, String> {
+        let node = self
+            .last_nodes
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .ok_or_else(|| format!("Élément [{id}] introuvable (appelle get_ui_tree d'abord)"))?;
+
+        let cx = node.bounds.x + node.bounds.w / 2.0;
+        let cy = node.bounds.y + node.bounds.h / 2.0;
+
+        self.show_cursor(
+            cx,
+            cy,
+            &format!("Clic · {}", if node.name.is_empty() { &node.role } else { &node.name }),
+            Some(node.bounds.clone()),
+        );
+        thread::sleep(Duration::from_millis(420));
+        if self.is_stopped() {
+            return Err("Arrêt d'urgence".into());
+        }
+
+        self.pulse_click(cx, cy, double_click);
+        macos_cg::click_at(cx, cy, double_click);
+        thread::sleep(Duration::from_millis(220));
+
+        Ok(format!(
+            "Clic effectué sur [{id}] \"{}\" à ({:.0}, {:.0})",
+            node.name, cx, cy
+        ))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn click_element(&mut self, id: u32, _double_click: bool) -> Result<String, String> {
+        Err(format!("click_element({id}) non branché sur cet OS"))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn type_text(&mut self, text: &str, id: Option<u32>, submit: bool) -> Result<String, String> {
+        if let Some(target_id) = id {
+            let _ = self.click_element(target_id, false)?;
+        }
+        self.show_cursor(520.0, 260.0, &format!("Clavier · {}", &text.chars().take(24).collect::<String>()), None);
+        macos_cg::type_unicode(text);
+        if submit {
+            thread::sleep(Duration::from_millis(120));
+            let _ = self.press_hotkey(&["return".to_string()]);
+        }
+        thread::sleep(Duration::from_millis(220));
+        Ok(format!("Texte saisi : \"{text}\" (submit={submit})"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn type_text(&mut self, _text: &str, _id: Option<u32>, _submit: bool) -> Result<String, String> {
+        Err("type_text non branché sur cet OS".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn press_hotkey(&mut self, keys: &[String]) -> Result<String, String> {
+        use std::process::Command;
+
+        if keys.is_empty() {
+            return Err("Liste keys vide".into());
+        }
+
+        let label = format!("Raccourci · {}", keys.join("+"));
+        self.show_cursor(480.0, 240.0, &label, None);
+
+        let mut modifiers = Vec::new();
+        let mut main_key: Option<String> = None;
+
+        for k in keys {
+            let lower = k.trim().to_lowercase();
+            match lower.as_str() {
+                "cmd" | "command" | "meta" | "super" => modifiers.push("command down"),
+                "ctrl" | "control" => modifiers.push("control down"),
+                "alt" | "option" => modifiers.push("option down"),
+                "shift" => modifiers.push("shift down"),
+                _ => main_key = Some(lower),
+            }
+        }
+
+        let using_clause = if modifiers.is_empty() {
+            String::new()
+        } else {
+            format!(" using {{{}}}", modifiers.join(", "))
+        };
+
+        let action_line = match main_key.as_deref() {
+            Some("return" | "enter") => format!("key code 36{using_clause}"),
+            Some("escape" | "esc") => format!("key code 53{using_clause}"),
+            Some("tab") => format!("key code 48{using_clause}"),
+            Some("space") => format!("key code 49{using_clause}"),
+            Some("backspace" | "delete") => format!("key code 51{using_clause}"),
+            Some("up") => format!("key code 126{using_clause}"),
+            Some("down") => format!("key code 125{using_clause}"),
+            Some("left") => format!("key code 123{using_clause}"),
+            Some("right") => format!("key code 124{using_clause}"),
+            Some(ch) => {
+                let safe = ch.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("keystroke \"{safe}\"{using_clause}")
+            }
+            None => return Err("Aucune touche principale dans press_hotkey".into()),
+        };
+
+        let script = format!("tell application \"System Events\" to {action_line}");
+        let output = Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("Erreur raccourci macOS: {e}"))?;
+
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "Impossible d'envoyer le raccourci (vérifie Accessibilité macOS): {}",
+                err.trim()
+            ));
+        }
+
+        thread::sleep(Duration::from_millis(320));
+        Ok(format!("Raccourci exécuté : {}", keys.join("+")))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn press_hotkey(&mut self, _keys: &[String]) -> Result<String, String> {
+        Err("press_hotkey non branché sur cet OS".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_cg {
+    use std::ffi::c_void;
+    use std::thread;
+    use std::time::Duration;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    const CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+    const CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
+    const CG_EVENT_MOUSE_MOVED: u32 = 5;
+    const CG_MOUSE_BUTTON_LEFT: u32 = 0;
+    const CG_HID_EVENT_TAP: u32 = 0;
+    const CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateMouseEvent(
+            source: *const c_void,
+            mouse_type: u32,
+            mouse_cursor_position: CGPoint,
+            mouse_button: u32,
+        ) -> *mut c_void;
+        fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
+        fn CGEventCreateKeyboardEvent(
+            source: *const c_void,
+            virtual_key: u16,
+            key_down: bool,
+        ) -> *mut c_void;
+        fn CGEventKeyboardSetUnicodeString(
+            event: *mut c_void,
+            string_length: usize,
+            unicode_string: *const u16,
+        );
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    pub fn click_at(x: f64, y: f64, double_click: bool) {
+        let pt = CGPoint { x, y };
+        unsafe {
+            let mv = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_MOUSE_MOVED, pt, CG_MOUSE_BUTTON_LEFT);
+            if !mv.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, mv);
+                CFRelease(mv);
+            }
+            thread::sleep(Duration::from_millis(30));
+
+            let clicks = if double_click { 2 } else { 1 };
+            for i in 1..=clicks {
+                let down = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_DOWN, pt, CG_MOUSE_BUTTON_LEFT);
+                let up = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_UP, pt, CG_MOUSE_BUTTON_LEFT);
+                if !down.is_null() {
+                    CGEventSetIntegerValueField(down, CG_MOUSE_EVENT_CLICK_STATE, i);
+                    CGEventPost(CG_HID_EVENT_TAP, down);
+                    CFRelease(down);
+                }
+                thread::sleep(Duration::from_millis(25));
+                if !up.is_null() {
+                    CGEventSetIntegerValueField(up, CG_MOUSE_EVENT_CLICK_STATE, i);
+                    CGEventPost(CG_HID_EVENT_TAP, up);
+                    CFRelease(up);
+                }
+                if double_click && i == 1 {
+                    thread::sleep(Duration::from_millis(55));
+                }
+            }
+        }
+    }
+
+    pub fn type_unicode(text: &str) {
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        for chunk in utf16.chunks(16) {
+            unsafe {
+                let down = CGEventCreateKeyboardEvent(std::ptr::null(), 0, true);
+                let up = CGEventCreateKeyboardEvent(std::ptr::null(), 0, false);
+                if !down.is_null() {
+                    CGEventKeyboardSetUnicodeString(down, chunk.len(), chunk.as_ptr());
+                    CGEventPost(CG_HID_EVENT_TAP, down);
+                    CFRelease(down);
+                }
+                thread::sleep(Duration::from_millis(12));
+                if !up.is_null() {
+                    CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr());
+                    CGEventPost(CG_HID_EVENT_TAP, up);
+                    CFRelease(up);
+                }
+            }
+            thread::sleep(Duration::from_millis(18));
+        }
+    }
+}

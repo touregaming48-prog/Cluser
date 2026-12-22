@@ -1,6 +1,10 @@
+use crate::macos_exec::DesktopExecutor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Deserialize)]
 pub struct AiPromptRequest {
@@ -10,6 +14,14 @@ pub struct AiPromptRequest {
     pub base_url: Option<String>,
     pub prompt: String,
     pub system_prompt: String,
+    pub max_actions: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExecutedTrace {
+    pub tool: String,
+    pub summary: String,
+    pub tokens: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -18,6 +30,7 @@ pub struct AiPromptResponse {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
+    pub traces: Vec<ExecutedTrace>,
 }
 
 fn http_agent() -> ureq::Agent {
@@ -27,9 +40,13 @@ fn http_agent() -> ureq::Agent {
         .build()
 }
 
-pub fn call_provider(req: AiPromptRequest) -> Result<AiPromptResponse, String> {
+pub fn call_provider(
+    app: AppHandle,
+    stop_flag: Arc<AtomicBool>,
+    req: AiPromptRequest,
+) -> Result<AiPromptResponse, String> {
     match req.provider.as_str() {
-        "gemini" => call_gemini(req),
+        "gemini" => call_gemini_agent_loop(app, stop_flag, req),
         "claude" => call_claude(req),
         "openai" => call_openai_compatible(req, "https://api.openai.com/v1/chat/completions"),
         "deepseek" => call_openai_compatible(req, "https://api.deepseek.com/chat/completions"),
@@ -40,56 +57,250 @@ pub fn call_provider(req: AiPromptRequest) -> Result<AiPromptResponse, String> {
     }
 }
 
-fn call_gemini(req: AiPromptRequest) -> Result<AiPromptResponse, String> {
+fn gemini_tool_declarations() -> Value {
+    json!([{
+        "functionDeclarations": [
+            {
+                "name": "launch_app",
+                "description": "Ouvre une application sur l'ordinateur et la met au premier plan (ex: Finder, TextEdit, Notes, Safari, Google Chrome, Calculator).",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "name": { "type": "STRING", "description": "Nom exact de l'application macOS/Windows." }
+                    },
+                    "required": ["name"]
+                }
+            },
+            {
+                "name": "get_ui_tree",
+                "description": "Lit l'arbre d'accessibilité compact de la fenêtre active (boutons, champs texte, IDs) sans capture d'écran.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "click_element",
+                "description": "Déplace le curseur IA visible sur un élément repéré par get_ui_tree et clique dessus.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "id": { "type": "INTEGER", "description": "ID numérique de l'élément issu de get_ui_tree." },
+                        "double_click": { "type": "BOOLEAN", "description": "Effectuer un double clic." }
+                    },
+                    "required": ["id"]
+                }
+            },
+            {
+                "name": "type_text",
+                "description": "Tape du texte au clavier dans le champ actif (ou clique d'abord sur l'élément id si fourni).",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "text": { "type": "STRING", "description": "Texte exact à taper." },
+                        "id": { "type": "INTEGER", "description": "ID optionnel du champ où cliquer avant de taper." },
+                        "submit": { "type": "BOOLEAN", "description": "Appuyer sur Entrée après la saisie." }
+                    },
+                    "required": ["text"]
+                }
+            },
+            {
+                "name": "press_hotkey",
+                "description": "Exécute un raccourci clavier (ex: [\"command\", \"f\"] pour rechercher dans Finder, [\"command\", \"n\"], [\"return\"]).",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "keys": {
+                            "type": "ARRAY",
+                            "items": { "type": "STRING" },
+                            "description": "Liste des touches du raccourci."
+                        }
+                    },
+                    "required": ["keys"]
+                }
+            },
+            {
+                "name": "wait_ms",
+                "description": "Attend un court instant en millisecondes le temps qu'une fenêtre s'ouvre.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "ms": { "type": "INTEGER", "description": "Durée en ms (max 5000)." }
+                    },
+                    "required": ["ms"]
+                }
+            }
+        ]
+    }])
+}
+
+fn call_gemini_agent_loop(
+    app: AppHandle,
+    stop_flag: Arc<AtomicBool>,
+    req: AiPromptRequest,
+) -> Result<AiPromptResponse, String> {
     if req.api_key.trim().is_empty() {
         return Err("Clé API Gemini manquante".into());
     }
+
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
         req.model
     );
-    let body = json!({
-        "systemInstruction": {
-            "parts": [{ "text": req.system_prompt }]
-        },
-        "contents": [{
+    let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
+    let tools = gemini_tool_declarations();
+    let mut executor = DesktopExecutor::new(app.clone(), stop_flag);
+
+    let system_instruction = format!(
+        "{}\n\nIMPORTANT : Tu as de VRAIS outils connectés à ce Mac. Ne décris PAS un plan en texte sans agir — APPELLE directement les fonctions (`launch_app`, `press_hotkey`, `get_ui_tree`, `click_element`, `type_text`) pour exécuter concrètement la demande de l'utilisateur, puis réponds brièvement une fois les actions terminées.",
+        req.system_prompt
+    );
+
+    let mut contents: Vec<Value> = vec![json!({
+        "role": "user",
+        "parts": [{ "text": req.prompt }]
+    })];
+
+    let mut total_in: u64 = 0;
+    let mut total_out: u64 = 0;
+    let mut traces: Vec<ExecutedTrace> = Vec::new();
+    let mut final_text = String::new();
+
+    for _turn in 0..max_turns {
+        if executor.is_stopped() {
+            final_text = "Exécution stoppée par arrêt d'urgence.".to_string();
+            break;
+        }
+
+        let body = json!({
+            "systemInstruction": {
+                "parts": [{ "text": system_instruction }]
+            },
+            "contents": contents,
+            "tools": tools
+        });
+
+        let resp = http_agent()
+            .post(&url)
+            .set("x-goog-api-key", req.api_key.trim())
+            .set("Content-Type", "application/json")
+            .send_json(body)
+            .map_err(|e| format!("Erreur Gemini API: {e}"))?;
+
+        let val: Value = resp
+            .into_json()
+            .map_err(|e| format!("JSON Gemini invalide: {e}"))?;
+
+        let turn_in = val
+            .pointer("/usageMetadata/promptTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let turn_out = val
+            .pointer("/usageMetadata/candidatesTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        total_in += turn_in;
+        total_out += turn_out;
+
+        let Some(model_content) = val.pointer("/candidates/0/content").cloned() else {
+            break;
+        };
+
+        let parts = model_content
+            .get("parts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut function_calls: Vec<(String, Value)> = Vec::new();
+        let mut text_chunks: Vec<String> = Vec::new();
+
+        for part in &parts {
+            if let Some(fc) = part.get("functionCall") {
+                let name = fc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                if !name.is_empty() {
+                    function_calls.push((name, args));
+                }
+            }
+            if let Some(txt) = part.get("text").and_then(Value::as_str) {
+                if !txt.trim().is_empty() {
+                    text_chunks.push(txt.to_string());
+                }
+            }
+        }
+
+        // Echo exact model content (preserves Gemini 3.x thoughtSignature!)
+        contents.push(model_content);
+
+        if function_calls.is_empty() {
+            final_text = text_chunks.join("\n");
+            break;
+        }
+
+        let mut response_parts: Vec<Value> = Vec::new();
+        for (tool_name, tool_args) in function_calls {
+            let result = executor.execute_tool(&tool_name, &tool_args);
+            let (ok, output_str) = match result {
+                Ok(out) => (true, out),
+                Err(err) => (false, err),
+            };
+
+            let summary = format!(
+                "{} → {}",
+                tool_name,
+                output_str.lines().next().unwrap_or("").chars().take(60).collect::<String>()
+            );
+            let est_tok = ((output_str.chars().count() + 3) / 4).max(8) as u64;
+
+            traces.push(ExecutedTrace {
+                tool: tool_name.clone(),
+                summary: summary.clone(),
+                tokens: est_tok,
+            });
+
+            let _ = app.emit_to(
+                "main",
+                "agent-tool-executed",
+                json!({
+                    "tool": tool_name,
+                    "summary": summary,
+                    "tokens": est_tok,
+                    "ok": ok
+                }),
+            );
+
+            response_parts.push(json!({
+                "functionResponse": {
+                    "name": tool_name,
+                    "response": {
+                        "ok": ok,
+                        "result": output_str
+                    }
+                }
+            }));
+        }
+
+        contents.push(json!({
             "role": "user",
-            "parts": [{ "text": req.prompt }]
-        }]
-    });
+            "parts": response_parts
+        }));
+    }
 
-    let resp = http_agent()
-        .post(&url)
-        .set("x-goog-api-key", req.api_key.trim())
-        .set("Content-Type", "application/json")
-        .send_json(body)
-        .map_err(|e| format!("Erreur Gemini API: {e}"))?;
-
-    let val: Value = resp.into_json().map_err(|e| format!("JSON Gemini invalide: {e}"))?;
-    let text = val
-        .pointer("/candidates/0/content/parts/0/text")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-
-    let input_tokens = val
-        .pointer("/usageMetadata/promptTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let output_tokens = val
-        .pointer("/usageMetadata/candidatesTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let total_tokens = val
-        .pointer("/usageMetadata/totalTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(input_tokens + output_tokens);
+    if final_text.trim().is_empty() {
+        final_text = if traces.is_empty() {
+            "Aucune action exécutée.".to_string()
+        } else {
+            format!("Terminé ({} action(s) exécutée(s) sur ton bureau).", traces.len())
+        };
+    }
 
     Ok(AiPromptResponse {
-        text,
-        input_tokens,
-        output_tokens,
-        total_tokens,
+        text: final_text,
+        input_tokens: total_in,
+        output_tokens: total_out,
+        total_tokens: total_in + total_out,
+        traces,
     })
 }
 
@@ -112,7 +323,9 @@ fn call_claude(req: AiPromptRequest) -> Result<AiPromptResponse, String> {
         .send_json(body)
         .map_err(|e| format!("Erreur Claude API: {e}"))?;
 
-    let val: Value = resp.into_json().map_err(|e| format!("JSON Claude invalide: {e}"))?;
+    let val: Value = resp
+        .into_json()
+        .map_err(|e| format!("JSON Claude invalide: {e}"))?;
     let text = val
         .pointer("/content/0/text")
         .and_then(Value::as_str)
@@ -132,6 +345,7 @@ fn call_claude(req: AiPromptRequest) -> Result<AiPromptResponse, String> {
         input_tokens,
         output_tokens,
         total_tokens: input_tokens + output_tokens,
+        traces: Vec::new(),
     })
 }
 
@@ -163,7 +377,9 @@ fn call_openai_compatible(
         .send_json(body)
         .map_err(|e| format!("Erreur API {}: {e}", req.provider))?;
 
-    let val: Value = resp.into_json().map_err(|e| format!("JSON invalide: {e}"))?;
+    let val: Value = resp
+        .into_json()
+        .map_err(|e| format!("JSON invalide: {e}"))?;
     let text = val
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -187,6 +403,7 @@ fn call_openai_compatible(
         input_tokens,
         output_tokens,
         total_tokens,
+        traces: Vec::new(),
     })
 }
 
@@ -212,7 +429,9 @@ fn call_ollama(req: AiPromptRequest) -> Result<AiPromptResponse, String> {
         .send_json(body)
         .map_err(|e| format!("Ollama local injoignable ({url}): {e}"))?;
 
-    let val: Value = resp.into_json().map_err(|e| format!("JSON Ollama invalide: {e}"))?;
+    let val: Value = resp
+        .into_json()
+        .map_err(|e| format!("JSON Ollama invalide: {e}"))?;
     let text = val
         .pointer("/message/content")
         .and_then(Value::as_str)
@@ -226,5 +445,6 @@ fn call_ollama(req: AiPromptRequest) -> Result<AiPromptResponse, String> {
         input_tokens,
         output_tokens,
         total_tokens: input_tokens + output_tokens,
+        traces: Vec::new(),
     })
 }

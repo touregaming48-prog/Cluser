@@ -50,6 +50,13 @@
 > - **Prochaine étape :** ...
 > ```
 
+### 2026-12-22 — Drissa (`main`, Exécution réelle macOS + Gemini Function Calling)
+- **Fait :**
+  - Ajout de `app/src-tauri/src/macos_exec.rs` : exécuteur natif macOS (`launch_app`, `get_ui_tree` via System Events/AX sans screenshot, `click_element` via CoreGraphics `CGEvent` + curseur overlay visible, `type_text` Unicode indépendant AZERTY/QWERTY, `press_hotkey`, `wait_ms`).
+  - Boucle d'agent **Gemini Function Calling** multi-tours dans `app/src-tauri/src/ai.rs` (préservation automatique des `thoughtSignature` Gemini 3.x, respect de `max_actions` et arrêt d'urgence `Ctrl+Alt+Esc`).
+  - Merge propre de PR #1 d'Elies (`feat/a1-windows-uia`) dans `main` (`dc42434`).
+- **Prochaine étape :** Validation live sur macOS (Test 2 : *« ouvre Finder et tape hello world »*) + attente **A2** d'Elies sur Windows (`SendInput`) pour **SYNC 1**.
+
 ### 2026-12-22 — Elies / Dev 1 (`feat/a1-windows-uia`)
 - **Fait :**
   - Ajout de la crate `windows` (`0.101`, ciblée `cfg(windows)`) dans `core/os-adapter/Cargo.toml`.

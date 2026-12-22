@@ -1,5 +1,6 @@
 mod ai;
 mod ipc;
+mod macos_exec;
 
 use ai::{call_provider, AiPromptRequest, AiPromptResponse};
 use ipc::{IpcBridge, IPC_ADDR};
@@ -96,8 +97,16 @@ fn execute_emergency_stop(app: &AppHandle, state: &SharedState, reason: &str) {
 }
 
 #[tauri::command]
-fn send_ai_prompt(request: AiPromptRequest) -> Result<AiPromptResponse, String> {
-    call_provider(request)
+async fn send_ai_prompt(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    request: AiPromptRequest,
+) -> Result<AiPromptResponse, String> {
+    state.stop_flag.store(false, Ordering::SeqCst);
+    let stop_flag = Arc::clone(&state.stop_flag);
+    tauri::async_runtime::spawn_blocking(move || call_provider(app, stop_flag, request))
+        .await
+        .map_err(|e| format!("Erreur tâche agent: {e}"))?
 }
 
 #[tauri::command]

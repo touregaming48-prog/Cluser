@@ -41,6 +41,7 @@ interface AiPromptResponse {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  traces: Array<{ tool: string; summary: string; tokens: number }>;
 }
 
 interface ModelMeta {
@@ -273,7 +274,7 @@ let apiKeys: Record<ProviderId, string> = loadApiKeys();
 let visibleKeyFields: Partial<Record<ProviderId, boolean>> = {};
 let usageStore: UsageStore = loadUsageStore();
 
-let activeTab: TabId = "settings";
+let activeTab: TabId = "prompt";
 let settingsSubTab: SettingsSubTab = "general";
 let agentState: AgentState = "ready";
 let controlMode: ControlMode = "supervised";
@@ -501,12 +502,18 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           api_key: apiKeys[model.provider],
           base_url: model.provider === "ollama" ? apiKeys.ollama : null,
           prompt: text,
+          max_actions: usageStore.maxActionsPerPrompt,
           system_prompt:
-            "Tu es l'agent desktop NoNameProject. Réponds de façon concise et propose un plan d'actions MCP minimal (get_ui_tree, click_element, type_text, press_hotkey, launch_app) sans jamais utiliser de captures d'écran.",
+            "Tu es l'agent desktop NoNameProject. Exécute directement la demande de l'utilisateur avec tes outils (launch_app, get_ui_tree, click_element, type_text, press_hotkey, wait_ms) sans jamais utiliser de captures d'écran.",
         },
       });
       recordUsage(model, resp.input_tokens, resp.output_tokens);
       pushActionLog("ai_prompt", `${model.name} · ${text.slice(0, 40)}`, resp.total_tokens);
+      const displayTraces = [
+        ...resp.traces.map((tr) => ({ tool: tr.tool, tokens: tr.tokens })),
+        { tool: "in", tokens: resp.input_tokens },
+        { tool: "out", tokens: resp.output_tokens },
+      ];
       messages = [
         ...messages,
         {
@@ -516,10 +523,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           timestamp: Date.now(),
           modelLabel: `${model.providerLabel} · ${model.name}`,
           isLive: true,
-          traces: [
-            { tool: "in", tokens: resp.input_tokens },
-            { tool: "out", tokens: resp.output_tokens },
-          ],
+          traces: displayTraces,
         },
       ];
     } catch (err) {
@@ -2184,6 +2188,11 @@ async function bootstrap(): Promise<void> {
         label,
       };
       pushActionLog("cursor_move", `${label} (${lastCursorPos.x}, ${lastCursorPos.y})`, 18);
+      render();
+    });
+
+    await listen<{ tool: string; summary: string; tokens: number }>("agent-tool-executed", (event) => {
+      pushActionLog(event.payload.tool, event.payload.summary, event.payload.tokens);
       render();
     });
 
