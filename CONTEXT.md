@@ -32,9 +32,9 @@
 | Module | Pôle | Statut | Prochaine étape concrète |
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ Base v0.1 posée | Valider les 8 outils MCP et types IPC avec le collaborateur |
-| `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
-| `core/os-adapter` | Dev 1 | ✅ **A1 + A2 terminés** (`MockAdapter` + Windows UIA + `SendInput` clics/clavier/raccourcis/scroll) | **A3** : gardien permissions & arrêt d'urgence (après SYNC 1) |
-| `core/mcp-server` | Dev 1 | ✅ **SYNC 1 + A3 terminés** (WebSocket IPC + gardien de permissions bloquant + arrêt d'urgence < 50 ms) | **A4** : implémenter `batch_actions`, `launch_app` Windows et opti tokens/delta |
+| `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
+| `core/os-adapter` | Dev 1 | ✅ **A1 + A2 + A4 terminés** (`MockAdapter` + Windows UIA dédupliqué + `SendInput` + `launch_app`) | **A5** : bureau dédié Windows (`manage_desktop`) |
+| `core/mcp-server` | Dev 1 | ✅ **SYNC 1 + A3 + A4 terminés** (IPC + permissions bloquantes + `batch_actions` < 400 tokens) | **A5** : brancher `manage_desktop` + SYNC 2 validation bout-en-bout |
 | `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
@@ -50,6 +50,16 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Elies / Dev 1 (`feat/a4-batch-and-delta`)
+- **Fait :**
+  - Stabilisation des IDs inter-snapshots (`stabilize_ids`) + `SCREENSHOT_BASELINE_TOKENS` / `estimate_tokens_saved` dans `core/protocol/src/lib.rs` (un élément supprimé ne décale plus tous les IDs du delta ; warning `clippy::manual_div_ceil` corrigé).
+  - Déduplication `(role, name, bounds)` et filtrage des listes vides sans nom dans `core/os-adapter/src/windows.rs`, plus implémentation native de **`launch_app`** sans shell (`Command::new` avec alias Windows).
+  - Implémentation de **`batch_actions`** (1 à 10 actions en 1 seul appel LLM, 1 seule popup de permission, `wait_ms` interruptible par `emergency_stop`, delta final unique + métriques `tokens≈` / `saved≈`) dans `core/mcp-server/src/main.rs`.
+  - Validé : scénario de **5 actions = 92 tokens au total** (23 + 69, ≈7 431 économisés vs ~7 500 en screenshots) et `launch_app("notepad")` testé en réel sur Windows 11.
+  - Tests : **25/25 passés** (`11/11` `noname-mcp-server`, `10/10` `noname-os-adapter`, `4/4` `noname-protocol`), 0 warning `clippy` sur les fichiers modifiés.
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/` ni `app/` (compilation macOS préservée).
+- **Prochaine étape :** Merge PR A4 (**Cycle 2 terminé**), puis **A5** (bureau dédié Windows `manage_desktop`) ou **SYNC 2** (validation Alpha sécurisée bout-en-bout).
 
 ### 2026-12-22 — Elies / Dev 1 (`feat/a3-permission-gate`)
 - **Fait :**

@@ -467,6 +467,56 @@ pub(crate) fn scroll_input(direction: ScrollDirection, amount: u32) -> INPUT {
     }
 }
 
+/// Résout un nom d'application lisible en liste de binaires candidats (sans passer par `cmd /C`).
+pub(crate) fn resolve_windows_app_candidates(name: &str) -> Result<Vec<String>, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Nom d'application vide dans launch_app".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let local_app_data = std::env::var("LOCALAPPDATA").ok();
+    let mut candidates: Vec<String> = match lower.as_str() {
+        "notepad" | "bloc-notes" | "bloc notes" => vec!["notepad.exe".into()],
+        "calc" | "calculator" | "calculatrice" => vec!["calc.exe".into()],
+        "explorer" | "explorateur" | "files" => vec!["explorer.exe".into()],
+        "paint" | "mspaint" => vec!["mspaint.exe".into()],
+        "cmd" => vec!["cmd.exe".into()],
+        "powershell" => vec!["powershell.exe".into()],
+        "terminal" | "wt" => vec!["wt.exe".into(), "powershell.exe".into()],
+        "chrome" | "google chrome" => {
+            let mut list = vec![
+                "chrome.exe".into(),
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(),
+                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe".into(),
+            ];
+            if let Some(lad) = local_app_data {
+                list.push(format!(r"{lad}\Google\Chrome\Application\chrome.exe"));
+            }
+            list
+        }
+        "edge" | "msedge" | "microsoft edge" => vec![
+            "msedge.exe".into(),
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".into(),
+        ],
+        "firefox" => vec![
+            "firefox.exe".into(),
+            r"C:\Program Files\Mozilla Firefox\firefox.exe".into(),
+            r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe".into(),
+        ],
+        "vscode" | "vs code" | "code" => {
+            let mut list = vec!["code.cmd".into(), "code.exe".into()];
+            if let Some(lad) = local_app_data {
+                list.push(format!(r"{lad}\Programs\Microsoft VS Code\Code.exe"));
+            }
+            list
+        }
+        _ => vec![trimmed.to_string()],
+    };
+    candidates.dedup();
+    Ok(candidates)
+}
+
 struct Walk {
     max_depth: usize,
     nodes: Vec<UiNode>,
@@ -510,9 +560,14 @@ impl Walk {
 
             if let Some(role) = map_control_type(control_type, depth == 1) {
                 let visible = bounds.w > 0 && bounds.h > 0;
-                // Un texte sans contenu n'apporte rien à l'IA.
-                let useful = !(role == UiRole::Text && name.is_empty());
-                if visible && useful {
+                // Un texte sans contenu ou une liste conteneur sans nom n'apporte rien à l'IA.
+                let useful = !(role == UiRole::Text && name.is_empty())
+                    && !(role == UiRole::List && name.is_empty());
+                let duplicate = self
+                    .nodes
+                    .iter()
+                    .any(|n| n.role == role && n.name == name && n.bounds == bounds);
+                if visible && useful && !duplicate {
                     let value = match role {
                         UiRole::Input | UiRole::Edit => read_cached_value(el),
                         _ => None,
@@ -658,8 +713,16 @@ impl OsAdapter for WindowsAdapter {
         send_inputs(&[scroll_input(direction, amount)])
     }
 
-    fn launch_app(&mut self, _name: &str, _args: &[String]) -> Result<(), String> {
-        Err("Windows launch_app not implemented yet".into())
+    fn launch_app(&mut self, name: &str, args: &[String]) -> Result<(), String> {
+        let candidates = resolve_windows_app_candidates(name)?;
+        let mut last_err = String::new();
+        for candidate in candidates {
+            match std::process::Command::new(&candidate).args(args).spawn() {
+                Ok(_) => return Ok(()),
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(format!("Impossible de lancer '{name}' : {last_err}"))
     }
 }
 
@@ -824,6 +887,25 @@ mod tests {
             assert_eq!(left.Anonymous.mi.dwFlags, MOUSEEVENTF_HWHEEL);
             assert_eq!(left.Anonymous.mi.mouseData as i32, -480);
         }
+    }
+
+    #[test]
+    fn resolve_windows_app_candidates_maps_aliases_and_rejects_empty() {
+        assert!(resolve_windows_app_candidates("   ").is_err());
+        assert_eq!(
+            resolve_windows_app_candidates("Bloc-notes").unwrap(),
+            vec!["notepad.exe"]
+        );
+        assert_eq!(
+            resolve_windows_app_candidates("Calculator").unwrap(),
+            vec!["calc.exe"]
+        );
+        let chrome = resolve_windows_app_candidates("chrome").unwrap();
+        assert!(chrome.contains(&"chrome.exe".to_string()));
+        assert_eq!(
+            resolve_windows_app_candidates("mytool.exe").unwrap(),
+            vec!["mytool.exe"]
+        );
     }
 
     /// Test manuel (fenêtre réelle) : `cargo test -p noname-os-adapter -- --ignored --nocapture`

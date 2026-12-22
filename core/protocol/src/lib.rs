@@ -119,7 +119,12 @@ pub fn format_delta(prev: &UiSnapshot, curr: &UiSnapshot) -> String {
     }
     for old in &prev.nodes {
         if !curr_map.contains_key(&old.id) {
-            changes.push(format!("- [{}] {} \"{}\"", old.id, old.role.as_short(), old.name));
+            changes.push(format!(
+                "- [{}] {} \"{}\"",
+                old.id,
+                old.role.as_short(),
+                old.name
+            ));
         }
     }
 
@@ -135,9 +140,70 @@ pub fn format_delta(prev: &UiSnapshot, curr: &UiSnapshot) -> String {
     out
 }
 
+/// Coût moyen estimé d'une capture d'écran envoyée à un modèle vision (base de calcul d'économie).
+pub const SCREENSHOT_BASELINE_TOKENS: usize = 1500;
+
 /// Estimation rapide du coût en tokens (~4 caractères par token).
 pub fn estimate_tokens(text: &str) -> usize {
-    (text.chars().count() + 3) / 4
+    text.chars().count().div_ceil(4)
+}
+
+/// Nombre de tokens économisés par rapport à un screenshot complet.
+pub fn estimate_tokens_saved(tokens: usize) -> usize {
+    SCREENSHOT_BASELINE_TOKENS.saturating_sub(tokens)
+}
+
+/// Stabilise les IDs de `curr` par rapport à `prev` (même fenêtre) afin d'éviter que l'ajout ou la
+/// suppression d'un seul élément ne décale tous les IDs suivants et ne gonfle `format_delta`.
+pub fn stabilize_ids(prev: &UiSnapshot, curr: &mut UiSnapshot) {
+    if prev.window_id != curr.window_id {
+        return;
+    }
+
+    let mut used_prev = vec![false; prev.nodes.len()];
+    let mut assigned = vec![None; curr.nodes.len()];
+
+    // Passe 1 : correspondance exacte (rôle, nom, rectangle).
+    for (ci, cnode) in curr.nodes.iter().enumerate() {
+        if let Some((pi, pnode)) = prev.nodes.iter().enumerate().find(|(i, p)| {
+            !used_prev[*i]
+                && p.role == cnode.role
+                && p.name == cnode.name
+                && p.bounds == cnode.bounds
+        }) {
+            used_prev[pi] = true;
+            assigned[ci] = Some(pnode.id);
+        }
+    }
+
+    // Passe 2 : correspondance (rôle, nom non vide) si la géométrie a légèrement bougé.
+    for (ci, cnode) in curr.nodes.iter().enumerate() {
+        if assigned[ci].is_some() || cnode.name.is_empty() {
+            continue;
+        }
+        if let Some((pi, pnode)) = prev
+            .nodes
+            .iter()
+            .enumerate()
+            .find(|(i, p)| !used_prev[*i] && p.role == cnode.role && p.name == cnode.name)
+        {
+            used_prev[pi] = true;
+            assigned[ci] = Some(pnode.id);
+        }
+    }
+
+    // Passe 3 : nouveaux IDs monotonically croissants pour les nœuds apparus.
+    let mut next_id = prev.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+    for (ci, cnode) in curr.nodes.iter_mut().enumerate() {
+        cnode.id = match assigned[ci] {
+            Some(id) => id,
+            None => {
+                let id = next_id;
+                next_id += 1;
+                id
+            }
+        };
+    }
 }
 
 #[cfg(test)]
@@ -153,7 +219,12 @@ mod tests {
                 value: Some(val.into()),
                 enabled: true,
                 focused: true,
-                bounds: Rect { x: 10, y: 50, w: 600, h: 400 },
+                bounds: Rect {
+                    x: 10,
+                    y: 50,
+                    w: 600,
+                    h: 400,
+                },
             },
             UiNode {
                 id: 2,
@@ -162,7 +233,12 @@ mod tests {
                 value: None,
                 enabled: true,
                 focused: false,
-                bounds: Rect { x: 520, y: 10, w: 90, h: 28 },
+                bounds: Rect {
+                    x: 520,
+                    y: 10,
+                    w: 90,
+                    h: 28,
+                },
             },
         ];
         if include_dialog {
@@ -173,13 +249,23 @@ mod tests {
                 value: None,
                 enabled: true,
                 focused: false,
-                bounds: Rect { x: 200, y: 150, w: 300, h: 120 },
+                bounds: Rect {
+                    x: 200,
+                    y: 150,
+                    w: 300,
+                    h: 120,
+                },
             });
         }
         UiSnapshot {
             window_id: "win-1".into(),
             window_title: "Notepad".into(),
-            bounds: Rect { x: 0, y: 0, w: 1280, h: 720 },
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 1280,
+                h: 720,
+            },
             nodes,
         }
     }
@@ -201,5 +287,69 @@ mod tests {
         assert!(diff.contains("~ [1] edit \"Éditeur\" val=\"Salut\" *"));
         assert!(diff.contains("+ [3] dialog \"Confirmer\""));
         assert!(!diff.contains("Enregistrer"));
+    }
+
+    #[test]
+    fn stabilize_ids_keeps_delta_tiny_when_middle_node_disappears() {
+        let make = |id: u32, role: UiRole, name: &str, y: i32| UiNode {
+            id,
+            role,
+            name: name.into(),
+            value: None,
+            enabled: true,
+            focused: false,
+            bounds: Rect {
+                x: 10,
+                y,
+                w: 80,
+                h: 24,
+            },
+        };
+        let prev = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "Bloc-notes".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![
+                make(1, UiRole::Edit, "Éditeur", 60),
+                make(2, UiRole::Btn, "Fermer l'onglet", 10),
+                make(3, UiRole::Menu, "Fichier", 35),
+                make(4, UiRole::Menu, "Modifier", 35),
+                make(5, UiRole::Menu, "Affichage", 35),
+            ],
+        };
+        let mut curr = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "Bloc-notes".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![
+                make(1, UiRole::Edit, "Éditeur", 60),
+                make(2, UiRole::Menu, "Fichier", 35),
+                make(3, UiRole::Menu, "Modifier", 35),
+                make(4, UiRole::Menu, "Affichage", 35),
+            ],
+        };
+
+        stabilize_ids(&prev, &mut curr);
+        let diff = format_delta(&prev, &curr);
+        assert!(diff.contains("- [2] btn \"Fermer l'onglet\""));
+        assert!(!diff.contains("Fichier"));
+        assert!(!diff.contains("Modifier"));
+        assert!(!diff.contains("Affichage"));
+    }
+
+    #[test]
+    fn estimate_tokens_saved_uses_screenshot_baseline() {
+        assert_eq!(estimate_tokens_saved(120), 1380);
+        assert_eq!(estimate_tokens_saved(2000), 0);
     }
 }
