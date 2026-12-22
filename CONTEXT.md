@@ -32,7 +32,7 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ Base v0.1 posée | Valider les 8 outils MCP et types IPC avec le collaborateur |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
-| `core/os-adapter` | Dev 1 | 🟡 `MockAdapter` prêt, stubs Win/Mac | Implémenter `windows.rs` (`IUIAutomation` + `SendInput`) |
+| `core/os-adapter` | Dev 1 | 🟡 **A1 terminé** (`MockAdapter` + Windows UIA `snapshot_active_window`) | **A2** : implémenter `SendInput` (`click_point`, `type_text`, `press_hotkey`, `scroll`) dans `windows.rs` |
 | `core/mcp-server` | Dev 1 | 🟡 Serveur stdio MCP fonctionnel en `--mock` | Connecter le bridge IPC vers `app/` (curseur + permissions) |
 | `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
@@ -49,6 +49,14 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Elies / Dev 1 (`feat/a1-windows-uia`)
+- **Fait :**
+  - Ajout de la crate `windows` (`0.101`, ciblée `cfg(windows)`) dans `core/os-adapter/Cargo.toml`.
+  - Implémentation de `snapshot_active_window` dans `core/os-adapter/src/windows.rs` (`GetForegroundWindow` + `IUIAutomation` avec `IUIAutomationCacheRequest` en mode `TreeScope_Subtree` + `AutomationElementMode_None`, filtrage offscreen/conteneurs, masquage des champs mots de passe, troncature/normalisation mono-ligne).
+  - Ajout des tests unitaires et du test d'intégration Windows (`snapshot_foreground_window`) validé sur Windows 11 Bloc-notes (27 nœuds, ≈184 tokens — `debug`: cold 101 ms / warm 30,7 ms ; `release`: cold 96,7 ms / warm 51,2 ms ; descendu depuis 288,7 ms sans cache de sous-arbre).
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/` ni `app/` (compilation macOS préservée).
+- **Prochaine étape :** Relecture et merge de la PR A1 par Drissa, puis démarrage de **A2** (`feat/a2-windows-input` : `SendInput` clics & clavier).
 
 ### 2026-12-22 — Drissa (`main`, B3 + B4 + B5 UI + B6 Onboarding + Pont WebSocket IPC)
 - **Fait :**

@@ -7,3 +7,6 @@ repository.workspace = true
 
 [dependencies]
 noname-protocol = { path = "../protocol" }
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }

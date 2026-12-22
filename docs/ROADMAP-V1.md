@@ -61,7 +61,7 @@ flowchart TD
 
 ### File A (Dev 1 — `core/`)
 
-- [ ] **A1 — Lecture Windows UI Automation** (`feat/a1-windows-uia`)
+- [x] **A1 — Lecture Windows UI Automation** (`feat/a1-windows-uia`)
   - Ajouter la crate `windows` dans `core/os-adapter/Cargo.toml` (`Win32_UI_Accessibility`, `Win32_UI_WindowsAndMessaging`, `Win32_UI_Input_KeyboardAndMouse`).
   - Implémenter `snapshot_active_window` dans `core/os-adapter/src/windows.rs` : lire la fenêtre active (`GetForegroundWindow` + `IUIAutomation`), filtrer les éléments invisibles/décoratifs et extraire rôle, nom, valeur et rectangle `(x, y, w, h)`.
   - **Critère de fin :** `cargo test` passe et un test imprime l'arbre compact de Notepad ou Chrome en **< 50 ms**.
