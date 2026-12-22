@@ -231,7 +231,7 @@ export const LOCALE_LABELS: Record<Locale, string> = {
 export const TRANSLATIONS: Record<Locale, Dictionary> = {
   fr: {
     nav: {
-      prompt: "Prompt",
+      prompt: "Nouveau",
       activity: "Activité",
       desktop: "Bureau IA",
       permissions: "Permissions",
@@ -509,7 +509,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
 
   en: {
     nav: {
-      prompt: "Prompt",
+      prompt: "New",
       activity: "Activity",
       desktop: "AI Desktop",
       permissions: "Permissions",
@@ -787,7 +787,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
 
   zh: {
     nav: {
-      prompt: "提示词",
+      prompt: "新对话",
       activity: "动态",
       desktop: "AI 桌面",
       permissions: "权限",

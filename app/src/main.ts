@@ -285,6 +285,7 @@ let usageStore: UsageStore = loadUsageStore();
 
 let activeTab: TabId = "prompt";
 let settingsSubTab: SettingsSubTab = "general";
+let sidebarCollapsed = localStorage.getItem("noname_sidebar_collapsed") === "1";
 let agentState: AgentState = "ready";
 let controlMode: ControlMode = "supervised";
 let selectedModelId: string = MODELS[0].id; // Gemini 3.6 Flash par défaut !
@@ -413,7 +414,8 @@ let runtimeInfo: AppStatus = {
 
 const ICONS = {
   brand: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l7.07 17 2.51-7.39L21 11.07z"/></svg>`,
-  prompt: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+  sidebarToggle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`,
+  prompt: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
   activity: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
   desktop: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,
   shield: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
@@ -819,6 +821,11 @@ function renderModelPopover(): string {
   `;
 }
 
+function renderCollapsedSidebarBtn(): string {
+  if (!sidebarCollapsed) return "";
+  return `<button class="sidebar-toggle-btn" data-toggle-sidebar title="Afficher la barre latérale (Cmd+B)">${ICONS.sidebarToggle}</button>`;
+}
+
 function renderPromptPage(): string {
   const dict = t();
   const model = getSelectedModel();
@@ -827,8 +834,11 @@ function renderPromptPage(): string {
   return `
     <div class="prompt-shell">
       <div class="prompt-topbar">
-        <div class="header-title">
-          <h1>${dict.prompt.title}</h1>
+        <div class="header-left-group">
+          ${renderCollapsedSidebarBtn()}
+          <div class="header-title">
+            <h1>${dict.prompt.title}</h1>
+          </div>
         </div>
         <div class="actions-bar">
           <div class="segmented" role="tablist">
@@ -957,9 +967,12 @@ function renderActivityPage(): string {
 
   return `
     <header class="header">
-      <div class="header-title">
-        <h1>${dict.activity.title}</h1>
-        <p>${dict.activity.subtitle}</p>
+      <div class="header-left-group">
+        ${renderCollapsedSidebarBtn()}
+        <div class="header-title">
+          <h1>${dict.activity.title}</h1>
+          <p>${dict.activity.subtitle}</p>
+        </div>
       </div>
       <div class="actions-bar">
         <button id="btn-simulate" class="btn btn-primary">
@@ -1068,9 +1081,12 @@ function renderDesktopPage(): string {
   const displayLabel = lastCursorPos.label || dict.desktop.waiting;
   return `
     <header class="header">
-      <div class="header-title">
-        <h1>${dict.desktop.title}</h1>
-        <p>${dict.desktop.subtitle}</p>
+      <div class="header-left-group">
+        ${renderCollapsedSidebarBtn()}
+        <div class="header-title">
+          <h1>${dict.desktop.title}</h1>
+          <p>${dict.desktop.subtitle}</p>
+        </div>
       </div>
       <div class="actions-bar">
         <button id="btn-run-cursor-demo" class="btn btn-primary" ${demoRunning ? "disabled" : ""}>
@@ -1620,9 +1636,12 @@ function renderSettingsPage(): string {
 
   return `
     <header class="header">
-      <div class="header-title">
-        <h1>${dict.settings.title}</h1>
-        <p>${dict.settings.subtitle}</p>
+      <div class="header-left-group">
+        ${renderCollapsedSidebarBtn()}
+        <div class="header-title">
+          <h1>${dict.settings.title}</h1>
+          <p>${dict.settings.subtitle}</p>
+        </div>
       </div>
     </header>
 
@@ -1772,8 +1791,21 @@ function renderMainContent(): string {
 function bindEvents(): void {
   document.querySelectorAll<HTMLButtonElement>(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
-      activeTab = (btn.dataset.tab as TabId) ?? "prompt";
+      const target = (btn.dataset.tab as TabId) ?? "prompt";
       modelMenuOpen = false;
+      if (target === "prompt") {
+        startNewConversation();
+        return;
+      }
+      activeTab = target;
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle-sidebar]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sidebarCollapsed = !sidebarCollapsed;
+      localStorage.setItem("noname_sidebar_collapsed", sidebarCollapsed ? "1" : "0");
       render();
     });
   });
@@ -2315,19 +2347,24 @@ function render(): void {
 
   const root = document.querySelector<HTMLDivElement>("#app")!;
   root.innerHTML = `
-    <div class="layout">
+    <div class="layout ${sidebarCollapsed ? "sidebar-collapsed" : ""}">
       <aside class="sidebar">
         <div>
-          <div class="workspace-brand">
-            <div class="brand-mark">${ICONS.brand}</div>
-            <div>
-              <div class="brand-name">NoNameProject</div>
-              <div class="brand-ver">v0.1 · V1 UI</div>
+          <div class="sidebar-top-row">
+            <div class="workspace-brand">
+              <div class="brand-mark">${ICONS.brand}</div>
+              <div>
+                <div class="brand-name">NoNameProject</div>
+                <div class="brand-ver">v0.1 · V1 UI</div>
+              </div>
             </div>
+            <button class="sidebar-toggle-btn" data-toggle-sidebar title="Masquer la barre latérale (Cmd+B)">
+              ${ICONS.sidebarToggle}
+            </button>
           </div>
 
           <nav class="nav">
-            <button class="nav-item ${activeTab === "prompt" ? "active" : ""}" data-tab="prompt">
+            <button class="nav-item ${activeTab === "prompt" && activeConversationId === null ? "active" : ""}" data-tab="prompt">
               <span class="nav-left">${ICONS.prompt}<span>${dict.nav.prompt}</span></span>
             </button>
             <button class="nav-item ${activeTab === "activity" ? "active" : ""}" data-tab="activity">
@@ -2390,6 +2427,15 @@ function render(): void {
 
   bindEvents();
 }
+
+window.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+    e.preventDefault();
+    sidebarCollapsed = !sidebarCollapsed;
+    localStorage.setItem("noname_sidebar_collapsed", sidebarCollapsed ? "1" : "0");
+    render();
+  }
+});
 
 window.addEventListener("click", () => {
   if (modelMenuOpen || openColorPicker) {
