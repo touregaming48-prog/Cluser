@@ -34,7 +34,7 @@
 | `protocol/` | Commun | ✅ Base v0.1 posée | Valider les 8 outils MCP et types IPC avec le collaborateur |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
 | `core/os-adapter` | Dev 1 | ✅ **A1 + A2 terminés** (`MockAdapter` + Windows UIA + `SendInput` clics/clavier/raccourcis/scroll) | **A3** : gardien permissions & arrêt d'urgence (après SYNC 1) |
-| `core/mcp-server` | Dev 1 | ✅ **SYNC 1 branché** (serveur stdio MCP réel Windows + client WebSocket IPC `ws://127.0.0.1:47890`) | **A3** : bloquer les actions sensibles via `permission_request` / `permission_response` et appliquer `emergency_stop` / `set_paused` |
+| `core/mcp-server` | Dev 1 | ✅ **SYNC 1 + A3 terminés** (WebSocket IPC + gardien de permissions bloquant + arrêt d'urgence < 50 ms) | **A4** : implémenter `batch_actions`, `launch_app` Windows et opti tokens/delta |
 | `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
@@ -50,6 +50,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Elies / Dev 1 (`feat/a3-permission-gate`)
+- **Fait :**
+  - Gardien de permissions bloquant dans `core/mcp-server/src/ipc.rs` : `permission_request` envoyé avant chaque action sensible (`mouse_keyboard`, `launch_app`), attente bloquante de `permission_response`, cache des autorisations *session*, timeout de sécurité (`60 s`) et comportement **fail-closed** si l'app desktop n'est pas connectée (sauf `--no-ipc`).
+  - Arrêt d'urgence et pause effectifs (`emergency_stop` / `set_paused`) dans `core/mcp-server/src/main.rs` : blocage immédiat de tous les outils, révocation des autorisations de session sur `emergency_stop` et déblocage en **< 50 ms** des demandes en attente (plus déconnexion propre qui refuse tout waiter).
+  - Factorisation de `execute_click` pour éviter une double popup sur `type_text(id=...)` et re-vérification `check_execution_allowed()` après le délai de glissement curseur.
+  - 5 nouveaux tests ajoutés (`8/8` `noname-mcp-server`, `9/9` `noname-os-adapter`, `2/2` `noname-protocol`, 0 warning `clippy` sur `noname-mcp-server`).
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/` ni `app/` (conforme à `protocol/ipc-events.ts` et `app/src-tauri/src/lib.rs`).
+- **Prochaine étape :** Merge PR A3, puis démarrage de **A4** (`feat/a4-batch-and-delta` : `batch_actions`, `launch_app` Windows et opti tokens/delta).
 
 ### 2026-12-22 — Elies / Dev 1 (`feat/sync1-ipc-bridge`)
 - **Fait :**
