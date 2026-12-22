@@ -1,10 +1,14 @@
-use crate::{MouseButton, OsAdapter, ScrollDirection};
+use crate::{
+    format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter, ScrollDirection,
+};
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
 
 /// Adaptateur simulé permettant de tester le serveur MCP et l'UI en parallèle sur Windows et macOS.
 pub struct MockAdapter {
     editor_text: String,
     saved_banner: bool,
+    desktops: Vec<DesktopInfo>,
+    next_desktop_id: usize,
 }
 
 impl Default for MockAdapter {
@@ -12,6 +16,13 @@ impl Default for MockAdapter {
         Self {
             editor_text: String::new(),
             saved_banner: false,
+            desktops: vec![DesktopInfo {
+                id: "desktop-1".into(),
+                index: 0,
+                name: "Bureau 1".into(),
+                is_current: true,
+            }],
+            next_desktop_id: 2,
         }
     }
 }
@@ -26,7 +37,12 @@ impl OsAdapter for MockAdapter {
                 value: Some(self.editor_text.clone()),
                 enabled: true,
                 focused: true,
-                bounds: Rect { x: 40, y: 90, w: 720, h: 420 },
+                bounds: Rect {
+                    x: 40,
+                    y: 90,
+                    w: 720,
+                    h: 420,
+                },
             },
             UiNode {
                 id: 2,
@@ -35,7 +51,12 @@ impl OsAdapter for MockAdapter {
                 value: None,
                 enabled: true,
                 focused: false,
-                bounds: Rect { x: 660, y: 30, w: 100, h: 32 },
+                bounds: Rect {
+                    x: 660,
+                    y: 30,
+                    w: 100,
+                    h: 32,
+                },
             },
         ];
 
@@ -47,19 +68,35 @@ impl OsAdapter for MockAdapter {
                 value: None,
                 enabled: true,
                 focused: false,
-                bounds: Rect { x: 40, y: 36, w: 200, h: 24 },
+                bounds: Rect {
+                    x: 40,
+                    y: 36,
+                    w: 200,
+                    h: 24,
+                },
             });
         }
 
         Ok(UiSnapshot {
             window_id: "mock-notepad".into(),
             window_title: "Notepad (Mock)".into(),
-            bounds: Rect { x: 0, y: 0, w: 1280, h: 720 },
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 1280,
+                h: 720,
+            },
             nodes,
         })
     }
 
-    fn click_point(&mut self, x: i32, y: i32, _button: MouseButton, _double_click: bool) -> Result<(), String> {
+    fn click_point(
+        &mut self,
+        x: i32,
+        y: i32,
+        _button: MouseButton,
+        _double_click: bool,
+    ) -> Result<(), String> {
         // Si clic sur le bouton Enregistrer (660..760, 30..62)
         if (660..=760).contains(&x) && (30..=62).contains(&y) {
             self.saved_banner = true;
@@ -82,11 +119,92 @@ impl OsAdapter for MockAdapter {
         Ok(())
     }
 
-    fn scroll(&mut self, _target: Option<Rect>, _direction: ScrollDirection, _amount: u32) -> Result<(), String> {
+    fn scroll(
+        &mut self,
+        _target: Option<Rect>,
+        _direction: ScrollDirection,
+        _amount: u32,
+    ) -> Result<(), String> {
         Ok(())
     }
 
     fn launch_app(&mut self, _name: &str, _args: &[String]) -> Result<(), String> {
         Ok(())
+    }
+
+    fn manage_desktop(
+        &mut self,
+        action: DesktopAction,
+        desktop_id: Option<&str>,
+    ) -> Result<String, String> {
+        let find_idx = |desktops: &[DesktopInfo], target: &str| -> Option<usize> {
+            let trimmed = target.trim();
+            if let Ok(num) = trimmed.parse::<usize>() {
+                if num >= 1 && num <= desktops.len() {
+                    return Some(num - 1);
+                }
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            desktops.iter().position(|d| {
+                d.id.eq_ignore_ascii_case(&lower) || d.name.eq_ignore_ascii_case(&lower)
+            })
+        };
+
+        let reindex = |desktops: &mut Vec<DesktopInfo>| {
+            for (i, d) in desktops.iter_mut().enumerate() {
+                d.index = i;
+            }
+        };
+
+        match action {
+            DesktopAction::List => Ok(format_desktop_list(&self.desktops)),
+            DesktopAction::Create => {
+                for d in &mut self.desktops {
+                    d.is_current = false;
+                }
+                let num = self.next_desktop_id;
+                self.next_desktop_id += 1;
+                self.desktops.push(DesktopInfo {
+                    id: format!("desktop-{num}"),
+                    index: self.desktops.len(),
+                    name: format!("Bureau {num}"),
+                    is_current: true,
+                });
+                reindex(&mut self.desktops);
+                Ok(format!(
+                    "Created dedicated desktop\n{}",
+                    format_desktop_list(&self.desktops)
+                ))
+            }
+            DesktopAction::Switch => {
+                let target = desktop_id.ok_or_else(|| {
+                    "Paramètre requis : desktop_id pour action='switch'".to_string()
+                })?;
+                let idx = find_idx(&self.desktops, target)
+                    .ok_or_else(|| format!("Bureau introuvable : '{target}'"))?;
+                for (i, d) in self.desktops.iter_mut().enumerate() {
+                    d.is_current = i == idx;
+                }
+                Ok(format_desktop_list(&self.desktops))
+            }
+            DesktopAction::Close => {
+                if self.desktops.len() <= 1 {
+                    return Err("Impossible de fermer le dernier bureau".into());
+                }
+                let idx = match desktop_id {
+                    Some(target) => find_idx(&self.desktops, target)
+                        .ok_or_else(|| format!("Bureau introuvable : '{target}'"))?,
+                    None => self.desktops.iter().position(|d| d.is_current).unwrap_or(0),
+                };
+                let was_current = self.desktops[idx].is_current;
+                self.desktops.remove(idx);
+                reindex(&mut self.desktops);
+                if was_current {
+                    let fallback = idx.saturating_sub(1).min(self.desktops.len() - 1);
+                    self.desktops[fallback].is_current = true;
+                }
+                Ok(format_desktop_list(&self.desktops))
+            }
+        }
     }
 }

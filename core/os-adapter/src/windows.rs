@@ -4,14 +4,18 @@
 //! - [x] A1 : lecture de la fenêtre active via `GetForegroundWindow` + `IUIAutomation` avec cache de sous-arbre (`TreeScope_Subtree`),
 //!   parcours filtré (`ControlViewCondition`) et extraction rôle / nom / valeur / rectangle.
 //! - [x] A2 : `click_point`, `type_text` (Unicode), `press_hotkey`, `scroll` via `SendInput` (DPI-aware).
+//! - [x] A5 : gestion des bureaux virtuels Windows (`manage_desktop` : `create`, `list`, `switch`, `close`)
+//!   + point d'extension documenté pour l'écran virtuel isolé IDD (V1.1/V2).
 
-use crate::{MouseButton, OsAdapter, ScrollDirection};
+use crate::{
+    format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter, ScrollDirection,
+};
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
 use std::sync::Once;
 use std::thread;
 use std::time::Duration;
-use windows::core::BSTR;
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, RECT};
+use windows::core::{BSTR, PCWSTR};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HGLOBAL, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -19,6 +23,9 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Registry::{
+    RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -517,6 +524,199 @@ pub(crate) fn resolve_windows_app_candidates(name: &str) -> Result<Vec<String>, 
     Ok(candidates)
 }
 
+/// Formate un GUID Windows de 16 octets (little-endian sur les 3 premiers champs) en `{xxxxxxxx-...}`.
+pub(crate) fn format_win_guid(bytes: &[u8; 16]) -> String {
+    let d1 = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let d2 = u16::from_le_bytes([bytes[4], bytes[5]]);
+    let d3 = u16::from_le_bytes([bytes[6], bytes[7]]);
+    format!(
+        "{{{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}}}",
+        d1,
+        d2,
+        d3,
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
+    )
+}
+
+pub(crate) fn parse_virtual_desktop_ids(raw: &[u8]) -> Vec<String> {
+    raw.as_chunks::<16>()
+        .0
+        .iter()
+        .map(format_win_guid)
+        .collect()
+}
+
+/// Résout un identifiant de bureau (GUID avec/sans `{}`, `desktop-N`, index `1..=N`, ou nom).
+pub(crate) fn resolve_desktop_index(desktops: &[DesktopInfo], target: &str) -> Option<usize> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let stripped = lower.trim_matches(|c| c == '{' || c == '}');
+
+    if let Some(idx) = desktops.iter().position(|d| {
+        let d_id = d.id.to_ascii_lowercase();
+        d_id == lower || d_id.trim_matches(|c| c == '{' || c == '}') == stripped
+    }) {
+        return Some(idx);
+    }
+
+    if let Some(num_str) = lower.strip_prefix("desktop-") {
+        if let Ok(num) = num_str.parse::<usize>() {
+            if num >= 1 && num <= desktops.len() {
+                return Some(num - 1);
+            }
+        }
+    }
+
+    if let Ok(num) = trimmed.parse::<usize>() {
+        if num >= 1 && num <= desktops.len() {
+            return Some(num - 1);
+        }
+    }
+
+    desktops
+        .iter()
+        .position(|d| d.name.eq_ignore_ascii_case(trimmed))
+}
+
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn read_hkcu_binary(subkey: &str, value_name: &str) -> Option<Vec<u8>> {
+    let subkey_w = to_wide_nul(subkey);
+    let value_w = to_wide_nul(value_name);
+    let mut size: u32 = 0;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_w.as_ptr()),
+            PCWSTR(value_w.as_ptr()),
+            RRF_RT_REG_BINARY,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_w.as_ptr()),
+            PCWSTR(value_w.as_ptr()),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    buf.truncate(size as usize);
+    Some(buf)
+}
+
+fn read_hkcu_string(subkey: &str, value_name: &str) -> Option<String> {
+    let subkey_w = to_wide_nul(subkey);
+    let value_w = to_wide_nul(value_name);
+    let mut size: u32 = 0;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_w.as_ptr()),
+            PCWSTR(value_w.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS || size < 2 {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_w.as_ptr()),
+            PCWSTR(value_w.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+/// Lit la liste des bureaux virtuels Windows depuis le registre Explorer (sans API non documentée).
+/// Point d'extension V1.1/V2 : remplacer/compléter par un écran virtuel isolé via
+/// Virtual Display Driver (IDD) streamé dans `app/` pour un vrai bureau parallèle sans vol de focus.
+fn list_windows_desktops() -> Vec<DesktopInfo> {
+    const ROOT_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
+    let ids = read_hkcu_binary(ROOT_KEY, "VirtualDesktopIDs")
+        .map(|raw| parse_virtual_desktop_ids(&raw))
+        .unwrap_or_default();
+
+    if ids.is_empty() {
+        return vec![DesktopInfo {
+            id: "desktop-1".into(),
+            index: 0,
+            name: "Bureau 1".into(),
+            is_current: true,
+        }];
+    }
+
+    let current = read_hkcu_binary(ROOT_KEY, "CurrentVirtualDesktop")
+        .and_then(|raw| parse_virtual_desktop_ids(&raw).into_iter().next());
+
+    let mut desktops: Vec<DesktopInfo> = ids
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let name_key = format!(r"{ROOT_KEY}\Desktops\{id}");
+            let name = read_hkcu_string(&name_key, "Name")
+                .unwrap_or_else(|| format!("Bureau {}", index + 1));
+            let is_current = current.as_deref() == Some(id.as_str());
+            DesktopInfo {
+                id,
+                index,
+                name,
+                is_current,
+            }
+        })
+        .collect();
+
+    if !desktops.iter().any(|d| d.is_current) {
+        if let Some(first) = desktops.first_mut() {
+            first.is_current = true;
+        }
+    }
+    desktops
+}
+
 struct Walk {
     max_depth: usize,
     nodes: Vec<UiNode>,
@@ -724,6 +924,72 @@ impl OsAdapter for WindowsAdapter {
         }
         Err(format!("Impossible de lancer '{name}' : {last_err}"))
     }
+
+    fn manage_desktop(
+        &mut self,
+        action: DesktopAction,
+        desktop_id: Option<&str>,
+    ) -> Result<String, String> {
+        let step_to = |adapter: &mut WindowsAdapter,
+                       curr_idx: usize,
+                       target_idx: usize|
+         -> Result<(), String> {
+            if target_idx == curr_idx {
+                return Ok(());
+            }
+            let (arrow, steps) = if target_idx > curr_idx {
+                ("Right", target_idx - curr_idx)
+            } else {
+                ("Left", curr_idx - target_idx)
+            };
+            for i in 0..steps {
+                if i > 0 {
+                    thread::sleep(Duration::from_millis(150));
+                }
+                adapter.press_hotkey(&["Win".into(), "Ctrl".into(), arrow.into()])?;
+            }
+            thread::sleep(Duration::from_millis(200));
+            Ok(())
+        };
+
+        match action {
+            DesktopAction::List => Ok(format_desktop_list(&list_windows_desktops())),
+            DesktopAction::Create => {
+                self.press_hotkey(&["Win".into(), "Ctrl".into(), "D".into()])?;
+                thread::sleep(Duration::from_millis(250));
+                Ok(format!(
+                    "Created dedicated desktop\n{}",
+                    format_desktop_list(&list_windows_desktops())
+                ))
+            }
+            DesktopAction::Switch => {
+                let target = desktop_id.ok_or_else(|| {
+                    "Paramètre requis : desktop_id pour action='switch'".to_string()
+                })?;
+                let desktops = list_windows_desktops();
+                let target_idx = resolve_desktop_index(&desktops, target)
+                    .ok_or_else(|| format!("Bureau Windows introuvable : '{target}'"))?;
+                let curr_idx = desktops.iter().position(|d| d.is_current).unwrap_or(0);
+                step_to(self, curr_idx, target_idx)?;
+                Ok(format_desktop_list(&list_windows_desktops()))
+            }
+            DesktopAction::Close => {
+                let desktops = list_windows_desktops();
+                if desktops.len() <= 1 {
+                    return Err("Impossible de fermer le dernier bureau Windows".into());
+                }
+                if let Some(target) = desktop_id {
+                    let target_idx = resolve_desktop_index(&desktops, target)
+                        .ok_or_else(|| format!("Bureau Windows introuvable : '{target}'"))?;
+                    let curr_idx = desktops.iter().position(|d| d.is_current).unwrap_or(0);
+                    step_to(self, curr_idx, target_idx)?;
+                }
+                self.press_hotkey(&["Win".into(), "Ctrl".into(), "F4".into()])?;
+                thread::sleep(Duration::from_millis(250));
+                Ok(format_desktop_list(&list_windows_desktops()))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -906,6 +1172,68 @@ mod tests {
             resolve_windows_app_candidates("mytool.exe").unwrap(),
             vec!["mytool.exe"]
         );
+    }
+
+    #[test]
+    fn format_win_guid_matches_windows_layout() {
+        let bytes: [u8; 16] = [
+            0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
+        assert_eq!(
+            format_win_guid(&bytes),
+            "{00112233-4455-6677-8899-aabbccddeeff}"
+        );
+    }
+
+    #[test]
+    fn parse_virtual_desktop_ids_splits_16_byte_chunks() {
+        let mut raw = vec![0u8; 32];
+        raw[0] = 1;
+        raw[16] = 2;
+        raw.extend_from_slice(&[0xaa, 0xbb]); // reliquat ignoré
+        let ids = parse_virtual_desktop_ids(&raw);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], "{00000001-0000-0000-0000-000000000000}");
+        assert_eq!(ids[1], "{00000002-0000-0000-0000-000000000000}");
+    }
+
+    #[test]
+    fn resolve_desktop_index_matches_guid_index_and_name() {
+        let desktops = vec![
+            DesktopInfo {
+                id: "{00000001-0000-0000-0000-000000000000}".into(),
+                index: 0,
+                name: "Bureau 1".into(),
+                is_current: true,
+            },
+            DesktopInfo {
+                id: "{00000002-0000-0000-0000-000000000000}".into(),
+                index: 1,
+                name: "Bureau IA".into(),
+                is_current: false,
+            },
+        ];
+        assert_eq!(
+            resolve_desktop_index(&desktops, "00000002-0000-0000-0000-000000000000"),
+            Some(1)
+        );
+        assert_eq!(resolve_desktop_index(&desktops, "desktop-2"), Some(1));
+        assert_eq!(resolve_desktop_index(&desktops, "1"), Some(0));
+        assert_eq!(resolve_desktop_index(&desktops, "bureau ia"), Some(1));
+        assert_eq!(resolve_desktop_index(&desktops, "inconnu"), None);
+    }
+
+    #[test]
+    #[ignore = "modifie les bureaux virtuels Windows en direct"]
+    fn live_windows_virtual_desktop_cycle() {
+        let mut adapter = WindowsAdapter::default();
+        let initial = adapter.manage_desktop(DesktopAction::List, None).unwrap();
+        println!("Initial:\n{initial}");
+        let created = adapter.manage_desktop(DesktopAction::Create, None).unwrap();
+        println!("Created:\n{created}");
+        let closed = adapter.manage_desktop(DesktopAction::Close, None).unwrap();
+        println!("Closed:\n{closed}");
     }
 
     /// Test manuel (fenêtre réelle) : `cargo test -p noname-os-adapter -- --ignored --nocapture`

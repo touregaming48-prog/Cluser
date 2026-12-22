@@ -33,8 +33,8 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ Base v0.1 posée | Valider les 8 outils MCP et types IPC avec le collaborateur |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **A1 + A2 + A4 terminés** (`MockAdapter` + Windows UIA dédupliqué + `SendInput` + `launch_app`) | **A5** : bureau dédié Windows (`manage_desktop`) |
-| `core/mcp-server` | Dev 1 | ✅ **SYNC 1 + A3 + A4 terminés** (IPC + permissions bloquantes + `batch_actions` < 400 tokens) | **A5** : brancher `manage_desktop` + SYNC 2 validation bout-en-bout |
+| `core/os-adapter` | Dev 1 | ✅ **A1 → A5 terminés** (Windows UIA, `SendInput`, `launch_app`, bureaux virtuels `manage_desktop`) | **A6** : opti navigateur Web + fallback capture zone |
+| `core/mcp-server` | Dev 1 | ✅ **SYNC 1 + A3 + A4 + A5 terminés** (tous les 8 outils MCP branchés + gardien sécurité) | **A6** : `get_region_screenshot` ciblé + SYNC 3 |
 | `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
@@ -50,6 +50,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Elies / Dev 1 (`feat/a5-windows-desktop`)
+- **Fait :**
+  - Ajout de `DesktopAction`, `DesktopInfo`, `format_desktop_list` et méthode par défaut `manage_desktop` sur `OsAdapter` (`core/os-adapter/src/lib.rs`, macOS intact).
+  - Implémentation complète des bureaux virtuels Windows (`create`, `list`, `switch`, `close` avec protection contre la fermeture du dernier bureau et lecture du registre Explorer `VirtualDesktopIDs` / `CurrentVirtualDesktop`) dans `core/os-adapter/src/windows.rs`, plus point d'extension documenté pour l'écran virtuel IDD (V1.1/V2).
+  - Implémentation `manage_desktop` dans `MockAdapter` (`core/os-adapter/src/mock.rs`) et branchement dans `core/mcp-server/src/main.rs` (**les 8 outils MCP du contrat sont désormais branchés !**) avec permission `manage_desktop` exigée pour `create`/`switch`/`close` (`list` en lecture seule).
+  - Tests : **30/30 passés** (`13/13` `noname-mcp-server`, `13/13` `noname-os-adapter`, `4/4` `noname-protocol`), **0 warning `clippy`** sur tout le workspace + `manage_desktop(list)` vérifié en réel sur Windows 11 (`10 tokens`).
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/` ni `app/` (compilation macOS préservée).
+- **Prochaine étape :** Merge PR A5, puis **A6** (`feat/a6-browser-and-fallback` : opti navigateur Web + fallback capture de zone ciblée).
 
 ### 2026-12-22 — Elies / Dev 1 (`feat/a4-batch-and-delta`)
 - **Fait :**

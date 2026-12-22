@@ -2,7 +2,7 @@ mod ipc;
 
 use ipc::{IpcClient, DEFAULT_IPC_URL, DEFAULT_PERMISSION_TIMEOUT};
 use noname_os_adapter::mock::MockAdapter;
-use noname_os_adapter::{MouseButton, OsAdapter, ScrollDirection};
+use noname_os_adapter::{DesktopAction, MouseButton, OsAdapter, ScrollDirection};
 use noname_protocol::{
     estimate_tokens, estimate_tokens_saved, format_compact, format_delta, stabilize_ids,
     UiSnapshot, SCREENSHOT_BASELINE_TOKENS,
@@ -431,6 +431,44 @@ impl ServerState {
                 );
                 Ok(format!("{body}\n[tokens≈{est}, saved≈{saved}]"))
             }
+            "manage_desktop" => {
+                let action_str = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing required string field: action".to_string())?;
+                let action = match action_str {
+                    "create" => DesktopAction::Create,
+                    "list" => DesktopAction::List,
+                    "switch" => DesktopAction::Switch,
+                    "close" => DesktopAction::Close,
+                    other => {
+                        return Err(format!(
+                            "Invalid manage_desktop action '{other}' (expected create|list|switch|close)"
+                        ))
+                    }
+                };
+                let desktop_id = args.get("desktop_id").and_then(Value::as_str);
+                if action != DesktopAction::List {
+                    let desc = match desktop_id {
+                        Some(id) => format!("Gérer le bureau dédié ({action_str}: {id})"),
+                        None => format!("Gérer le bureau dédié ({action_str})"),
+                    };
+                    self.ipc.request_permission(
+                        "manage_desktop",
+                        "manage_desktop",
+                        &desc,
+                        DEFAULT_PERMISSION_TIMEOUT,
+                    )?;
+                }
+                let out = self.adapter.manage_desktop(action, desktop_id)?;
+                let est = estimate_tokens(&out);
+                let summary = match desktop_id {
+                    Some(id) => format!("manage_desktop {action_str} ({id})"),
+                    None => format!("manage_desktop {action_str}"),
+                };
+                self.ipc.emit_action_log("manage_desktop", &summary, est);
+                Ok(format!("{out}\n[tokens≈{est}]"))
+            }
             "launch_app" => {
                 let app_name = args
                     .get("name")
@@ -835,6 +873,100 @@ mod tests {
             elapsed < Duration::from_millis(300),
             "batch took {elapsed:?} to abort"
         );
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn manage_desktop_lifecycle_works_and_protects_last_desktop() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+        let listed = state
+            .handle_tool_call("manage_desktop", &json!({ "action": "list" }))
+            .expect("list");
+        assert!(listed.contains("DESKTOPS (1)"));
+        assert!(listed.contains("desktop-1"));
+
+        let created = state
+            .handle_tool_call("manage_desktop", &json!({ "action": "create" }))
+            .expect("create");
+        assert!(created.contains("DESKTOPS (2)"));
+        assert!(created.contains("(desktop-2) *"));
+
+        let switched = state
+            .handle_tool_call(
+                "manage_desktop",
+                &json!({ "action": "switch", "desktop_id": "desktop-1" }),
+            )
+            .expect("switch");
+        assert!(switched.contains("(desktop-1) *"));
+
+        let closed = state
+            .handle_tool_call(
+                "manage_desktop",
+                &json!({ "action": "close", "desktop_id": "desktop-2" }),
+            )
+            .expect("close");
+        assert!(closed.contains("DESKTOPS (1)"));
+
+        let err = state
+            .handle_tool_call("manage_desktop", &json!({ "action": "close" }))
+            .expect_err("must not close last desktop");
+        assert!(err.contains("dernier bureau"));
+    }
+
+    #[test]
+    fn manage_desktop_requires_permission_for_mutating_actions_but_allows_list() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let ws_url = format!("ws://127.0.0.1:{port}");
+
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept client");
+            let mut ws = accept(stream).expect("ws handshake");
+
+            // list -> only action_log (no permission_request)
+            let Message::Text(log_txt) = ws.read().expect("read action_log") else {
+                panic!("expected text");
+            };
+            let log_val: Value = serde_json::from_str(&log_txt).unwrap();
+            assert_eq!(log_val["type"], "action_log");
+            assert_eq!(log_val["tool"], "manage_desktop");
+
+            // create -> permission_request with scope "manage_desktop" -> deny
+            let Message::Text(perm_txt) = ws.read().expect("read permission_request") else {
+                panic!("expected text");
+            };
+            let perm_val: Value = serde_json::from_str(&perm_txt).unwrap();
+            assert_eq!(perm_val["type"], "permission_request");
+            assert_eq!(perm_val["scope"], "manage_desktop");
+            ws.send(Message::Text(
+                json!({
+                    "type": "permission_response",
+                    "request_id": perm_val["request_id"],
+                    "granted": false,
+                    "remember_for_session": false
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        });
+
+        let ipc = IpcClient::start(ws_url);
+        let start = Instant::now();
+        while !ipc.is_connected() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ipc.is_connected());
+
+        let mut state = ServerState::new(true, ipc);
+        assert!(state
+            .handle_tool_call("manage_desktop", &json!({ "action": "list" }))
+            .is_ok());
+
+        let err = state
+            .handle_tool_call("manage_desktop", &json!({ "action": "create" }))
+            .expect_err("create must be denied");
+        assert!(err.contains("refusée"));
+
         server.join().expect("server thread");
     }
 }

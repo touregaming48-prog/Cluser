@@ -129,7 +129,7 @@ flowchart TD
 
 ### File A (Dev 1 — `core/`)
 
-- [ ] **A5 — Bureau dédié Windows** (`feat/a5-windows-desktop`)
+- [x] **A5 — Bureau dédié Windows** (`feat/a5-windows-desktop`)
   - Implémenter `manage_desktop` (`create`, `list`, `switch`, `close`) sous Windows (bureaux virtuels Windows + préparation écran virtuel IDD pour l'isolation complète en V1.1/V2).
   - **Critère de fin :** l'IA peut créer son propre espace et y ouvrir ses fenêtres.
 
