@@ -1,18 +1,24 @@
+mod ipc;
+
+use ipc::{IpcClient, DEFAULT_IPC_URL};
 use noname_os_adapter::mock::MockAdapter;
 use noname_os_adapter::{MouseButton, OsAdapter, ScrollDirection};
 use noname_protocol::{estimate_tokens, format_compact, format_delta, UiSnapshot};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
+use std::thread;
+use std::time::Duration;
 
 const TOOLS_CONTRACT: &str = include_str!("../../../protocol/mcp-tools.json");
 
 struct ServerState {
     adapter: Box<dyn OsAdapter>,
     last_snapshot: Option<UiSnapshot>,
+    ipc: IpcClient,
 }
 
 impl ServerState {
-    fn new(use_mock: bool) -> Self {
+    fn new(use_mock: bool, ipc: IpcClient) -> Self {
         let adapter: Box<dyn OsAdapter> = if use_mock {
             Box::new(MockAdapter::default())
         } else {
@@ -33,6 +39,7 @@ impl ServerState {
         Self {
             adapter,
             last_snapshot: None,
+            ipc,
         }
     }
 
@@ -50,6 +57,12 @@ impl ServerState {
                     _ => format_compact(&snap),
                 };
                 let est = estimate_tokens(&rendered);
+                let summary = format!(
+                    "Snapshot \"{}\" ({} nœuds)",
+                    snap.window_title,
+                    snap.nodes.len()
+                );
+                self.ipc.emit_action_log("get_ui_tree", &summary, est);
                 self.last_snapshot = Some(snap);
                 Ok(format!("{rendered}\n[tokens≈{est}]"))
             }
@@ -63,11 +76,12 @@ impl ServerState {
                     .get("double_click")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let button = match args.get("button").and_then(Value::as_str).unwrap_or("left") {
-                    "right" => MouseButton::Right,
-                    "middle" => MouseButton::Middle,
-                    _ => MouseButton::Left,
-                };
+                let (button, button_str) =
+                    match args.get("button").and_then(Value::as_str).unwrap_or("left") {
+                        "right" => (MouseButton::Right, "right"),
+                        "middle" => (MouseButton::Middle, "middle"),
+                        _ => (MouseButton::Left, "left"),
+                    };
 
                 let snap = match &self.last_snapshot {
                     Some(s) => s.clone(),
@@ -80,9 +94,18 @@ impl ServerState {
                     .ok_or_else(|| format!("Element id={id} not found in current UI tree"))?;
                 let (cx, cy) = node.bounds.center();
 
-                // TODO(IPC): émettre `cursor_move` + `cursor_click` vers `app/` (overlay curseur visible)
+                let label = format!("Clic : {}", node.name);
+                self.ipc
+                    .emit_cursor_move(cx, cy, Some(node.bounds), Some(&label));
+                if self.ipc.is_connected() {
+                    thread::sleep(Duration::from_millis(40));
+                }
+                self.ipc.emit_cursor_click(cx, cy, button_str, double_click);
+
                 self.adapter.click_point(cx, cy, button, double_click)?;
-                Ok(format!("Clicked [{id}] \"{}\" at ({cx}, {cy})", node.name))
+                let summary = format!("Clicked [{id}] \"{}\" at ({cx}, {cy})", node.name);
+                self.ipc.emit_action_log("click_element", &summary, 18);
+                Ok(summary)
             }
             "type_text" => {
                 let text = args
@@ -96,17 +119,19 @@ impl ServerState {
                     .unwrap_or(false);
                 if let Some(id) = args.get("id").and_then(Value::as_u64) {
                     let _ = self.handle_tool_call("click_element", &json!({ "id": id }))?;
-                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    thread::sleep(Duration::from_millis(30));
                 }
                 if clear_first {
                     self.adapter.press_hotkey(&["Ctrl".into(), "A".into()])?;
                     self.adapter.press_hotkey(&["Backspace".into()])?;
                 }
+                let count = text.chars().count();
+                self.ipc
+                    .emit_keyboard_activity(&format!("Saisie ({count} caractères)"));
                 self.adapter.type_text(text, submit)?;
-                Ok(format!(
-                    "Typed {} chars (submit={submit})",
-                    text.chars().count()
-                ))
+                let summary = format!("Typed {count} chars (submit={submit})");
+                self.ipc.emit_action_log("type_text", &summary, 16);
+                Ok(summary)
             }
             "scroll_element" => {
                 let dir_str = args
@@ -139,8 +164,19 @@ impl ServerState {
                 } else {
                     None
                 };
+                if let Some(bounds) = target {
+                    let (cx, cy) = bounds.center();
+                    self.ipc.emit_cursor_move(
+                        cx,
+                        cy,
+                        Some(bounds),
+                        Some(&format!("Scroll : {dir_str}")),
+                    );
+                }
                 self.adapter.scroll(target, direction, amount)?;
-                Ok(format!("Scrolled {dir_str} by {amount}"))
+                let summary = format!("Scrolled {dir_str} by {amount}");
+                self.ipc.emit_action_log("scroll_element", &summary, 14);
+                Ok(summary)
             }
             "press_hotkey" => {
                 let keys: Vec<String> = args
@@ -151,8 +187,13 @@ impl ServerState {
                     .filter_map(Value::as_str)
                     .map(String::from)
                     .collect();
+                let joined = keys.join("+");
+                self.ipc
+                    .emit_keyboard_activity(&format!("Raccourci : {joined}"));
                 self.adapter.press_hotkey(&keys)?;
-                Ok(format!("Pressed hotkey: {}", keys.join("+")))
+                let summary = format!("Pressed hotkey: {joined}");
+                self.ipc.emit_action_log("press_hotkey", &summary, 12);
+                Ok(summary)
             }
             "launch_app" => {
                 let app_name = args
@@ -170,7 +211,9 @@ impl ServerState {
                     })
                     .unwrap_or_default();
                 self.adapter.launch_app(app_name, &app_args)?;
-                Ok(format!("Launched app: {app_name}"))
+                let summary = format!("Launched app: {app_name}");
+                self.ipc.emit_action_log("launch_app", &summary, 15);
+                Ok(summary)
             }
             other => Err(format!(
                 "Tool '{other}' is declared in contract but not wired yet"
@@ -185,9 +228,27 @@ fn tools_list_value() -> Value {
     parsed.get("tools").cloned().unwrap_or_else(|| json!([]))
 }
 
+fn parse_ipc_client_from_args(args: &[String]) -> IpcClient {
+    if args.iter().any(|a| a == "--no-ipc") {
+        return IpcClient::disabled();
+    }
+    let mut url = std::env::var("NONAME_IPC_URL").unwrap_or_else(|_| DEFAULT_IPC_URL.to_string());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--ipc" {
+            if let Some(val) = iter.next() {
+                url = val.clone();
+            }
+        }
+    }
+    IpcClient::start(url)
+}
+
 fn main() {
-    let use_mock = std::env::args().any(|a| a == "--mock");
-    let mut state = ServerState::new(use_mock);
+    let args: Vec<String> = std::env::args().collect();
+    let use_mock = args.iter().any(|a| a == "--mock");
+    let ipc = parse_ipc_client_from_args(&args);
+    let mut state = ServerState::new(use_mock, ipc);
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -262,5 +323,71 @@ fn main() {
 
         let _ = writeln!(stdout, "{}", response);
         let _ = stdout.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::time::Instant;
+    use tungstenite::{accept, Message};
+
+    #[test]
+    fn mock_server_emits_ipc_events_on_tool_calls() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let ws_url = format!("ws://127.0.0.1:{port}");
+
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept client");
+            let mut ws = accept(stream).expect("ws handshake");
+            let mut types = Vec::new();
+            // get_ui_tree (1) + click_element (3) + type_text (2) + press_hotkey (2) = 8 events
+            for _ in 0..8 {
+                let Message::Text(txt) = ws.read().expect("read event") else {
+                    panic!("expected text frame");
+                };
+                let val: Value = serde_json::from_str(&txt).expect("valid json");
+                types.push(val["type"].as_str().unwrap().to_string());
+            }
+            types
+        });
+
+        let ipc = IpcClient::start(ws_url);
+        let start = Instant::now();
+        while !ipc.is_connected() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ipc.is_connected());
+
+        let mut state = ServerState::new(true, ipc);
+        state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .expect("get_ui_tree");
+        state
+            .handle_tool_call("click_element", &json!({ "id": 2 }))
+            .expect("click_element");
+        state
+            .handle_tool_call("type_text", &json!({ "text": "hello" }))
+            .expect("type_text");
+        state
+            .handle_tool_call("press_hotkey", &json!({ "keys": ["Ctrl", "S"] }))
+            .expect("press_hotkey");
+
+        let types = server.join().expect("server thread");
+        assert_eq!(
+            types,
+            vec![
+                "action_log",
+                "cursor_move",
+                "cursor_click",
+                "action_log",
+                "keyboard_activity",
+                "action_log",
+                "keyboard_activity",
+                "action_log",
+            ]
+        );
     }
 }

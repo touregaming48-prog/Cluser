@@ -10,3 +10,4 @@ noname-protocol = { path = "../protocol" }
 noname-os-adapter = { path = "../os-adapter" }
 serde.workspace = true
 serde_json.workspace = true
+tungstenite = "0.24"
