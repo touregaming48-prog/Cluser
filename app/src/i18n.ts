@@ -9,6 +9,9 @@ export interface Dictionary {
     usage: string;
     cli: string;
     settings: string;
+    historyTitle: string;
+    historyEmpty: string;
+    newThread: string;
   };
   status: {
     listening: string;
@@ -235,6 +238,9 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       usage: "Usage & Limites",
       cli: "CLI",
       settings: "Paramètres",
+      historyTitle: "Historique",
+      historyEmpty: "Aucune conversation",
+      newThread: "Nouvelle discussion",
     },
     status: {
       listening: "Prêt · MCP local",
@@ -510,6 +516,9 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       usage: "Usage & Limits",
       cli: "CLI",
       settings: "Settings",
+      historyTitle: "History",
+      historyEmpty: "No conversations yet",
+      newThread: "New thread",
     },
     status: {
       listening: "Ready · Local MCP",
@@ -785,6 +794,9 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       usage: "用量与限额",
       cli: "CLI",
       settings: "设置",
+      historyTitle: "历史记录",
+      historyEmpty: "暂无对话",
+      newThread: "新对话",
     },
     status: {
       listening: "就绪 · 本地 MCP",

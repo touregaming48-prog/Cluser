@@ -71,6 +71,14 @@ interface ChatMessage {
   isLive?: boolean;
 }
 
+interface ConversationThread {
+  id: string;
+  title: string;
+  updatedAt: number;
+  modelId: string;
+  messages: ChatMessage[];
+}
+
 interface PermissionAuditEntry {
   timestamp: number;
   scope: PermissionScope;
@@ -313,7 +321,87 @@ interface DebugLogLine {
 let logs: ActionLogEvent[] = [];
 let debugLogs: DebugLogLine[] = [];
 let auditLog: PermissionAuditEntry[] = [];
-let messages: ChatMessage[] = [];
+function loadConversations(): ConversationThread[] {
+  try {
+    const raw = localStorage.getItem("noname_conversations_v1");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as ConversationThread[];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveConversations(): void {
+  localStorage.setItem("noname_conversations_v1", JSON.stringify(conversations.slice(0, 40)));
+}
+
+let conversations: ConversationThread[] = loadConversations();
+let activeConversationId: string | null = conversations[0]?.id ?? null;
+let messages: ChatMessage[] = conversations[0]?.messages ? [...conversations[0].messages] : [];
+
+function syncActiveConversation(firstPromptText?: string): void {
+  if (messages.length === 0) return;
+  const now = Date.now();
+  if (!activeConversationId) {
+    const id = `conv-${now}`;
+    const rawTitle = firstPromptText ?? messages[0]?.text ?? "Discussion";
+    const title = rawTitle.trim().slice(0, 42);
+    activeConversationId = id;
+    conversations = [
+      {
+        id,
+        title,
+        updatedAt: now,
+        modelId: selectedModelId,
+        messages: [...messages],
+      },
+      ...conversations,
+    ];
+  } else {
+    conversations = conversations.map((c) =>
+      c.id === activeConversationId
+        ? { ...c, updatedAt: now, modelId: selectedModelId, messages: [...messages] }
+        : c
+    );
+    conversations.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+  saveConversations();
+}
+
+function startNewConversation(): void {
+  activeConversationId = null;
+  messages = [];
+  draftPrompt = "";
+  activeTab = "prompt";
+  render();
+}
+
+function openConversation(id: string): void {
+  const found = conversations.find((c) => c.id === id);
+  if (!found) return;
+  activeConversationId = found.id;
+  messages = [...found.messages];
+  if (MODELS.some((m) => m.id === found.modelId)) {
+    selectedModelId = found.modelId;
+  }
+  activeTab = "prompt";
+  render();
+  const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+  if (thread) thread.scrollTop = thread.scrollHeight;
+}
+
+function deleteConversation(id: string): void {
+  conversations = conversations.filter((c) => c.id !== id);
+  saveConversations();
+  if (activeConversationId === id) {
+    activeConversationId = conversations[0]?.id ?? null;
+    messages = conversations[0]?.messages ? [...conversations[0].messages] : [];
+  }
+  render();
+}
 let runtimeInfo: AppStatus = {
   platform: "macos",
   mcp_mode: "MCP local",
@@ -539,6 +627,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           traces: displayTraces,
         },
       ];
+      syncActiveConversation();
     } catch (err) {
       messages = [
         ...messages,
@@ -550,6 +639,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           modelLabel: `${model.providerLabel} · Error`,
         },
       ];
+      syncActiveConversation();
     } finally {
       sendingPrompt = false;
       workingStatusText = "";
@@ -588,6 +678,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
       traces,
     },
   ];
+  syncActiveConversation();
   render();
   const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
   if (thread) thread.scrollTop = thread.scrollHeight;
@@ -610,6 +701,7 @@ function submitPrompt(rawText: string): void {
   draftPrompt = "";
 
   messages = [...messages, { id: msgSeq++, role: "user", text, timestamp: now }];
+  syncActiveConversation(text);
 
   const runAction = () => {
     void executePromptWithModel(text, model);
@@ -2127,10 +2219,22 @@ function bindEvents(): void {
     });
   });
 
-  document.querySelector("#btn-new-chat")?.addEventListener("click", () => {
-    messages = [];
-    draftPrompt = "";
-    render();
+  document.querySelector("#btn-new-chat")?.addEventListener("click", startNewConversation);
+  document.querySelector("#btn-sidebar-new-chat")?.addEventListener("click", startNewConversation);
+
+  document.querySelectorAll<HTMLButtonElement>("[data-open-conv]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.openConv;
+      if (id) openConversation(id);
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-del-conv]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.delConv;
+      if (id) deleteConversation(id);
+    });
   });
 
   document.querySelectorAll<HTMLButtonElement>(".suggestion-chip").forEach((chip) => {
@@ -2236,6 +2340,28 @@ function render(): void {
               <span class="nav-left">${ICONS.settings}<span>${dict.nav.settings}</span></span>
             </button>
           </nav>
+        </div>
+
+        <div class="sidebar-history">
+          <div class="history-header">
+            <span class="history-label">${dict.nav.historyTitle}</span>
+            <button id="btn-sidebar-new-chat" class="history-add-btn" title="${dict.nav.newThread}">+</button>
+          </div>
+          <div class="history-list">
+            ${
+              conversations.length === 0
+                ? `<div class="history-empty">${dict.nav.historyEmpty}</div>`
+                : conversations
+                    .map(
+                      (conv) => `
+                  <button class="history-item ${activeTab === "prompt" && activeConversationId === conv.id ? "active" : ""}" data-open-conv="${conv.id}" title="${escapeHtml(conv.title)}">
+                    <span class="history-title">${escapeHtml(conv.title)}</span>
+                    <span class="history-del" data-del-conv="${conv.id}" role="button" aria-label="Supprimer">×</span>
+                  </button>`
+                    )
+                    .join("")
+            }
+          </div>
         </div>
 
         <div class="sidebar-footer">
