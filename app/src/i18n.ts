@@ -152,6 +152,13 @@ export interface Dictionary {
     title: string;
     subtitle: string;
     generalSection: string;
+    tabs: {
+      general: string;
+      models: string;
+      permissions: string;
+      usage: string;
+      cli: string;
+    };
     languageTitle: string;
     languageDesc: string;
     appearanceTitle: string;
@@ -408,8 +415,15 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     settings: {
       title: "Paramètres",
-      subtitle: "Langue, palette de couleurs, clés API des modèles et préférences",
+      subtitle: "Tout est regroupé ici : apparence, clés API, permissions, limites et CLI",
       generalSection: "Langue & Apparence",
+      tabs: {
+        general: "Général",
+        models: "Modèles & API",
+        permissions: "Permissions",
+        usage: "Usage & Limites",
+        cli: "CLI",
+      },
       languageTitle: "Langue de l'interface",
       languageDesc: "Change instantanément la langue (Français, English, 中文).",
       appearanceTitle: "Thème",
@@ -661,8 +675,15 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     settings: {
       title: "Settings",
-      subtitle: "Language, color palette, AI model API keys, and preferences",
+      subtitle: "Appearance, AI API keys, permissions, usage limits, and CLI setup",
       generalSection: "Language & Appearance",
+      tabs: {
+        general: "General",
+        models: "Models & API",
+        permissions: "Permissions",
+        usage: "Usage & Limits",
+        cli: "CLI",
+      },
       languageTitle: "Interface language",
       languageDesc: "Instantly switch the app language (Français, English, 中文).",
       appearanceTitle: "Theme",
@@ -913,8 +934,15 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     settings: {
       title: "设置",
-      subtitle: "语言、配色调色板、主流 AI 模型密钥与偏好设置",
+      subtitle: "语言配色、模型密钥、权限安全、用量限额与 CLI 配置",
       generalSection: "语言与外观",
+      tabs: {
+        general: "通用",
+        models: "模型与密钥",
+        permissions: "权限",
+        usage: "用量与限额",
+        cli: "CLI",
+      },
       languageTitle: "界面语言",
       languageDesc: "即时切换界面语言（Français / English / 中文）。",
       appearanceTitle: "主题模式",

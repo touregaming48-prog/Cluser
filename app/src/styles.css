@@ -929,6 +929,56 @@ body,
   background: var(--accent-btn-text, var(--btn-primary-text));
 }
 
+/* ───────── Sidebar Divider & Settings Sub-Tabs (Apple / Cursor) ───────── */
+.nav-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 8px 6px;
+}
+
+.settings-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  width: fit-content;
+  flex-wrap: wrap;
+}
+
+.settings-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.settings-tab:hover {
+  color: var(--text-primary);
+}
+
+.settings-tab.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-card);
+}
+
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 /* ───────── Prompt Page (ChatGPT × Apple × Cursor) ───────── */
 .prompt-shell {
   display: flex;

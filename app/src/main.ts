@@ -7,7 +7,8 @@ import { LOCALE_LABELS, TRANSLATIONS, type Locale } from "./i18n";
 type ActionLogEvent = Extract<CoreToAppEvent, { type: "action_log" }>;
 type PermissionReqEvent = Extract<CoreToAppEvent, { type: "permission_request" }>;
 type AgentState = "ready" | "paused" | "stopped";
-type TabId = "prompt" | "activity" | "desktop" | "permissions" | "usage" | "cli" | "settings";
+type TabId = "prompt" | "activity" | "desktop" | "settings";
+type SettingsSubTab = "general" | "models" | "permissions" | "usage" | "cli";
 type ControlMode = "supervised" | "autonomous";
 type ScopePolicy = "ask" | "session" | "deny";
 type ProviderId = "gemini" | "claude" | "openai" | "deepseek" | "mistral" | "openrouter" | "ollama";
@@ -268,6 +269,7 @@ let visibleKeyFields: Partial<Record<ProviderId, boolean>> = {};
 let usageStore: UsageStore = loadUsageStore();
 
 let activeTab: TabId = "settings";
+let settingsSubTab: SettingsSubTab = "general";
 let agentState: AgentState = "ready";
 let controlMode: ControlMode = "supervised";
 let selectedModelId: string = MODELS[0].id; // Gemini 3.6 Flash par défaut !
@@ -975,26 +977,19 @@ function renderDesktopPage(): string {
 function renderPermissionsPage(): string {
   const dict = t();
   return `
-    <header class="header">
-      <div class="header-title">
-        <h1>${dict.permissions.title}</h1>
-        <p>${dict.permissions.subtitle}</p>
-      </div>
-      <div class="actions-bar">
-        <button id="btn-test-permission" class="btn btn-primary">
-          ${ICONS.shield}
-          <span>${dict.permissions.testPrompt}</span>
-        </button>
-      </div>
-    </header>
-
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="toggle-row">
         <div>
           <div class="toggle-title">${dict.permissions.shortcutCard}</div>
           <div class="toggle-desc">${dict.permissions.shortcutSub}</div>
         </div>
-        <span class="kbd">${runtimeInfo.emergency_shortcut}</span>
+        <div class="actions-bar">
+          <span class="kbd">${runtimeInfo.emergency_shortcut}</span>
+          <button id="btn-test-permission" class="btn btn-primary">
+            ${ICONS.shield}
+            <span>${dict.permissions.testPrompt}</span>
+          </button>
+        </div>
       </div>
     </section>
 
@@ -1064,16 +1059,6 @@ function renderUsagePage(): string {
   const actionPresets = [10, 25, 50];
 
   return `
-    <header class="header">
-      <div class="header-title">
-        <h1>${dict.usage.title}</h1>
-        <p>${dict.usage.subtitle}</p>
-      </div>
-      <div class="actions-bar">
-        <button id="btn-reset-usage" class="btn">${dict.usage.resetBtn}</button>
-      </div>
-    </header>
-
     <section class="metrics">
       <div class="metric-card">
         <div class="metric-head">
@@ -1101,6 +1086,7 @@ function renderUsagePage(): string {
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="card-header">
         <span class="card-title">${dict.usage.byProvider}</span>
+        <button id="btn-reset-usage" class="text-btn">${dict.usage.resetBtn}</button>
       </div>
       ${PROVIDERS.map((p) => {
         const stats = usageStore.byProvider[p.id];
@@ -1179,13 +1165,6 @@ function renderCliPage(): string {
   const dict = t();
   const snippets = cliSnippets();
   return `
-    <header class="header">
-      <div class="header-title">
-        <h1>${dict.cli.title}</h1>
-        <p>${dict.cli.subtitle}</p>
-      </div>
-    </header>
-
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="toggle-row">
         <div>
@@ -1241,18 +1220,11 @@ function renderPalettePicker(): string {
   `;
 }
 
-function renderSettingsPage(): string {
+function renderSettingsGeneralTab(): string {
   const dict = t();
   const locales: Locale[] = ["fr", "en", "zh"];
 
   return `
-    <header class="header">
-      <div class="header-title">
-        <h1>${dict.settings.title}</h1>
-        <p>${dict.settings.subtitle}</p>
-      </div>
-    </header>
-
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="card-header">
         <span class="card-title">${dict.settings.generalSection}</span>
@@ -1293,50 +1265,6 @@ function renderSettingsPage(): string {
         </div>
         ${renderPalettePicker()}
       </div>
-    </section>
-
-    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
-      <div class="card-header">
-        <span class="card-title">${dict.settings.apiSection}</span>
-        <span style="font-size: 11px; color: var(--text-tertiary);">${dict.settings.apiSectionHint}</span>
-      </div>
-
-      ${PROVIDERS.map((p) => {
-        const val = apiKeys[p.id] ?? "";
-        const configured = isProviderConfigured(p.id);
-        const shown = Boolean(visibleKeyFields[p.id]) || Boolean(p.isUrl);
-        return `
-          <div class="api-row">
-            <div class="api-row-head">
-              <div>
-                <div class="toggle-title">${p.label}</div>
-                <div class="toggle-desc">${p.hint}</div>
-              </div>
-              <span class="${configured ? "badge-ok" : "nav-badge"}">${configured ? dict.settings.apiConfigured : dict.settings.apiEmpty}</span>
-            </div>
-            <div class="api-input-group">
-              <input
-                class="field-input"
-                type="${shown ? "text" : "password"}"
-                data-api-key="${p.id}"
-                value="${escapeHtml(val)}"
-                placeholder="${escapeHtml(p.isUrl ? dict.settings.ollamaPlaceholder : dict.settings.apiPlaceholder)}"
-                autocomplete="off"
-                spellcheck="false"
-              />
-              ${
-                !p.isUrl
-                  ? `<button class="btn" data-toggle-key-vis="${p.id}">${shown ? dict.settings.apiHide : dict.settings.apiShow}</button>`
-                  : ""
-              }
-              ${
-                val && !p.isUrl
-                  ? `<button class="text-btn" data-clear-key="${p.id}">${dict.settings.apiClear}</button>`
-                  : ""
-              }
-            </div>
-          </div>`;
-      }).join("")}
     </section>
 
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
@@ -1383,6 +1311,97 @@ function renderSettingsPage(): string {
         <span class="nav-badge">MCP v0.1</span>
       </div>
     </section>
+  `;
+}
+
+function renderSettingsModelsTab(): string {
+  const dict = t();
+  return `
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.settings.apiSection}</span>
+        <span style="font-size: 11px; color: var(--text-tertiary);">${dict.settings.apiSectionHint}</span>
+      </div>
+
+      ${PROVIDERS.map((p) => {
+        const val = apiKeys[p.id] ?? "";
+        const configured = isProviderConfigured(p.id);
+        const shown = Boolean(visibleKeyFields[p.id]) || Boolean(p.isUrl);
+        return `
+          <div class="api-row">
+            <div class="api-row-head">
+              <div>
+                <div class="toggle-title">${p.label}</div>
+                <div class="toggle-desc">${p.hint}</div>
+              </div>
+              <span class="${configured ? "badge-ok" : "nav-badge"}">${configured ? dict.settings.apiConfigured : dict.settings.apiEmpty}</span>
+            </div>
+            <div class="api-input-group">
+              <input
+                class="field-input"
+                type="${shown ? "text" : "password"}"
+                data-api-key="${p.id}"
+                value="${escapeHtml(val)}"
+                placeholder="${escapeHtml(p.isUrl ? dict.settings.ollamaPlaceholder : dict.settings.apiPlaceholder)}"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              ${
+                !p.isUrl
+                  ? `<button class="btn" data-toggle-key-vis="${p.id}">${shown ? dict.settings.apiHide : dict.settings.apiShow}</button>`
+                  : ""
+              }
+              ${
+                val && !p.isUrl
+                  ? `<button class="text-btn" data-clear-key="${p.id}">${dict.settings.apiClear}</button>`
+                  : ""
+              }
+            </div>
+          </div>`;
+      }).join("")}
+    </section>
+  `;
+}
+
+function renderSettingsPage(): string {
+  const dict = t();
+  const subtabs: Array<{ id: SettingsSubTab; label: string }> = [
+    { id: "general", label: dict.settings.tabs.general },
+    { id: "models", label: dict.settings.tabs.models },
+    { id: "permissions", label: dict.settings.tabs.permissions },
+    { id: "usage", label: dict.settings.tabs.usage },
+    { id: "cli", label: dict.settings.tabs.cli },
+  ];
+
+  let subContent = "";
+  if (settingsSubTab === "general") subContent = renderSettingsGeneralTab();
+  else if (settingsSubTab === "models") subContent = renderSettingsModelsTab();
+  else if (settingsSubTab === "permissions") subContent = renderPermissionsPage();
+  else if (settingsSubTab === "usage") subContent = renderUsagePage();
+  else subContent = renderCliPage();
+
+  return `
+    <header class="header">
+      <div class="header-title">
+        <h1>${dict.settings.title}</h1>
+        <p>${dict.settings.subtitle}</p>
+      </div>
+    </header>
+
+    <div class="settings-tabs" role="tablist">
+      ${subtabs
+        .map(
+          (st) => `
+        <button class="settings-tab ${settingsSubTab === st.id ? "active" : ""}" data-settings-tab="${st.id}">
+          ${st.label}
+        </button>`
+        )
+        .join("")}
+    </div>
+
+    <div class="settings-stack">
+      ${subContent}
+    </div>
   `;
 }
 
@@ -1504,9 +1523,6 @@ function renderMainContent(): string {
   if (activeTab === "prompt") return renderPromptPage();
   if (activeTab === "activity") return renderActivityPage();
   if (activeTab === "desktop") return renderDesktopPage();
-  if (activeTab === "permissions") return renderPermissionsPage();
-  if (activeTab === "usage") return renderUsagePage();
-  if (activeTab === "cli") return renderCliPage();
   return renderSettingsPage();
 }
 
@@ -1527,7 +1543,15 @@ function bindEvents(): void {
 
   document.querySelector("#btn-goto-keys")?.addEventListener("click", () => {
     activeTab = "settings";
+    settingsSubTab = "models";
     render();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-settings-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      settingsSubTab = (btn.dataset.settingsTab as SettingsSubTab) ?? "general";
+      render();
+    });
   });
 
   // Language, Theme & Color Palette
@@ -1905,15 +1929,7 @@ function render(): void {
             <button class="nav-item ${activeTab === "desktop" ? "active" : ""}" data-tab="desktop">
               <span class="nav-left">${ICONS.desktop}<span>${dict.nav.desktop}</span></span>
             </button>
-            <button class="nav-item ${activeTab === "permissions" ? "active" : ""}" data-tab="permissions">
-              <span class="nav-left">${ICONS.shield}<span>${dict.nav.permissions}</span></span>
-            </button>
-            <button class="nav-item ${activeTab === "usage" ? "active" : ""}" data-tab="usage">
-              <span class="nav-left">${ICONS.gauge}<span>${dict.nav.usage}</span></span>
-            </button>
-            <button class="nav-item ${activeTab === "cli" ? "active" : ""}" data-tab="cli">
-              <span class="nav-left">${ICONS.terminal}<span>${dict.nav.cli}</span></span>
-            </button>
+            <div class="nav-divider"></div>
             <button class="nav-item ${activeTab === "settings" ? "active" : ""}" data-tab="settings">
               <span class="nav-left">${ICONS.settings}<span>${dict.nav.settings}</span></span>
             </button>
