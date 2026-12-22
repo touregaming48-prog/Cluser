@@ -105,7 +105,18 @@ impl DesktopExecutor {
                 let browser = args.get("browser").and_then(Value::as_str);
                 self.open_url(url, browser)
             }
-            "get_ui_tree" => self.get_ui_tree(),
+            "get_ui_tree" => {
+                let filter = args.get("filter").and_then(Value::as_str);
+                self.get_ui_tree(filter)
+            }
+            "scroll" => {
+                let direction = args
+                    .get("direction")
+                    .and_then(Value::as_str)
+                    .unwrap_or("down");
+                let amount = args.get("amount").and_then(Value::as_i64).unwrap_or(6) as i32;
+                self.scroll(direction, amount)
+            }
             "click_element" => {
                 let id = args
                     .get("id")
@@ -252,24 +263,32 @@ impl DesktopExecutor {
     }
 
     #[cfg(target_os = "macos")]
-    fn get_ui_tree(&mut self) -> Result<String, String> {
+    fn get_ui_tree(&mut self, filter: Option<&str>) -> Result<String, String> {
         use std::process::Command;
 
         let jxa = r#"
+ObjC.import("stdlib");
+const rawFilter = $.getenv("NONAME_UI_FILTER");
+const filterStr = rawFilter ? ObjC.unwrap(rawFilter).trim().toLowerCase() : "";
+
 const se = Application("System Events");
 const procs = se.applicationProcesses.whose({ frontmost: true });
 if (procs.length === 0) {
-  JSON.stringify({ app: "", title: "", nodes: [] });
+  JSON.stringify({ app: "", title: "", web: false, nodes: [] });
 } else {
   const proc = procs[0];
   const appName = proc.name();
   let winTitle = "";
+  let winX = 0, winY = 0, winW = 1600, winH = 1000;
+  let usedWebArea = false;
   const nodes = [];
+  const maxNodes = filterStr ? 25 : 45;
   const keepRoles = new Set([
     "AXButton", "AXTextField", "AXSearchField", "AXTextArea",
     "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTabButton",
     "AXMenuButton", "AXLink", "AXComboBox", "AXHeading"
   ]);
+
   function shortRole(r) {
     if (r === "AXButton" || r === "AXMenuButton" || r === "AXPopUpButton") return "btn";
     if (r === "AXTextField" || r === "AXSearchField" || r === "AXComboBox") return "input";
@@ -277,59 +296,114 @@ if (procs.length === 0) {
     if (r === "AXCheckBox") return "chk";
     if (r === "AXRadioButton") return "radio";
     if (r === "AXTabButton") return "tab";
-    if (r === "AXLink") return "link";
-    if (r === "AXHeading") return "link";
+    if (r === "AXLink" || r === "AXHeading") return "link";
     return "other";
   }
+
+  function findWebArea(el, depth) {
+    if (depth > 10) return null;
+    let role = "";
+    try { role = el.role(); } catch (e) { return null; }
+    if (role === "AXWebArea") return el;
+    let children = [];
+    try { children = el.uiElements(); } catch (e) { return null; }
+    for (let i = 0; i < children.length; i++) {
+      const found = findWebArea(children[i], depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function readLabel(el) {
+    let label = "";
+    try { label = el.title() || ""; } catch (e) {}
+    if (!label) { try { label = el.description() || ""; } catch (e) {} }
+    if (!label) { try { label = el.help() || ""; } catch (e) {} }
+    if (!label) {
+      try {
+        const v = el.value();
+        if (typeof v === "string") label = v;
+      } catch (e) {}
+    }
+    return String(label).replace(/\s+/g, " ").trim();
+  }
+
   function walk(el, depth) {
-    if (depth > 16 || nodes.length >= 55) return;
+    if (depth > 22 || nodes.length >= maxNodes) return;
     let role = "";
     try { role = el.role(); } catch (e) { return; }
+
     if (keepRoles.has(role)) {
       try {
         const pos = el.position();
         const sz = el.size();
-        if (sz[0] > 0 && sz[1] > 0) {
-          let label = "";
-          try { label = el.title() || ""; } catch (e) {}
-          if (!label) { try { label = el.description() || ""; } catch (e) {} }
-          if (!label) { try { label = el.help() || ""; } catch (e) {} }
-          let val = null;
-          if (role === "AXTextField" || role === "AXSearchField" || role === "AXTextArea") {
-            try {
-              const v = el.value();
-              if (typeof v === "string") val = v.slice(0, 120);
-            } catch (e) {}
+        if (sz[0] > 4 && sz[1] > 4) {
+          const label = readLabel(el);
+          const inViewport =
+            pos[0] + sz[0] > winX &&
+            pos[0] < winX + winW &&
+            pos[1] + sz[1] > winY + 70 &&
+            pos[1] < winY + winH;
+
+          const matchesFilter = !filterStr || label.toLowerCase().includes(filterStr);
+
+          if (matchesFilter && (inViewport || filterStr)) {
+            let val = null;
+            if (role === "AXTextField" || role === "AXSearchField" || role === "AXTextArea") {
+              try {
+                const v = el.value();
+                if (typeof v === "string") val = v.slice(0, 100);
+              } catch (e) {}
+            }
+            if (label || val !== null || role === "AXTextField" || role === "AXSearchField") {
+              nodes.push({
+                id: nodes.length + 1,
+                role: shortRole(role),
+                name: (label + (inViewport ? "" : " (offscreen)")).slice(0, 72),
+                value: val,
+                bounds: { x: pos[0], y: pos[1], w: sz[0], h: sz[1] }
+              });
+            }
           }
-          nodes.push({
-            id: nodes.length + 1,
-            role: shortRole(role),
-            name: String(label).replace(/\s+/g, " ").trim().slice(0, 60),
-            value: val,
-            bounds: { x: pos[0], y: pos[1], w: sz[0], h: sz[1] }
-          });
         }
       } catch (e) {}
     }
+
     let children = [];
     try { children = el.uiElements(); } catch (e) { return; }
-    for (let i = 0; i < children.length && nodes.length < 55; i++) {
+    for (let i = 0; i < children.length && nodes.length < maxNodes; i++) {
       walk(children[i], depth + 1);
     }
   }
+
   try {
     const wins = proc.windows();
     if (wins.length > 0) {
-      try { winTitle = wins[0].name() || ""; } catch (e) {}
-      walk(wins[0], 0);
+      const win = wins[0];
+      try { winTitle = win.name() || ""; } catch (e) {}
+      try {
+        const wp = win.position();
+        const ws = win.size();
+        winX = wp[0]; winY = wp[1]; winW = ws[0]; winH = ws[1];
+      } catch (e) {}
+      const webArea = findWebArea(win, 0);
+      if (webArea) {
+        usedWebArea = true;
+        walk(webArea, 0);
+      } else {
+        walk(win, 0);
+      }
     }
   } catch (e) {}
-  JSON.stringify({ app: appName, title: winTitle, nodes });
+  JSON.stringify({ app: appName, title: winTitle, web: usedWebArea, nodes });
 }
 "#;
 
-        let output = Command::new("osascript")
-            .args(["-l", "JavaScript", "-e", jxa])
+        let mut cmd = Command::new("osascript");
+        cmd.args(["-l", "JavaScript", "-e", jxa]);
+        cmd.env("NONAME_UI_FILTER", filter.unwrap_or(""));
+
+        let output = cmd
             .output()
             .map_err(|e| format!("Impossible de lire l'arbre UI macOS: {e}"))?;
 
@@ -347,6 +421,7 @@ if (procs.length === 0) {
 
         let app_name = parsed.get("app").and_then(Value::as_str).unwrap_or("macOS");
         let win_title = parsed.get("title").and_then(Value::as_str).unwrap_or("");
+        let is_web = parsed.get("web").and_then(Value::as_bool).unwrap_or(false);
         let nodes: Vec<CachedNode> = parsed
             .get("nodes")
             .cloned()
@@ -355,20 +430,45 @@ if (procs.length === 0) {
 
         self.last_nodes = nodes.clone();
 
-        let mut compact = format!("WIN \"{app_name} — {win_title}\"\n");
-        for n in &nodes {
-            if let Some(val) = &n.value {
-                compact.push_str(&format!("[{}] {} \"{}\" val=\"{}\"\n", n.id, n.role, n.name, val));
-            } else {
-                compact.push_str(&format!("[{}] {} \"{}\"\n", n.id, n.role, n.name));
+        let scope_tag = if is_web { "WEB" } else { "WIN" };
+        let filter_tag = filter
+            .filter(|s| !s.trim().is_empty())
+            .map(|f| format!(" filter=\"{f}\""))
+            .unwrap_or_default();
+        let mut compact = format!("{scope_tag} \"{app_name} — {win_title}\"{filter_tag}\n");
+        if nodes.is_empty() {
+            compact.push_str("(0 élément trouvé — essaie scroll(direction=\"down\") ou un autre filtre)\n");
+        } else {
+            for n in &nodes {
+                if let Some(val) = &n.value {
+                    compact.push_str(&format!("[{}] {} \"{}\" val=\"{}\"\n", n.id, n.role, n.name, val));
+                } else {
+                    compact.push_str(&format!("[{}] {} \"{}\"\n", n.id, n.role, n.name));
+                }
             }
         }
         Ok(compact)
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn get_ui_tree(&mut self) -> Result<String, String> {
+    fn get_ui_tree(&mut self, _filter: Option<&str>) -> Result<String, String> {
         Err("get_ui_tree natif en cours d'intégration sur cet OS (disponible via SYNC 1 Windows)".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn scroll(&mut self, direction: &str, amount: i32) -> Result<String, String> {
+        let dir = direction.trim().to_lowercase();
+        let lines = amount.clamp(1, 20);
+        let delta = if dir == "up" { lines } else { -lines };
+        self.show_cursor(640.0, 420.0, &format!("Scroll · {dir}"), None);
+        macos_cg::scroll_vertical(640.0, 420.0, delta);
+        thread::sleep(Duration::from_millis(240));
+        Ok(format!("Défilement {dir} ({lines} crans) effectué"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn scroll(&mut self, _direction: &str, _amount: i32) -> Result<String, String> {
+        Err("scroll non branché sur cet OS".into())
     }
 
     #[cfg(target_os = "macos")]
@@ -540,6 +640,12 @@ mod macos_cg {
             string_length: usize,
             unicode_string: *const u16,
         );
+        fn CGEventCreateScrollWheelEvent(
+            source: *const c_void,
+            units: u32,
+            wheel_count: u32,
+            wheel1: i32,
+        ) -> *mut c_void;
         fn CGEventPost(tap: u32, event: *mut c_void);
     }
 
@@ -599,6 +705,24 @@ mod macos_cg {
                 }
             }
             thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    pub fn scroll_vertical(x: f64, y: f64, delta_lines: i32) {
+        let pt = CGPoint { x, y };
+        unsafe {
+            let mv = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_MOUSE_MOVED, pt, CG_MOUSE_BUTTON_LEFT);
+            if !mv.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, mv);
+                CFRelease(mv);
+            }
+            thread::sleep(Duration::from_millis(20));
+            // units = 1 (kCGScrollEventUnitLine)
+            let ev = CGEventCreateScrollWheelEvent(std::ptr::null(), 1, 1, delta_lines);
+            if !ev.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, ev);
+                CFRelease(ev);
+            }
         }
     }
 }

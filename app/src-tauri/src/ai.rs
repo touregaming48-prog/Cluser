@@ -125,10 +125,24 @@ fn gemini_tool_declarations() -> Value {
             },
             {
                 "name": "get_ui_tree",
-                "description": "Lit l'arbre d'accessibilité compact de la fenêtre active (boutons, champs texte, IDs) sans capture d'écran.",
+                "description": "Lit l'arbre d'accessibilité compact de la fenêtre active (cible directement la page web AXWebArea dans un navigateur, sans capture d'écran). Passe filter=\"...\" pour trouver directement un bouton ou lien précis en ~25 tokens.",
                 "parameters": {
                     "type": "OBJECT",
-                    "properties": {}
+                    "properties": {
+                        "filter": { "type": "STRING", "description": "Mot-clé optionnel pour filtrer les éléments par texte (ex: \"Ajouter au panier\", \"Squeezie\", \"Enregistrer\")." }
+                    }
+                }
+            },
+            {
+                "name": "scroll",
+                "description": "Fait défiler la fenêtre active vers le bas ou le haut pour révéler des boutons hors écran.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "direction": { "type": "STRING", "description": "\"down\" ou \"up\"." },
+                        "amount": { "type": "INTEGER", "description": "Nombre de crans (défaut 6)." }
+                    },
+                    "required": ["direction"]
                 }
             },
             {
@@ -257,7 +271,7 @@ fn call_gemini_agent_loop(
     let mut executor = DesktopExecutor::new(app.clone(), stop_flag);
 
     let system_instruction = format!(
-        "{}\n\nIMPORTANT : Tu as de VRAIS outils connectés à ce Mac. Ne décris PAS un plan en texte sans agir — APPELLE directement les fonctions. Pour aller le plus vite possible et économiser les tokens, enchaîne plusieurs actions évidentes dans le MÊME tour (via plusieurs appels de fonctions ou `batch_actions`, par ex. `launch_app` + `press_hotkey` + `type_text`), puis réponds en 1 phrase courte une fois terminé.",
+        "{}\n\nIMPORTANT : Tu as de VRAIS outils connectés à ce Mac. Ne décris PAS un plan sans agir — APPELLE les outils. Sur un site web (Amazon, YouTube, etc.) : 1) utilise `open_url` directement, 2) attends 1500 ms si la page charge, 3) appelle `get_ui_tree(filter=\"Ajouter au panier\")` (ou le texte exact du bouton/vidéo voulu) pour obtenir son ID en ~25 tokens, 4) si `(offscreen)` ou 0 résultat, fais `scroll(direction=\"down\")` puis rappelle `get_ui_tree(filter=...)`, 5) clique réellement dessus avec `click_element(id)`. N'affirme JAMAIS qu'un bouton a été cliqué si tu n'as pas exécuté `click_element` (appuyer sur Entrée dans Cmd+F ne clique PAS sur un bouton).",
         req.system_prompt
     );
 
