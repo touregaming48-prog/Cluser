@@ -32,8 +32,8 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ Base v0.1 posée | Valider les 8 outils MCP et types IPC avec le collaborateur |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
-| `core/os-adapter` | Dev 1 | 🟡 **A1 terminé** (`MockAdapter` + Windows UIA `snapshot_active_window`) | **A2** : implémenter `SendInput` (`click_point`, `type_text`, `press_hotkey`, `scroll`) dans `windows.rs` |
-| `core/mcp-server` | Dev 1 | 🟡 Serveur stdio MCP fonctionnel en `--mock` | Connecter le bridge IPC vers `app/` (curseur + permissions) |
+| `core/os-adapter` | Dev 1 | ✅ **A1 + A2 terminés** (`MockAdapter` + Windows UIA + `SendInput` clics/clavier/raccourcis/scroll) | **A3** : gardien permissions & arrêt d'urgence (après SYNC 1) |
+| `core/mcp-server` | Dev 1 | 🟡 Serveur stdio MCP fonctionnel en réel Windows (A1+A2) et `--mock` | **SYNC 1** : connecter le client WebSocket IPC vers `ws://127.0.0.1:47890` (`app/`) |
 | `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
@@ -49,6 +49,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Elies / Dev 1 (`feat/a2-windows-input`)
+- **Fait :**
+  - Implémentation de `click_point`, `type_text`, `press_hotkey` et `scroll` dans `core/os-adapter/src/windows.rs` via `SendInput`, avec prise en compte DPI Per-Monitor v2 (`Win32_UI_HiDpi`) et normalisation multi-écrans.
+  - Saisie clavier hybride : ASCII cadencé (`5 ms`) via `SendInput` et texte non-ASCII via presse-papiers `CF_UNICODETEXT` + `Ctrl+V` (sauvegarde/restauration automatique) pour contourner la corruption `VK_PACKET` de WinUI 3 (Bloc-notes Win11).
+  - Branchement de `scroll_element` et `clear_first` (avec temporisation focus `30 ms` après clic) dans `core/mcp-server/src/main.rs`.
+  - Tests unitaires ajoutés (9/9 `noname-os-adapter` + 2/2 `noname-protocol`) et test E2E réel **sans `--mock`** validé sur Windows 11 Bloc-notes : lecture, clic, saisie `"Salut NoNameProject éà!"` relue en delta, effacement `Ctrl+A` + `Backspace` vérifié `val=""`, clic menu `"Affichage"` et `Esc` (zéro screenshot).
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/` ni `app/` (compilation macOS préservée).
+- **Prochaine étape :** Merge PR A2 (fin du Cycle 1 File A), puis **SYNC 1** (brancher `core/mcp-server` sur le serveur WebSocket IPC `ws://127.0.0.1:47890` de `app/`).
 
 ### 2026-12-22 — Drissa (`main`, Exécution réelle macOS + Gemini Function Calling)
 - **Fait :**

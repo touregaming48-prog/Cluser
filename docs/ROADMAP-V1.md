@@ -66,7 +66,7 @@ flowchart TD
   - Implémenter `snapshot_active_window` dans `core/os-adapter/src/windows.rs` : lire la fenêtre active (`GetForegroundWindow` + `IUIAutomation`), filtrer les éléments invisibles/décoratifs et extraire rôle, nom, valeur et rectangle `(x, y, w, h)`.
   - **Critère de fin :** `cargo test` passe et un test imprime l'arbre compact de Notepad ou Chrome en **< 50 ms**.
 
-- [ ] **A2 — Clics & Clavier natifs Windows** (`feat/a2-windows-input`)
+- [x] **A2 — Clics & Clavier natifs Windows** (`feat/a2-windows-input`)
   - Implémenter `click_point`, `type_text` (Unicode), `press_hotkey` et `scroll` via `SendInput` dans `core/os-adapter/src/windows.rs`.
   - Tester `core/mcp-server` (sans `--mock`) directement branché à un CLI d'IA.
   - **Critère de fin :** un CLI d'IA peut lire Notepad, y taper du texte et cliquer un bouton **sans aucun screenshot**.

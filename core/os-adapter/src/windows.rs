@@ -3,17 +3,31 @@
 //! État :
 //! - [x] A1 : lecture de la fenêtre active via `GetForegroundWindow` + `IUIAutomation` avec cache de sous-arbre (`TreeScope_Subtree`),
 //!   parcours filtré (`ControlViewCondition`) et extraction rôle / nom / valeur / rectangle.
-//! - [ ] A2 : `click_point`, `type_text`, `press_hotkey`, `scroll` via `SendInput`.
+//! - [x] A2 : `click_point`, `type_text` (Unicode), `press_hotkey`, `scroll` via `SendInput` (DPI-aware).
 
 use crate::{MouseButton, OsAdapter, ScrollDirection};
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
+use std::sync::Once;
+use std::thread;
+use std::time::Duration;
 use windows::core::BSTR;
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
+};
 
 /// Nombre maximal de nœuds renvoyés dans un snapshot (garde-fou tokens).
 const MAX_NODES: usize = 300;
@@ -21,6 +35,16 @@ const MAX_NODES: usize = 300;
 const MAX_NAME_CHARS: usize = 80;
 /// Longueur maximale d'une valeur (champ texte, document…) en caractères.
 const MAX_VALUE_CHARS: usize = 200;
+
+/// Active la prise en compte DPI Per-Monitor v2 une seule fois pour que les coordonnées UIA
+/// et `SendInput` correspondent exactement au pixel près (même à 125 % / 150 % de zoom).
+fn ensure_dpi_aware() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let _ =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    });
+}
 
 #[derive(Default)]
 pub struct WindowsAdapter {
@@ -44,7 +68,7 @@ impl WindowsAdapter {
         Ok(automation)
     }
 
-    /// Construit la requête de cache UIA (1 seul appel COM par élément au lieu de 7–8).
+    /// Construit la requête de cache UIA (1 seul appel COM pour tout le sous-arbre).
     fn cache_request(&mut self) -> Result<IUIAutomationCacheRequest, String> {
         if let Some(req) = &self.cache_request {
             return Ok(req.clone());
@@ -157,6 +181,292 @@ fn read_cached_value(el: &IUIAutomationElement) -> Option<String> {
     }
 }
 
+/// Normalise des coordonnées écran (y compris multi-écrans à origine négative) dans `[0, 65535]`.
+pub(crate) fn normalize_virtual_desktop(
+    x: i32,
+    y: i32,
+    vx: i32,
+    vy: i32,
+    vw: i32,
+    vh: i32,
+) -> (i32, i32) {
+    if vw <= 1 || vh <= 1 {
+        return (0, 0);
+    }
+    let nx = (((x - vx) as i64 * 65535 + (vw as i64 / 2)) / (vw as i64 - 1)).clamp(0, 65535) as i32;
+    let ny = (((y - vy) as i64 * 65535 + (vh as i64 / 2)) / (vh as i64 - 1)).clamp(0, 65535) as i32;
+    (nx, ny)
+}
+
+fn mouse_input(dx: i32, dy: i32, mouse_data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: mouse_data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn vk_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if key_up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn unicode_input(code_unit: u16, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: code_unit,
+                dwFlags: if key_up {
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                } else {
+                    KEYEVENTF_UNICODE
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// Format presse-papiers Windows pour texte UTF-16 terminé par `\0`.
+const CF_UNICODETEXT_FMT: u32 = 13;
+/// Taille max lue lors de la sauvegarde du presse-papiers (en unités UTF-16).
+const MAX_CLIPBOARD_U16: usize = 1_000_000;
+
+struct ClipboardGuard;
+
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+fn open_clipboard_with_retry() -> Result<ClipboardGuard, String> {
+    for attempt in 0..5 {
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            return Ok(ClipboardGuard);
+        }
+        if attempt < 4 {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    Err("Impossible d'ouvrir le presse-papiers Windows".into())
+}
+
+fn read_clipboard_text_locked() -> Option<Vec<u16>> {
+    unsafe {
+        let handle = GetClipboardData(CF_UNICODETEXT_FMT).ok()?;
+        let hmem = HGLOBAL(handle.0);
+        let ptr = GlobalLock(hmem) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0;
+        while len < MAX_CLIPBOARD_U16 && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let mut buf = Vec::with_capacity(len + 1);
+        buf.extend_from_slice(std::slice::from_raw_parts(ptr, len));
+        buf.push(0);
+        let _ = GlobalUnlock(hmem);
+        Some(buf)
+    }
+}
+
+fn write_clipboard_utf16_locked(utf16_nul: &[u16]) -> Result<(), String> {
+    unsafe {
+        EmptyClipboard().map_err(|e| format!("EmptyClipboard a échoué : {e}"))?;
+        let byte_len = std::mem::size_of_val(utf16_nul);
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len)
+            .map_err(|e| format!("GlobalAlloc a échoué : {e}"))?;
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            return Err("GlobalLock a renvoyé NULL".into());
+        }
+        std::ptr::copy_nonoverlapping(utf16_nul.as_ptr(), ptr, utf16_nul.len());
+        let _ = GlobalUnlock(hmem);
+        // Une fois SetClipboardData réussi, Windows possède `hmem` (ne pas le libérer).
+        SetClipboardData(CF_UNICODETEXT_FMT, Some(HANDLE(hmem.0)))
+            .map_err(|e| format!("SetClipboardData a échoué : {e}"))?;
+    }
+    Ok(())
+}
+
+/// Colle du texte non-ASCII via `CF_UNICODETEXT` + `Ctrl+V` en préservant le texte précédent
+/// du presse-papiers (contourne le bug WinUI 3 / Bloc-notes Win11 sur `KEYEVENTF_UNICODE > 0x7F`).
+fn paste_unicode_via_clipboard(text: &str) -> Result<(), String> {
+    let mut utf16: Vec<u16> = text.encode_utf16().collect();
+    utf16.push(0);
+
+    let prev = {
+        let _guard = open_clipboard_with_retry()?;
+        let saved = read_clipboard_text_locked();
+        write_clipboard_utf16_locked(&utf16)?;
+        saved
+    };
+
+    let vk_v = VIRTUAL_KEY(VK_A.0 + (b'v' - b'a') as u16);
+    send_inputs(&[
+        vk_input(VK_CONTROL, false),
+        vk_input(vk_v, false),
+        vk_input(vk_v, true),
+        vk_input(VK_CONTROL, true),
+    ])?;
+    thread::sleep(Duration::from_millis(60));
+
+    if let Some(prev_utf16) = prev {
+        if let Ok(_guard) = open_clipboard_with_retry() {
+            let _ = write_clipboard_utf16_locked(&prev_utf16);
+        }
+    }
+    Ok(())
+}
+
+fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        return Err(format!(
+            "SendInput n'a envoyé que {sent}/{} événements (fenêtre élevée / UIPI ?)",
+            inputs.len()
+        ));
+    }
+    Ok(())
+}
+
+fn move_mouse_to(x: i32, y: i32) -> Result<(), String> {
+    ensure_dpi_aware();
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    let (nx, ny) = normalize_virtual_desktop(x, y, vx, vy, vw, vh);
+    send_inputs(&[mouse_input(
+        nx,
+        ny,
+        0,
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+    )])
+}
+
+/// Construit la séquence `SendInput` pour saisir du texte Unicode (indépendant AZERTY/QWERTY).
+pub(crate) fn build_type_text_inputs(text: &str, submit: bool) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(text.len() * 2 + if submit { 2 } else { 0 });
+    for ch in text.chars() {
+        match ch {
+            '\r' => continue,
+            '\n' => {
+                inputs.push(vk_input(VK_RETURN, false));
+                inputs.push(vk_input(VK_RETURN, true));
+            }
+            '\t' => {
+                inputs.push(vk_input(VK_TAB, false));
+                inputs.push(vk_input(VK_TAB, true));
+            }
+            other => {
+                let mut buf = [0u16; 2];
+                for unit in other.encode_utf16(&mut buf) {
+                    inputs.push(unicode_input(*unit, false));
+                    inputs.push(unicode_input(*unit, true));
+                }
+            }
+        }
+    }
+    if submit {
+        inputs.push(vk_input(VK_RETURN, false));
+        inputs.push(vk_input(VK_RETURN, true));
+    }
+    inputs
+}
+
+/// Convertit un nom de touche lisible (ex. `"Ctrl"`, `"Esc"`, `"F5"`, `"a"`) en `VIRTUAL_KEY`.
+pub(crate) fn parse_virtual_key(key: &str) -> Result<VIRTUAL_KEY, String> {
+    if key == " " {
+        return Ok(VK_SPACE);
+    }
+    let lower = key.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "ctrl" | "control" => Ok(VK_CONTROL),
+        "alt" | "option" => Ok(VK_MENU),
+        "shift" => Ok(VK_SHIFT),
+        "win" | "windows" | "meta" | "super" | "cmd" | "command" => Ok(VK_LWIN),
+        "enter" | "return" => Ok(VK_RETURN),
+        "esc" | "escape" => Ok(VK_ESCAPE),
+        "tab" => Ok(VK_TAB),
+        "space" => Ok(VK_SPACE),
+        "backspace" | "back" => Ok(VK_BACK),
+        "delete" | "del" => Ok(VK_DELETE),
+        "home" => Ok(VK_HOME),
+        "end" => Ok(VK_END),
+        "pageup" | "pgup" => Ok(VK_PRIOR),
+        "pagedown" | "pgdn" => Ok(VK_NEXT),
+        "up" => Ok(VK_UP),
+        "down" => Ok(VK_DOWN),
+        "left" => Ok(VK_LEFT),
+        "right" => Ok(VK_RIGHT),
+        s if s.starts_with('f') => {
+            if let Ok(n) = s[1..].parse::<u16>() {
+                if (1..=12).contains(&n) {
+                    return Ok(VIRTUAL_KEY(VK_F1.0 + (n - 1)));
+                }
+            }
+            Err(format!("Touche inconnue dans press_hotkey : '{key}'"))
+        }
+        s if s.len() == 1 => {
+            let b = s.as_bytes()[0];
+            if b.is_ascii_lowercase() {
+                Ok(VIRTUAL_KEY(VK_A.0 + (b - b'a') as u16))
+            } else if b.is_ascii_digit() {
+                Ok(VIRTUAL_KEY(VK_0.0 + (b - b'0') as u16))
+            } else {
+                Err(format!("Touche inconnue dans press_hotkey : '{key}'"))
+            }
+        }
+        _ => Err(format!("Touche inconnue dans press_hotkey : '{key}'")),
+    }
+}
+
+pub(crate) fn scroll_input(direction: ScrollDirection, amount: u32) -> INPUT {
+    let clicks = amount.clamp(1, 50) as i32;
+    let delta = clicks * WHEEL_DELTA as i32;
+    match direction {
+        ScrollDirection::Up => mouse_input(0, 0, delta as u32, MOUSEEVENTF_WHEEL),
+        ScrollDirection::Down => mouse_input(0, 0, (-delta) as u32, MOUSEEVENTF_WHEEL),
+        ScrollDirection::Right => mouse_input(0, 0, delta as u32, MOUSEEVENTF_HWHEEL),
+        ScrollDirection::Left => mouse_input(0, 0, (-delta) as u32, MOUSEEVENTF_HWHEEL),
+    }
+}
+
 struct Walk {
     max_depth: usize,
     nodes: Vec<UiNode>,
@@ -231,6 +541,7 @@ impl Walk {
 
 impl OsAdapter for WindowsAdapter {
     fn snapshot_active_window(&mut self, max_depth: usize) -> Result<UiSnapshot, String> {
+        ensure_dpi_aware();
         let automation = self.automation()?;
         let cache_req = self.cache_request()?;
         unsafe {
@@ -273,29 +584,78 @@ impl OsAdapter for WindowsAdapter {
 
     fn click_point(
         &mut self,
-        _x: i32,
-        _y: i32,
-        _button: MouseButton,
-        _double_click: bool,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        double_click: bool,
     ) -> Result<(), String> {
-        Err("Windows SendInput click not implemented yet".into())
+        move_mouse_to(x, y)?;
+        thread::sleep(Duration::from_millis(10));
+
+        let (down, up) = match button {
+            MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        };
+        send_inputs(&[mouse_input(0, 0, 0, down), mouse_input(0, 0, 0, up)])?;
+        if double_click {
+            thread::sleep(Duration::from_millis(40));
+            send_inputs(&[mouse_input(0, 0, 0, down), mouse_input(0, 0, 0, up)])?;
+        }
+        Ok(())
     }
 
-    fn type_text(&mut self, _text: &str, _submit: bool) -> Result<(), String> {
-        Err("Windows SendInput type_text not implemented yet".into())
+    fn type_text(&mut self, text: &str, submit: bool) -> Result<(), String> {
+        if !text.is_empty() && !text.is_ascii() {
+            paste_unicode_via_clipboard(text)?;
+            if submit {
+                send_inputs(&[vk_input(VK_RETURN, false), vk_input(VK_RETURN, true)])?;
+            }
+            return Ok(());
+        }
+        let inputs = build_type_text_inputs(text, submit);
+        // Envoi caractère par caractère ([down, up]) avec une courte pause :
+        // évite la coalescence `VK_PACKET` / `wScan` dans les contrôles WinUI 3 (Bloc-notes Win11).
+        for (i, pair) in inputs.chunks(2).enumerate() {
+            if i > 0 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            send_inputs(pair)?;
+        }
+        Ok(())
     }
 
-    fn press_hotkey(&mut self, _keys: &[String]) -> Result<(), String> {
-        Err("Windows SendInput hotkey not implemented yet".into())
+    fn press_hotkey(&mut self, keys: &[String]) -> Result<(), String> {
+        if keys.is_empty() {
+            return Err("Liste de touches vide dans press_hotkey".into());
+        }
+        let vks: Vec<VIRTUAL_KEY> = keys
+            .iter()
+            .map(|k| parse_virtual_key(k))
+            .collect::<Result<_, _>>()?;
+
+        let mut inputs = Vec::with_capacity(vks.len() * 2);
+        for &vk in &vks {
+            inputs.push(vk_input(vk, false));
+        }
+        for &vk in vks.iter().rev() {
+            inputs.push(vk_input(vk, true));
+        }
+        send_inputs(&inputs)
     }
 
     fn scroll(
         &mut self,
-        _target: Option<Rect>,
-        _direction: ScrollDirection,
-        _amount: u32,
+        target: Option<Rect>,
+        direction: ScrollDirection,
+        amount: u32,
     ) -> Result<(), String> {
-        Err("Windows SendInput scroll not implemented yet".into())
+        ensure_dpi_aware();
+        if let Some(rect) = target {
+            let (cx, cy) = rect.center();
+            move_mouse_to(cx, cy)?;
+        }
+        send_inputs(&[scroll_input(direction, amount)])
     }
 
     fn launch_app(&mut self, _name: &str, _args: &[String]) -> Result<(), String> {
@@ -382,6 +742,88 @@ mod tests {
                 h: 0,
             }
         );
+    }
+
+    #[test]
+    fn normalize_virtual_desktop_handles_primary_and_negative_monitors() {
+        assert_eq!(normalize_virtual_desktop(0, 0, 0, 0, 1920, 1080), (0, 0));
+        assert_eq!(
+            normalize_virtual_desktop(1919, 1079, 0, 0, 1920, 1080),
+            (65535, 65535)
+        );
+        assert_eq!(
+            normalize_virtual_desktop(-1920, 0, -1920, 0, 3840, 1080),
+            (0, 0)
+        );
+        assert_eq!(
+            normalize_virtual_desktop(1919, 1079, -1920, 0, 3840, 1080),
+            (65535, 65535)
+        );
+        assert_eq!(normalize_virtual_desktop(100, 100, 0, 0, 0, 0), (0, 0));
+    }
+
+    #[test]
+    fn parse_virtual_key_handles_modifiers_letters_digits_and_specials() {
+        assert_eq!(parse_virtual_key("Ctrl"), Ok(VK_CONTROL));
+        assert_eq!(parse_virtual_key("alt"), Ok(VK_MENU));
+        assert_eq!(parse_virtual_key("Shift"), Ok(VK_SHIFT));
+        assert_eq!(parse_virtual_key("Win"), Ok(VK_LWIN));
+        assert_eq!(parse_virtual_key("Cmd"), Ok(VK_LWIN));
+        assert_eq!(parse_virtual_key("Esc"), Ok(VK_ESCAPE));
+        assert_eq!(parse_virtual_key("Enter"), Ok(VK_RETURN));
+        assert_eq!(parse_virtual_key("Backspace"), Ok(VK_BACK));
+        assert_eq!(parse_virtual_key(" "), Ok(VK_SPACE));
+        assert_eq!(parse_virtual_key("a"), Ok(VK_A));
+        assert_eq!(parse_virtual_key("S"), Ok(VIRTUAL_KEY(VK_A.0 + 18)));
+        assert_eq!(parse_virtual_key("0"), Ok(VK_0));
+        assert_eq!(parse_virtual_key("9"), Ok(VIRTUAL_KEY(VK_0.0 + 9)));
+        assert_eq!(parse_virtual_key("F1"), Ok(VK_F1));
+        assert_eq!(parse_virtual_key("f12"), Ok(VIRTUAL_KEY(VK_F1.0 + 11)));
+    }
+
+    #[test]
+    fn parse_virtual_key_rejects_unknown_keys() {
+        assert!(parse_virtual_key("F13").is_err());
+        assert!(parse_virtual_key("F0").is_err());
+        assert!(parse_virtual_key("hyper").is_err());
+        assert!(parse_virtual_key("").is_err());
+    }
+
+    #[test]
+    fn build_type_text_inputs_encodes_unicode_newlines_and_submit() {
+        let inputs = build_type_text_inputs("é\r\n\t", true);
+        // é (2) + \r ignoré (0) + \n -> VK_RETURN (2) + \t -> VK_TAB (2) + submit -> VK_RETURN (2)
+        assert_eq!(inputs.len(), 8);
+        unsafe {
+            assert_eq!(inputs[0].Anonymous.ki.wScan, 'é' as u16);
+            assert_eq!(inputs[0].Anonymous.ki.dwFlags, KEYEVENTF_UNICODE);
+            assert_eq!(
+                inputs[1].Anonymous.ki.dwFlags,
+                KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+            );
+            assert_eq!(inputs[2].Anonymous.ki.wVk, VK_RETURN);
+            assert_eq!(inputs[4].Anonymous.ki.wVk, VK_TAB);
+            assert_eq!(inputs[6].Anonymous.ki.wVk, VK_RETURN);
+            assert_eq!(inputs[7].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+        }
+    }
+
+    #[test]
+    fn scroll_input_encodes_signed_wheel_delta() {
+        let up = scroll_input(ScrollDirection::Up, 3);
+        let down = scroll_input(ScrollDirection::Down, 2);
+        let right = scroll_input(ScrollDirection::Right, 1);
+        let left = scroll_input(ScrollDirection::Left, 4);
+        unsafe {
+            assert_eq!(up.Anonymous.mi.dwFlags, MOUSEEVENTF_WHEEL);
+            assert_eq!(up.Anonymous.mi.mouseData as i32, 360);
+            assert_eq!(down.Anonymous.mi.dwFlags, MOUSEEVENTF_WHEEL);
+            assert_eq!(down.Anonymous.mi.mouseData as i32, -240);
+            assert_eq!(right.Anonymous.mi.dwFlags, MOUSEEVENTF_HWHEEL);
+            assert_eq!(right.Anonymous.mi.mouseData as i32, 120);
+            assert_eq!(left.Anonymous.mi.dwFlags, MOUSEEVENTF_HWHEEL);
+            assert_eq!(left.Anonymous.mi.mouseData as i32, -480);
+        }
     }
 
     /// Test manuel (fenêtre réelle) : `cargo test -p noname-os-adapter -- --ignored --nocapture`
