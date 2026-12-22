@@ -756,6 +756,179 @@ body,
   z-index: 120;
 }
 
+/* ───────── Color Palette, API Key Inputs & Usage Bars ───────── */
+.palette-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.28);
+}
+
+.swatch:hover {
+  transform: scale(1.1);
+}
+
+.swatch.active {
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3.8px var(--text-primary);
+}
+
+.swatch-mono {
+  background: linear-gradient(135deg, #111113 50%, #f5f5f7 50%);
+}
+
+.color-picker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.color-picker-input {
+  width: 18px;
+  height: 18px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.api-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.api-row:last-child {
+  border-bottom: none;
+}
+
+.api-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.api-input-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field-input {
+  flex: 1;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  outline: none;
+  user-select: text;
+  transition: border-color 0.14s ease;
+}
+
+.field-input:focus {
+  border-color: var(--border-strong);
+}
+
+.badge-ok {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--dot-ok);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.usage-provider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.usage-provider-row:last-child {
+  border-bottom: none;
+}
+
+.usage-provider-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.usage-provider-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+}
+
+.number-input {
+  width: 110px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  user-select: text;
+}
+
+.btn-primary {
+  background: var(--accent-btn-bg, var(--btn-primary-bg));
+  color: var(--accent-btn-text, var(--btn-primary-text));
+}
+
+.btn-primary:hover {
+  background: var(--accent-btn-hover, var(--btn-primary-hover));
+}
+
+.send-btn {
+  background: var(--accent-btn-bg, var(--btn-primary-bg));
+  color: var(--accent-btn-text, var(--btn-primary-text));
+}
+
+.meter-fill {
+  background: var(--accent-btn-bg, var(--text-primary));
+}
+
+.switch.on {
+  background: var(--accent-btn-bg, var(--btn-primary-bg));
+  border-color: var(--accent-btn-bg, var(--btn-primary-bg));
+}
+
+.switch.on::after {
+  background: var(--accent-btn-text, var(--btn-primary-text));
+}
+
 /* ───────── Prompt Page (ChatGPT × Apple × Cursor) ───────── */
 .prompt-shell {
   display: flex;

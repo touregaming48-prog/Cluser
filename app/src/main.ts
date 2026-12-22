@@ -7,9 +7,10 @@ import { LOCALE_LABELS, TRANSLATIONS, type Locale } from "./i18n";
 type ActionLogEvent = Extract<CoreToAppEvent, { type: "action_log" }>;
 type PermissionReqEvent = Extract<CoreToAppEvent, { type: "permission_request" }>;
 type AgentState = "ready" | "paused" | "stopped";
-type TabId = "prompt" | "activity" | "desktop" | "permissions" | "cli" | "settings";
+type TabId = "prompt" | "activity" | "desktop" | "permissions" | "usage" | "cli" | "settings";
 type ControlMode = "supervised" | "autonomous";
 type ScopePolicy = "ask" | "session" | "deny";
+type ProviderId = "gemini" | "claude" | "openai" | "deepseek" | "mistral" | "openrouter" | "ollama";
 
 interface AppStatus {
   platform: string;
@@ -19,10 +20,28 @@ interface AppStatus {
   emergency_shortcut: string;
 }
 
+interface AiPromptResponse {
+  text: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
 interface ModelMeta {
   id: string;
-  cli: string;
+  provider: ProviderId;
+  providerLabel: string;
+  apiModel: string;
   name: string;
+  /** Coût estimé moyen en $ par 1M de tokens (blend input/output) */
+  usdPerMillion: number;
+}
+
+interface ProviderConfigMeta {
+  id: ProviderId;
+  label: string;
+  hint: string;
+  isUrl?: boolean;
 }
 
 interface ChatMessage {
@@ -32,6 +51,7 @@ interface ChatMessage {
   timestamp: number;
   modelLabel?: string;
   traces?: Array<{ tool: string; tokens: number }>;
+  isLive?: boolean;
 }
 
 interface PermissionAuditEntry {
@@ -42,13 +62,114 @@ interface PermissionAuditEntry {
   decision: "once" | "session" | "denied";
 }
 
+interface ProviderUsage {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimatedUsd: number;
+}
+
+interface UsageStore {
+  date: string;
+  dailyTokenLimit: number;
+  maxActionsPerPrompt: number;
+  hardStopOnLimit: boolean;
+  byProvider: Record<ProviderId, ProviderUsage>;
+}
+
+const PROVIDERS: ProviderConfigMeta[] = [
+  { id: "gemini", label: "Google Gemini", hint: "Google AI Studio · Défaut recommandé (rapide & économique)" },
+  { id: "claude", label: "Anthropic Claude", hint: "Anthropic Console · Sonnet / Opus" },
+  { id: "openai", label: "OpenAI / Codex", hint: "OpenAI Platform · GPT-4.1 / Codex" },
+  { id: "deepseek", label: "DeepSeek", hint: "DeepSeek API · Économique" },
+  { id: "mistral", label: "Mistral AI", hint: "La Plateforme · Modèles européens" },
+  { id: "openrouter", label: "OpenRouter", hint: "Accès unifié à des centaines de modèles" },
+  { id: "ollama", label: "Ollama (Local)", hint: "Serveur local gratuit (aucune clé requise)", isUrl: true },
+];
+
 const MODELS: ModelMeta[] = [
-  { id: "claude-sonnet", cli: "Claude Code", name: "Claude Sonnet" },
-  { id: "claude-opus", cli: "Claude Code", name: "Claude Opus" },
-  { id: "gemini-pro", cli: "Gemini CLI", name: "Gemini 2.5 Pro" },
-  { id: "gemini-flash", cli: "Gemini CLI", name: "Gemini Flash" },
-  { id: "codex-cli", cli: "Codex CLI", name: "Codex" },
-  { id: "local-ollama", cli: "Local (Ollama)", name: "Qwen / Llama Local" },
+  {
+    id: "gemini-3.6-flash",
+    provider: "gemini",
+    providerLabel: "Google Gemini",
+    apiModel: "gemini-3.6-flash",
+    name: "Gemini 3.6 Flash",
+    usdPerMillion: 0.35,
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    provider: "gemini",
+    providerLabel: "Google Gemini",
+    apiModel: "gemini-3.5-flash-lite",
+    name: "Gemini 3.5 Flash-Lite",
+    usdPerMillion: 0.12,
+  },
+  {
+    id: "claude-sonnet",
+    provider: "claude",
+    providerLabel: "Anthropic Claude",
+    apiModel: "claude-sonnet-4-20250514",
+    name: "Claude Sonnet",
+    usdPerMillion: 6.0,
+  },
+  {
+    id: "claude-opus",
+    provider: "claude",
+    providerLabel: "Anthropic Claude",
+    apiModel: "claude-opus-4-20250514",
+    name: "Claude Opus",
+    usdPerMillion: 25.0,
+  },
+  {
+    id: "openai-gpt41",
+    provider: "openai",
+    providerLabel: "OpenAI / Codex",
+    apiModel: "gpt-4.1",
+    name: "GPT-4.1 / Codex",
+    usdPerMillion: 4.0,
+  },
+  {
+    id: "deepseek-chat",
+    provider: "deepseek",
+    providerLabel: "DeepSeek",
+    apiModel: "deepseek-chat",
+    name: "DeepSeek V3",
+    usdPerMillion: 0.4,
+  },
+  {
+    id: "mistral-large",
+    provider: "mistral",
+    providerLabel: "Mistral AI",
+    apiModel: "mistral-large-latest",
+    name: "Mistral Large",
+    usdPerMillion: 3.0,
+  },
+  {
+    id: "openrouter-auto",
+    provider: "openrouter",
+    providerLabel: "OpenRouter",
+    apiModel: "openrouter/auto",
+    name: "OpenRouter Auto",
+    usdPerMillion: 1.5,
+  },
+  {
+    id: "ollama-local",
+    provider: "ollama",
+    providerLabel: "Ollama (Local)",
+    apiModel: "qwen2.5:7b",
+    name: "Qwen / Llama Local",
+    usdPerMillion: 0,
+  },
+];
+
+const ACCENT_PRESETS: Array<{ id: string; hex: string | null; label: string }> = [
+  { id: "mono", hex: null, label: "Mono" },
+  { id: "indigo", hex: "#2563eb", label: "Indigo" },
+  { id: "emerald", hex: "#059669", label: "Emerald" },
+  { id: "graphite", hex: "#475569", label: "Graphite" },
+  { id: "coral", hex: "#e11d48", label: "Coral" },
+  { id: "amber", hex: "#d97706", label: "Amber" },
 ];
 
 const SCOPES: PermissionScope[] = [
@@ -67,20 +188,94 @@ const MOCK_SCENARIO: Array<{ tool: string; summary: string; tokens: number }> = 
   { tool: "get_ui_tree", summary: "UI Delta · + [3] Saved", tokens: 21 },
 ];
 
+function todayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function emptyUsageByProvider(): Record<ProviderId, ProviderUsage> {
+  return {
+    gemini: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    claude: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    openai: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    deepseek: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    mistral: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    openrouter: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    ollama: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+  };
+}
+
+function loadApiKeys(): Record<ProviderId, string> {
+  const defaults: Record<ProviderId, string> = {
+    gemini: "",
+    claude: "",
+    openai: "",
+    deepseek: "",
+    mistral: "",
+    openrouter: "",
+    ollama: "http://127.0.0.1:11434",
+  };
+  try {
+    const raw = localStorage.getItem("noname_api_keys");
+    if (raw) return { ...defaults, ...JSON.parse(raw) };
+  } catch {
+    // ignore
+  }
+  return defaults;
+}
+
+function loadUsageStore(): UsageStore {
+  const fresh: UsageStore = {
+    date: todayKey(),
+    dailyTokenLimit: 100_000,
+    maxActionsPerPrompt: 25,
+    hardStopOnLimit: true,
+    byProvider: emptyUsageByProvider(),
+  };
+  try {
+    const raw = localStorage.getItem("noname_usage");
+    if (raw) {
+      const parsed = JSON.parse(raw) as UsageStore;
+      if (parsed.date === todayKey()) {
+        return {
+          ...fresh,
+          ...parsed,
+          byProvider: { ...emptyUsageByProvider(), ...parsed.byProvider },
+        };
+      }
+      return {
+        ...fresh,
+        dailyTokenLimit: parsed.dailyTokenLimit ?? fresh.dailyTokenLimit,
+        maxActionsPerPrompt: parsed.maxActionsPerPrompt ?? fresh.maxActionsPerPrompt,
+        hardStopOnLimit: parsed.hardStopOnLimit ?? fresh.hardStopOnLimit,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return fresh;
+}
+
 const savedTheme = localStorage.getItem("noname_theme");
 const savedLocale = localStorage.getItem("noname_lang");
+const savedAccent = localStorage.getItem("noname_accent");
 const onboardingDone = localStorage.getItem("noname_onboarding_done") === "1";
 
 let theme: "dark" | "light" = savedTheme === "dark" ? "dark" : "light";
 let locale: Locale = savedLocale === "en" || savedLocale === "zh" ? savedLocale : "fr";
-let activeTab: TabId = "prompt";
+let accentColor: string | null = savedAccent && savedAccent !== "mono" ? savedAccent : null;
+let apiKeys: Record<ProviderId, string> = loadApiKeys();
+let visibleKeyFields: Partial<Record<ProviderId, boolean>> = {};
+let usageStore: UsageStore = loadUsageStore();
+
+let activeTab: TabId = "settings";
 let agentState: AgentState = "ready";
 let controlMode: ControlMode = "supervised";
-let selectedModelId: string = MODELS[0].id;
+let selectedModelId: string = MODELS[0].id; // Gemini 3.6 Flash par défaut !
 let modelMenuOpen = false;
 let overlayVisible = false;
 let desktopSessionOpen = false;
 let demoRunning = false;
+let sendingPrompt = false;
 let copiedKey: string | null = null;
 let toastMessage: string | null = null;
 let onboardingStep: number | null = onboardingDone ? null : 1;
@@ -95,11 +290,7 @@ let policies: Record<PermissionScope, ScopePolicy> = {
   filesystem: "deny",
 };
 
-let lastCursorPos: { x: number; y: number; label: string } = {
-  x: 0,
-  y: 0,
-  label: "",
-};
+let lastCursorPos: { x: number; y: number; label: string } = { x: 0, y: 0, label: "" };
 let draftPrompt = "";
 let stepCursor = 0;
 let msgSeq = 1;
@@ -120,6 +311,7 @@ const ICONS = {
   activity: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
   desktop: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,
   shield: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+  gauge: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>`,
   terminal: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
   settings: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
   play: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
@@ -134,6 +326,36 @@ const ICONS = {
 
 function t() {
   return TRANSLATIONS[locale];
+}
+
+function saveApiKeys(): void {
+  localStorage.setItem("noname_api_keys", JSON.stringify(apiKeys));
+}
+
+function saveUsage(): void {
+  localStorage.setItem("noname_usage", JSON.stringify(usageStore));
+}
+
+function applyAccentColor(): void {
+  const root = document.documentElement;
+  if (!accentColor) {
+    root.style.removeProperty("--accent-btn-bg");
+    root.style.removeProperty("--accent-btn-text");
+    root.style.removeProperty("--accent-btn-hover");
+    return;
+  }
+  const hex = accentColor.replace("#", "");
+  const r = parseInt(hex.slice(0, 2), 16) || 0;
+  const g = parseInt(hex.slice(2, 4), 16) || 0;
+  const b = parseInt(hex.slice(4, 6), 16) || 0;
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const textCol = luminance > 0.62 ? "#111113" : "#ffffff";
+  const darken = (v: number) => Math.max(0, Math.round(v * 0.86));
+  const hoverHex = `rgb(${darken(r)}, ${darken(g)}, ${darken(b)})`;
+
+  root.style.setProperty("--accent-btn-bg", accentColor);
+  root.style.setProperty("--accent-btn-text", textCol);
+  root.style.setProperty("--accent-btn-hover", hoverHex);
 }
 
 function showToast(msg: string): void {
@@ -159,6 +381,34 @@ function getSelectedModel(): ModelMeta {
   return MODELS.find((m) => m.id === selectedModelId) ?? MODELS[0];
 }
 
+function isProviderConfigured(provider: ProviderId): boolean {
+  if (provider === "ollama") return Boolean(apiKeys.ollama.trim());
+  return Boolean(apiKeys[provider]?.trim());
+}
+
+function totalTokensToday(): number {
+  return Object.values(usageStore.byProvider).reduce((sum, p) => sum + p.totalTokens, 0);
+}
+
+function totalCallsToday(): number {
+  return Object.values(usageStore.byProvider).reduce((sum, p) => sum + p.calls, 0);
+}
+
+function totalCostToday(): number {
+  return Object.values(usageStore.byProvider).reduce((sum, p) => sum + p.estimatedUsd, 0);
+}
+
+function recordUsage(model: ModelMeta, inputTok: number, outputTok: number): void {
+  const total = inputTok + outputTok;
+  const entry = usageStore.byProvider[model.provider];
+  entry.calls += 1;
+  entry.inputTokens += inputTok;
+  entry.outputTokens += outputTok;
+  entry.totalTokens += total;
+  entry.estimatedUsd += (total / 1_000_000) * model.usdPerMillion;
+  saveUsage();
+}
+
 function formatTime(ts: number): string {
   const intlLocale = locale === "zh" ? "zh-CN" : locale === "en" ? "en-US" : "fr-FR";
   return new Date(ts).toLocaleTimeString(intlLocale, {
@@ -172,6 +422,12 @@ function formatTime(ts: number): string {
 function formatNumber(n: number): string {
   const intlLocale = locale === "zh" ? "zh-CN" : locale === "en" ? "en-US" : "fr-FR";
   return n.toLocaleString(intlLocale);
+}
+
+function formatUsd(amount: number): string {
+  if (amount === 0) return "$0.00";
+  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  return `$${amount.toFixed(2)}`;
 }
 
 function pushActionLog(tool: string, summary: string, tokens: number): void {
@@ -223,50 +479,114 @@ function resolvePermission(granted: boolean, remember: boolean): void {
   render();
 }
 
+async function executePromptWithModel(text: string, model: ModelMeta): Promise<void> {
+  const dict = t();
+  const hasKey = model.provider === "ollama" ? Boolean(apiKeys.ollama.trim()) : Boolean(apiKeys[model.provider].trim());
+
+  if (hasKey) {
+    sendingPrompt = true;
+    render();
+    try {
+      const resp = await invoke<AiPromptResponse>("send_ai_prompt", {
+        request: {
+          provider: model.provider,
+          model: model.apiModel,
+          api_key: apiKeys[model.provider],
+          base_url: model.provider === "ollama" ? apiKeys.ollama : null,
+          prompt: text,
+          system_prompt:
+            "Tu es l'agent desktop NoNameProject. Réponds de façon concise et propose un plan d'actions MCP minimal (get_ui_tree, click_element, type_text, press_hotkey, launch_app) sans jamais utiliser de captures d'écran.",
+        },
+      });
+      recordUsage(model, resp.input_tokens, resp.output_tokens);
+      pushActionLog("ai_prompt", `${model.name} · ${text.slice(0, 40)}`, resp.total_tokens);
+      messages = [
+        ...messages,
+        {
+          id: msgSeq++,
+          role: "assistant",
+          text: resp.text || "(Réponse vide)",
+          timestamp: Date.now(),
+          modelLabel: `${model.providerLabel} · ${model.name}`,
+          isLive: true,
+          traces: [
+            { tool: "in", tokens: resp.input_tokens },
+            { tool: "out", tokens: resp.output_tokens },
+          ],
+        },
+      ];
+    } catch (err) {
+      messages = [
+        ...messages,
+        {
+          id: msgSeq++,
+          role: "assistant",
+          text: String(err),
+          timestamp: Date.now(),
+          modelLabel: `${model.providerLabel} · Error`,
+        },
+      ];
+    } finally {
+      sendingPrompt = false;
+      render();
+      const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+      if (thread) thread.scrollTop = thread.scrollHeight;
+    }
+    return;
+  }
+
+  // Fallback simulation propre si aucune clé API n'est renseignée
+  const traces = [
+    { tool: "get_ui_tree", tokens: 58 },
+    { tool: "click_element", tokens: 18 },
+    { tool: "get_ui_tree (delta)", tokens: 19 },
+  ];
+  recordUsage(model, 58, 37);
+  pushActionLog("get_ui_tree", `${model.name} · UI tree`, 58);
+  pushActionLog("click_element", text.slice(0, 46), 18);
+
+  const modeNote =
+    controlMode === "supervised"
+      ? dict.prompt.modeSupervisedNote
+      : dict.prompt.modeAutonomousNote;
+
+  messages = [
+    ...messages,
+    {
+      id: msgSeq++,
+      role: "assistant",
+      text: `${dict.prompt.planPrefix(model.providerLabel, model.name)} ${modeNote}`,
+      timestamp: Date.now(),
+      modelLabel: `${model.providerLabel} · ${model.name}`,
+      isLive: false,
+      traces,
+    },
+  ];
+  render();
+  const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+  if (thread) thread.scrollTop = thread.scrollHeight;
+}
+
 function submitPrompt(rawText: string): void {
   const text = rawText.trim();
-  if (!text) return;
+  if (!text || sendingPrompt) return;
 
   const dict = t();
+  if (usageStore.hardStopOnLimit && totalTokensToday() >= usageStore.dailyTokenLimit) {
+    showToast(dict.prompt.quotaBlocked);
+    return;
+  }
+
   const model = getSelectedModel();
   const now = Date.now();
   agentState = "ready";
   modelMenuOpen = false;
   draftPrompt = "";
 
-  messages = [
-    ...messages,
-    { id: msgSeq++, role: "user", text, timestamp: now },
-  ];
+  messages = [...messages, { id: msgSeq++, role: "user", text, timestamp: now }];
 
   const runAction = () => {
-    const traces = [
-      { tool: "get_ui_tree", tokens: 58 },
-      { tool: "click_element", tokens: 18 },
-      { tool: "get_ui_tree (delta)", tokens: 19 },
-    ];
-    pushActionLog("get_ui_tree", `${model.name} · UI tree`, 58);
-    pushActionLog("click_element", text.slice(0, 46), 18);
-
-    const modeNote =
-      controlMode === "supervised"
-        ? dict.prompt.modeSupervisedNote
-        : dict.prompt.modeAutonomousNote;
-
-    messages = [
-      ...messages,
-      {
-        id: msgSeq++,
-        role: "assistant",
-        text: `${dict.prompt.planPrefix(model.cli, model.name)} ${modeNote}`,
-        timestamp: Date.now(),
-        modelLabel: `${model.cli} · ${model.name}`,
-        traces,
-      },
-    ];
-    render();
-    const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
-    if (thread) thread.scrollTop = thread.scrollHeight;
+    void executePromptWithModel(text, model);
   };
 
   if (controlMode === "supervised" && policies.mouse_keyboard === "ask") {
@@ -293,25 +613,18 @@ function cliSnippets(): Array<{ key: string; title: string; code: string }> {
 
   return [
     {
-      key: "claude",
-      title: "Claude Code",
-      code: `claude mcp add noname-desktop -- ${binPath}`,
-    },
-    {
       key: "gemini",
       title: "Gemini CLI",
       code: JSON.stringify(
-        {
-          mcpServers: {
-            "noname-desktop": {
-              command: binPath,
-              args: [],
-            },
-          },
-        },
+        { mcpServers: { "noname-desktop": { command: binPath, args: [] } } },
         null,
         2
       ),
+    },
+    {
+      key: "claude",
+      title: "Claude Code",
+      code: `claude mcp add noname-desktop -- ${binPath}`,
     },
     {
       key: "codex",
@@ -322,12 +635,7 @@ function cliSnippets(): Array<{ key: string; title: string; code: string }> {
       key: "generic",
       title: "MCP JSON",
       code: JSON.stringify(
-        {
-          name: "noname-desktop",
-          transport: "stdio",
-          command: binPath,
-          args: ["--mock"],
-        },
+        { name: "noname-desktop", transport: "stdio", command: binPath, args: ["--mock"] },
         null,
         2
       ),
@@ -340,6 +648,7 @@ function exportLogsAsJson(): void {
     {
       exported_at: new Date().toISOString(),
       platform: runtimeInfo.platform,
+      usage_today: usageStore,
       actions: logs,
       permission_audit: auditLog,
     },
@@ -358,17 +667,18 @@ function exportLogsAsJson(): void {
 function renderModelPopover(): string {
   if (!modelMenuOpen) return "";
   const dict = t();
-  const providers = Array.from(new Set(MODELS.map((m) => m.cli)));
+  const groups = Array.from(new Set(MODELS.map((m) => m.providerLabel)));
   return `
-    <div class="model-popover" id="model-popover">
-      ${providers
-        .map((provider) => {
-          const items = MODELS.filter((m) => m.cli === provider);
+    <div class="model-popover" id="model-popover" style="max-height: 360px; overflow-y: auto;">
+      ${groups
+        .map((group) => {
+          const items = MODELS.filter((m) => m.providerLabel === group);
           return `
-            <div class="popover-group">${provider}</div>
+            <div class="popover-group">${group}</div>
             ${items
               .map((m) => {
                 const meta = dict.prompt.models[m.id];
+                const ready = isProviderConfigured(m.provider);
                 return `
               <button class="model-option ${m.id === selectedModelId ? "selected" : ""}" data-model-id="${m.id}">
                 <div>
@@ -376,6 +686,7 @@ function renderModelPopover(): string {
                   <div class="model-opt-desc">${meta.desc}</div>
                 </div>
                 <div class="model-opt-right">
+                  ${ready ? `<span class="status-dot" title="API ready"></span>` : ""}
                   <span class="model-tag">${meta.tag}</span>
                   ${m.id === selectedModelId ? ICONS.check : ""}
                 </div>
@@ -392,6 +703,8 @@ function renderModelPopover(): string {
 function renderPromptPage(): string {
   const dict = t();
   const model = getSelectedModel();
+  const ready = isProviderConfigured(model.provider);
+
   return `
     <div class="prompt-shell">
       <div class="prompt-topbar">
@@ -423,6 +736,11 @@ function renderPromptPage(): string {
                 )
                 .join("")}
             </div>
+            ${
+              !ready
+                ? `<button id="btn-goto-keys" class="text-btn" style="margin-top: 6px;">${dict.prompt.addKeyHint} →</button>`
+                : ""
+            }
           </div>`
             : messages
                 .map(
@@ -463,13 +781,14 @@ function renderPromptPage(): string {
           <div class="composer-footer">
             <div class="composer-left">
               <button id="btn-model-trigger" class="model-trigger" type="button">
+                ${ready ? `<span class="status-dot"></span>` : ""}
                 <span>${model.name}</span>
-                <span class="model-provider-tag">· ${model.cli}</span>
+                <span class="model-provider-tag">· ${model.providerLabel}</span>
                 ${ICONS.chevron}
               </button>
-              <span class="mcp-pill">${dict.prompt.mcpPill}</span>
+              <span class="mcp-pill">${ready ? dict.prompt.liveModeBadge : dict.prompt.simModeBadge}</span>
             </div>
-            <button id="btn-send-prompt" class="send-btn" type="button" ${draftPrompt.trim() ? "" : "disabled"} title="${dict.prompt.send}">
+            <button id="btn-send-prompt" class="send-btn" type="button" ${draftPrompt.trim() && !sendingPrompt ? "" : "disabled"} title="${sendingPrompt ? dict.prompt.sending : dict.prompt.send}">
               ${ICONS.arrowUp}
             </button>
           </div>
@@ -732,6 +1051,130 @@ function renderPermissionsPage(): string {
   `;
 }
 
+function renderUsagePage(): string {
+  const dict = t();
+  const used = totalTokensToday();
+  const calls = totalCallsToday();
+  const cost = totalCostToday();
+  const quotaPct = Math.min(100, Math.round((used / Math.max(1, usageStore.dailyTokenLimit)) * 100));
+  const screenshotBaselineUsd = (calls * 1500 * 3.0) / 1_000_000;
+  const savedUsd = Math.max(0, screenshotBaselineUsd - cost);
+
+  const limitPresets = [50_000, 100_000, 250_000, 1_000_000];
+  const actionPresets = [10, 25, 50];
+
+  return `
+    <header class="header">
+      <div class="header-title">
+        <h1>${dict.usage.title}</h1>
+        <p>${dict.usage.subtitle}</p>
+      </div>
+      <div class="actions-bar">
+        <button id="btn-reset-usage" class="btn">${dict.usage.resetBtn}</button>
+      </div>
+    </header>
+
+    <section class="metrics">
+      <div class="metric-card">
+        <div class="metric-head">
+          <span>${dict.usage.tokensToday}</span>
+          <span class="metric-delta">${quotaPct}%</span>
+        </div>
+        <div class="metric-value">${formatNumber(used)}</div>
+        <div class="meter-track"><div class="meter-fill" style="width: ${quotaPct}%"></div></div>
+        <div class="metric-foot"><span>${dict.usage.quotaOf(formatNumber(usageStore.dailyTokenLimit))}</span></div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-head"><span>${dict.usage.estCost}</span></div>
+        <div class="metric-value">${formatUsd(cost)}</div>
+        <div class="metric-foot"><span>${dict.usage.vsScreenshots(formatUsd(savedUsd))}</span></div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-head"><span>${dict.usage.callsToday}</span></div>
+        <div class="metric-value">${calls}</div>
+        <div class="metric-foot"><span>${dict.usage.realAndSim}</span></div>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.usage.byProvider}</span>
+      </div>
+      ${PROVIDERS.map((p) => {
+        const stats = usageStore.byProvider[p.id];
+        const pct = used > 0 ? Math.round((stats.totalTokens / used) * 100) : 0;
+        const active = isProviderConfigured(p.id);
+        return `
+          <div class="usage-provider-row">
+            <div class="usage-provider-top">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <strong>${p.label}</strong>
+                <span class="${active ? "badge-ok" : "nav-badge"}">${active ? dict.usage.configured : dict.usage.notConfigured}</span>
+              </div>
+              <span class="usage-provider-meta">
+                ${stats.calls} ${dict.usage.callsLabel} · ${formatNumber(stats.totalTokens)} tok · ${formatUsd(stats.estimatedUsd)}
+              </span>
+            </div>
+            <div class="meter-track"><div class="meter-fill" style="width: ${pct}%"></div></div>
+          </div>`;
+      }).join("")}
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.usage.limitsSection}</span>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.usage.dailyLimitTitle}</div>
+          <div class="toggle-desc">${dict.usage.dailyLimitDesc}</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <div class="segmented">
+            ${limitPresets
+              .map(
+                (v) => `
+              <button class="seg-btn ${usageStore.dailyTokenLimit === v ? "active" : ""}" data-daily-limit="${v}">
+                ${v >= 1_000_000 ? "1M" : `${v / 1000}k`}
+              </button>`
+              )
+              .join("")}
+          </div>
+          <input id="input-custom-limit" class="number-input" type="number" min="1000" step="5000" value="${usageStore.dailyTokenLimit}" />
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.usage.maxActionsTitle}</div>
+          <div class="toggle-desc">${dict.usage.maxActionsDesc}</div>
+        </div>
+        <div class="segmented">
+          ${actionPresets
+            .map(
+              (v) => `
+            <button class="seg-btn ${usageStore.maxActionsPerPrompt === v ? "active" : ""}" data-max-actions="${v}">
+              ${v}
+            </button>`
+            )
+            .join("")}
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.usage.hardStopTitle}</div>
+          <div class="toggle-desc">${dict.usage.hardStopDesc}</div>
+        </div>
+        <button id="switch-hard-stop" class="switch ${usageStore.hardStopOnLimit ? "on" : ""}" aria-label="${dict.usage.hardStopTitle}"></button>
+      </div>
+    </section>
+  `;
+}
+
 function renderCliPage(): string {
   const dict = t();
   const snippets = cliSnippets();
@@ -780,6 +1223,24 @@ function renderCliPage(): string {
   `;
 }
 
+function renderPalettePicker(): string {
+  const dict = t();
+  const pickerHex = accentColor ?? "#2563eb";
+  return `
+    <div class="palette-row">
+      ${ACCENT_PRESETS.map((p) => {
+        const isActive = p.hex === null ? accentColor === null : accentColor?.toLowerCase() === p.hex;
+        const style = p.hex ? `style="background:${p.hex}"` : "";
+        return `<button class="swatch ${p.hex === null ? "swatch-mono" : ""} ${isActive ? "active" : ""}" ${style} data-accent="${p.hex ?? "mono"}" title="${p.hex === null ? dict.settings.accentMono : p.label}"></button>`;
+      }).join("")}
+      <label class="color-picker-wrap" title="${dict.settings.accentCustom}">
+        <input id="input-accent-color" class="color-picker-input" type="color" value="${pickerHex}" />
+        <span>${dict.settings.accentCustom}</span>
+      </label>
+    </div>
+  `;
+}
+
 function renderSettingsPage(): string {
   const dict = t();
   const locales: Locale[] = ["fr", "en", "zh"];
@@ -802,7 +1263,7 @@ function renderSettingsPage(): string {
           <div class="toggle-title">${dict.settings.languageTitle}</div>
           <div class="toggle-desc">${dict.settings.languageDesc}</div>
         </div>
-        <div class="segmented" role="radiogroup" aria-label="${dict.settings.languageTitle}">
+        <div class="segmented" role="radiogroup">
           ${locales
             .map(
               (code) => `
@@ -819,11 +1280,63 @@ function renderSettingsPage(): string {
           <div class="toggle-title">${dict.settings.appearanceTitle}</div>
           <div class="toggle-desc">${dict.settings.appearanceDesc}</div>
         </div>
-        <div class="segmented" role="radiogroup" aria-label="${dict.settings.appearanceTitle}">
+        <div class="segmented" role="radiogroup">
           <button class="seg-btn ${theme === "light" ? "active" : ""}" data-theme-choice="light">${dict.settings.light}</button>
           <button class="seg-btn ${theme === "dark" ? "active" : ""}" data-theme-choice="dark">${dict.settings.dark}</button>
         </div>
       </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.accentTitle}</div>
+          <div class="toggle-desc">${dict.settings.accentDesc}</div>
+        </div>
+        ${renderPalettePicker()}
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.settings.apiSection}</span>
+        <span style="font-size: 11px; color: var(--text-tertiary);">${dict.settings.apiSectionHint}</span>
+      </div>
+
+      ${PROVIDERS.map((p) => {
+        const val = apiKeys[p.id] ?? "";
+        const configured = isProviderConfigured(p.id);
+        const shown = Boolean(visibleKeyFields[p.id]) || Boolean(p.isUrl);
+        return `
+          <div class="api-row">
+            <div class="api-row-head">
+              <div>
+                <div class="toggle-title">${p.label}</div>
+                <div class="toggle-desc">${p.hint}</div>
+              </div>
+              <span class="${configured ? "badge-ok" : "nav-badge"}">${configured ? dict.settings.apiConfigured : dict.settings.apiEmpty}</span>
+            </div>
+            <div class="api-input-group">
+              <input
+                class="field-input"
+                type="${shown ? "text" : "password"}"
+                data-api-key="${p.id}"
+                value="${escapeHtml(val)}"
+                placeholder="${escapeHtml(p.isUrl ? dict.settings.ollamaPlaceholder : dict.settings.apiPlaceholder)}"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              ${
+                !p.isUrl
+                  ? `<button class="btn" data-toggle-key-vis="${p.id}">${shown ? dict.settings.apiHide : dict.settings.apiShow}</button>`
+                  : ""
+              }
+              ${
+                val && !p.isUrl
+                  ? `<button class="text-btn" data-clear-key="${p.id}">${dict.settings.apiClear}</button>`
+                  : ""
+              }
+            </div>
+          </div>`;
+      }).join("")}
     </section>
 
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
@@ -926,6 +1439,10 @@ function renderOnboardingModal(): string {
           <button class="seg-btn ${theme === "dark" ? "active" : ""}" data-theme-choice="dark">${dict.settings.dark}</button>
         </div>
       </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:6px;">
+        <span>${dict.settings.accentTitle}</span>
+        ${renderPalettePicker()}
+      </div>
     </div>
   `;
 
@@ -952,8 +1469,8 @@ function renderOnboardingModal(): string {
     sub = dict.onboarding.step3Sub;
     body = `
       <div class="modal-detail">
-        <div><strong>MCP Bridge</strong> · <code>${runtimeInfo.ipc_endpoint}</code></div>
-        <div style="color: var(--text-secondary);">${dict.cli.stepHint}</div>
+        <div><strong>Default Model</strong> · Gemini 3.6 Flash</div>
+        <div style="color: var(--text-secondary);">MCP Bridge · <code>${runtimeInfo.ipc_endpoint}</code></div>
       </div>
     `;
   }
@@ -988,6 +1505,7 @@ function renderMainContent(): string {
   if (activeTab === "activity") return renderActivityPage();
   if (activeTab === "desktop") return renderDesktopPage();
   if (activeTab === "permissions") return renderPermissionsPage();
+  if (activeTab === "usage") return renderUsagePage();
   if (activeTab === "cli") return renderCliPage();
   return renderSettingsPage();
 }
@@ -1007,7 +1525,12 @@ function bindEvents(): void {
     render();
   });
 
-  // Settings & Onboarding shared controls
+  document.querySelector("#btn-goto-keys")?.addEventListener("click", () => {
+    activeTab = "settings";
+    render();
+  });
+
+  // Language, Theme & Color Palette
   document.querySelectorAll<HTMLButtonElement>("[data-locale]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.locale as Locale;
@@ -1028,6 +1551,95 @@ function bindEvents(): void {
         render();
       }
     });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-accent]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.accent ?? "mono";
+      accentColor = val === "mono" ? null : val;
+      localStorage.setItem("noname_accent", val);
+      applyAccentColor();
+      render();
+    });
+  });
+
+  document.querySelector<HTMLInputElement>("#input-accent-color")?.addEventListener("input", (e) => {
+    const val = (e.target as HTMLInputElement).value;
+    accentColor = val;
+    localStorage.setItem("noname_accent", val);
+    applyAccentColor();
+  });
+
+  // API Keys inputs
+  document.querySelectorAll<HTMLInputElement>("[data-api-key]").forEach((inp) => {
+    inp.addEventListener("change", () => {
+      const provider = inp.dataset.apiKey as ProviderId;
+      apiKeys[provider] = inp.value.trim();
+      saveApiKeys();
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle-key-vis]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const provider = btn.dataset.toggleKeyVis as ProviderId;
+      visibleKeyFields[provider] = !visibleKeyFields[provider];
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-clear-key]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const provider = btn.dataset.clearKey as ProviderId;
+      apiKeys[provider] = "";
+      saveApiKeys();
+      render();
+    });
+  });
+
+  // Usage & Limits controls
+  document.querySelector("#btn-reset-usage")?.addEventListener("click", () => {
+    usageStore.byProvider = emptyUsageByProvider();
+    usageStore.date = todayKey();
+    saveUsage();
+    render();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-daily-limit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const v = Number(btn.dataset.dailyLimit);
+      if (v > 0) {
+        usageStore.dailyTokenLimit = v;
+        saveUsage();
+        render();
+      }
+    });
+  });
+
+  document.querySelector<HTMLInputElement>("#input-custom-limit")?.addEventListener("change", (e) => {
+    const v = Number((e.target as HTMLInputElement).value);
+    if (v >= 1000) {
+      usageStore.dailyTokenLimit = v;
+      saveUsage();
+      render();
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-max-actions]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const v = Number(btn.dataset.maxActions);
+      if (v > 0) {
+        usageStore.maxActionsPerPrompt = v;
+        saveUsage();
+        render();
+      }
+    });
+  });
+
+  document.querySelector("#switch-hard-stop")?.addEventListener("click", () => {
+    usageStore.hardStopOnLimit = !usageStore.hardStopOnLimit;
+    saveUsage();
+    render();
   });
 
   document.querySelector("#btn-replay-onboarding")?.addEventListener("click", () => {
@@ -1057,7 +1669,7 @@ function bindEvents(): void {
     }
   });
 
-  // Permissions (B3)
+  // Permissions
   document.querySelectorAll<HTMLButtonElement>("[data-scope]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const scope = btn.dataset.scope as PermissionScope;
@@ -1075,7 +1687,7 @@ function bindEvents(): void {
       request_id: `demo-${Date.now()}`,
       scope: "launch_app",
       tool_name: "launch_app",
-      description: "Ouvrir Notepad et écrire un résumé (test B3)",
+      description: "Open Notepad and write a short summary",
     };
     render();
   });
@@ -1084,7 +1696,7 @@ function bindEvents(): void {
   document.querySelector("#btn-perm-session")?.addEventListener("click", () => resolvePermission(true, true));
   document.querySelector("#btn-perm-deny")?.addEventListener("click", () => resolvePermission(false, false));
 
-  // CLI Copy buttons (B4)
+  // CLI Copy buttons
   document.querySelectorAll<HTMLButtonElement>("[data-copy-key]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const key = btn.dataset.copyKey ?? "";
@@ -1100,12 +1712,12 @@ function bindEvents(): void {
           }
         }, 1600);
       } catch {
-        // ignore clipboard fallback
+        // ignore
       }
     });
   });
 
-  // Bureau IA (B2 + B5)
+  // Bureau IA
   const toggleOverlay = async () => {
     const next = !overlayVisible;
     const dict = t();
@@ -1161,6 +1773,7 @@ function bindEvents(): void {
     const sample = MOCK_SCENARIO[stepCursor % MOCK_SCENARIO.length];
     stepCursor += 1;
     pushActionLog(sample.tool, sample.summary, sample.tokens);
+    recordUsage(getSelectedModel(), sample.tokens, 0);
     render();
   });
 
@@ -1174,7 +1787,7 @@ function bindEvents(): void {
     agentState = "stopped";
     overlayVisible = false;
     demoRunning = false;
-    void invoke("trigger_emergency_stop", { reason: "Bouton Stop" }).catch(() => {});
+    void invoke("trigger_emergency_stop", { reason: "Stop button" }).catch(() => {});
     showToast(t().permissions.stopToast);
   });
 
@@ -1187,7 +1800,7 @@ function bindEvents(): void {
     render();
   });
 
-  // Mode segmented control (Prompt + Settings + Onboarding)
+  // Mode segmented control
   document.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       controlMode = (btn.dataset.mode as ControlMode) ?? "supervised";
@@ -1235,7 +1848,7 @@ function bindEvents(): void {
       draftPrompt = input.value;
       autoResize();
       if (sendBtn) {
-        sendBtn.disabled = !draftPrompt.trim();
+        sendBtn.disabled = !draftPrompt.trim() || sendingPrompt;
       }
     });
     input.addEventListener("keydown", (e) => {
@@ -1255,6 +1868,7 @@ function render(): void {
   const dict = t();
   document.documentElement.setAttribute("data-theme", theme);
   document.documentElement.setAttribute("lang", locale);
+  applyAccentColor();
 
   const statusText =
     agentState === "stopped"
@@ -1293,6 +1907,9 @@ function render(): void {
             </button>
             <button class="nav-item ${activeTab === "permissions" ? "active" : ""}" data-tab="permissions">
               <span class="nav-left">${ICONS.shield}<span>${dict.nav.permissions}</span></span>
+            </button>
+            <button class="nav-item ${activeTab === "usage" ? "active" : ""}" data-tab="usage">
+              <span class="nav-left">${ICONS.gauge}<span>${dict.nav.usage}</span></span>
             </button>
             <button class="nav-item ${activeTab === "cli" ? "active" : ""}" data-tab="cli">
               <span class="nav-left">${ICONS.terminal}<span>${dict.nav.cli}</span></span>

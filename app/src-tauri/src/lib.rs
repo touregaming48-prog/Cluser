@@ -1,5 +1,7 @@
+mod ai;
 mod ipc;
 
+use ai::{call_provider, AiPromptRequest, AiPromptResponse};
 use ipc::{IpcBridge, IPC_ADDR};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -91,6 +93,11 @@ fn execute_emergency_stop(app: &AppHandle, state: &SharedState, reason: &str) {
         "reason": reason
     }));
     let _ = app.emit_to("main", "emergency-stop-triggered", reason);
+}
+
+#[tauri::command]
+fn send_ai_prompt(request: AiPromptRequest) -> Result<AiPromptResponse, String> {
+    call_provider(request)
 }
 
 #[tauri::command]
@@ -315,6 +322,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            send_ai_prompt,
             get_app_status,
             trigger_emergency_stop,
             send_permission_decision,

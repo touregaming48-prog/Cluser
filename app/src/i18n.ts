@@ -6,6 +6,7 @@ export interface Dictionary {
     activity: string;
     desktop: string;
     permissions: string;
+    usage: string;
     cli: string;
     settings: string;
   };
@@ -27,7 +28,12 @@ export interface Dictionary {
     placeholder: string;
     mcpPill: string;
     send: string;
+    sending: string;
     you: string;
+    liveModeBadge: string;
+    simModeBadge: string;
+    quotaBlocked: string;
+    addKeyHint: string;
     planPrefix: (cli: string, model: string) => string;
     modeSupervisedNote: string;
     modeAutonomousNote: string;
@@ -108,6 +114,29 @@ export interface Dictionary {
     refuse: string;
     stopToast: string;
   };
+  usage: {
+    title: string;
+    subtitle: string;
+    resetBtn: string;
+    tokensToday: string;
+    quotaOf: (limit: string) => string;
+    estCost: string;
+    vsScreenshots: (saved: string) => string;
+    callsToday: string;
+    realAndSim: string;
+    byProvider: string;
+    noUsageYet: string;
+    callsLabel: string;
+    limitsSection: string;
+    dailyLimitTitle: string;
+    dailyLimitDesc: string;
+    maxActionsTitle: string;
+    maxActionsDesc: string;
+    hardStopTitle: string;
+    hardStopDesc: string;
+    configured: string;
+    notConfigured: string;
+  };
   cli: {
     title: string;
     subtitle: string;
@@ -129,6 +158,19 @@ export interface Dictionary {
     appearanceDesc: string;
     light: string;
     dark: string;
+    accentTitle: string;
+    accentDesc: string;
+    accentMono: string;
+    accentCustom: string;
+    apiSection: string;
+    apiSectionHint: string;
+    apiConfigured: string;
+    apiEmpty: string;
+    apiShow: string;
+    apiHide: string;
+    apiClear: string;
+    apiPlaceholder: string;
+    ollamaPlaceholder: string;
     controlSection: string;
     defaultModeTitle: string;
     defaultModeDesc: string;
@@ -168,6 +210,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       activity: "Activité",
       desktop: "Bureau IA",
       permissions: "Permissions",
+      usage: "Usage & Limites",
       cli: "CLI",
       settings: "Paramètres",
     },
@@ -185,7 +228,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       newChat: "Nouveau",
       welcomeTitle: "Que doit faire l'IA sur ton bureau ?",
       welcomeSub:
-        "Choisis ton CLI et ton modèle ci-dessous. Chaque action passe par l'arbre UI structuré sans capture d'écran.",
+        "Gemini est sélectionné par défaut (rapide et économique). Ajoute ta clé API dans Paramètres pour exécuter en réel.",
       suggestions: [
         "Ouvre Notepad et écris une note",
         "Vérifie les fichiers dans Téléchargements",
@@ -194,18 +237,26 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       placeholder: "Demande une action à exécuter sur le bureau...",
       mcpPill: "MCP · Sans screenshot",
       send: "Envoyer",
+      sending: "Envoi...",
       you: "Toi",
+      liveModeBadge: "API connectée",
+      simModeBadge: "Simulation (clé API non renseignée)",
+      quotaBlocked: "Limite quotidienne de tokens atteinte. Ajuste ton quota dans Usage & Limites.",
+      addKeyHint: "Configurer ma clé API",
       planPrefix: (cli, model) =>
-        `Plan préparé avec ${cli} (${model}) sans capture d'écran — 95 tokens estimés au lieu de ~1 500.`,
+        `[Simulation] Plan préparé avec ${cli} (${model}) sans capture d'écran — ~95 tokens au lieu de ~1 500.`,
       modeSupervisedNote: "Validation utilisateur demandée avant l'action.",
       modeAutonomousNote: "Exécution autonome sur le bureau dédié.",
       models: {
-        "claude-sonnet": { desc: "Équilibre vitesse & précision d'actions", tag: "Recommandé" },
-        "claude-opus": { desc: "Tâches multi-étapes complexes", tag: "Avancé" },
-        "gemini-pro": { desc: "Contexte long & raisonnement rapide", tag: "Rapide" },
-        "gemini-flash": { desc: "Latence minimale, coût ultra-bas", tag: "Éco" },
-        "codex-cli": { desc: "Optimisé terminal, code et fichiers", tag: "Code" },
-        "local-ollama": { desc: "100 % hors-ligne sur ta machine", tag: "Local" },
+        "gemini-3.6-flash": { desc: "Meilleur rapport vitesse / prix pour agents", tag: "Défaut" },
+        "gemini-3.5-flash-lite": { desc: "Coût minimal, latence ultra-faible", tag: "Éco" },
+        "claude-sonnet": { desc: "Très précis pour code et interfaces complexes", tag: "Claude" },
+        "claude-opus": { desc: "Raisonnement avancé multi-étapes", tag: "Avancé" },
+        "openai-gpt41": { desc: "Polyvalent et rapide (OpenAI / Codex)", tag: "OpenAI" },
+        "deepseek-chat": { desc: "Très économique, bon en raisonnement", tag: "Éco" },
+        "mistral-large": { desc: "Modèle européen rapide", tag: "Mistral" },
+        "openrouter-auto": { desc: "Routeur multi-modèles unifié", tag: "Multi" },
+        "ollama-local": { desc: "100 % gratuit et hors-ligne en local", tag: "Local" },
       },
     },
     activity: {
@@ -304,6 +355,29 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       refuse: "Refuser",
       stopToast: "Arrêt d'urgence activé — curseur masqué et commandes stoppées.",
     },
+    usage: {
+      title: "Usage & Limites",
+      subtitle: "Suivi des tokens, coût estimé par fournisseur et garde-fous anti-dépassement",
+      resetBtn: "Réinitialiser le jour",
+      tokensToday: "Tokens aujourd'hui",
+      quotaOf: (limit) => `Quota quotidien : ${limit} tok`,
+      estCost: "Coût estimé",
+      vsScreenshots: (saved) => `Économisé vs screenshots : ~${saved}`,
+      callsToday: "Requêtes IA",
+      realAndSim: "Total de la journée",
+      byProvider: "Consommation par fournisseur IA",
+      noUsageYet: "Envoie un prompt pour voir la répartition détaillée par fournisseur.",
+      callsLabel: "appels",
+      limitsSection: "Limites & Garde-fous",
+      dailyLimitTitle: "Limite quotidienne de tokens",
+      dailyLimitDesc: "Plafond journalier global tous modèles confondus.",
+      maxActionsTitle: "Actions max par prompt",
+      maxActionsDesc: "Évite toute boucle infinie de clics ou d'appels API.",
+      hardStopTitle: "Bloquer automatiquement à 100 % du quota",
+      hardStopDesc: "Empêche tout nouvel appel API dès que la limite journalière est atteinte.",
+      configured: "Clé active",
+      notConfigured: "Sans clé",
+    },
     cli: {
       title: "Connecter un CLI",
       subtitle: "Branche ton CLI d'IA en 1 clic via le protocole MCP",
@@ -334,19 +408,32 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     settings: {
       title: "Paramètres",
-      subtitle: "Langue, apparence et comportement par défaut de l'application",
-      generalSection: "Général",
+      subtitle: "Langue, palette de couleurs, clés API des modèles et préférences",
+      generalSection: "Langue & Apparence",
       languageTitle: "Langue de l'interface",
-      languageDesc: "Change instantanément la langue de l'application (Français, English, 中文).",
-      appearanceTitle: "Apparence",
-      appearanceDesc: "Choisis entre le mode clair et le mode sombre monochrome.",
+      languageDesc: "Change instantanément la langue (Français, English, 中文).",
+      appearanceTitle: "Thème",
+      appearanceDesc: "Mode clair épuré ou sombre monochrome.",
       light: "Clair",
       dark: "Sombre",
+      accentTitle: "Couleur d'accentuation (Palette)",
+      accentDesc: "Personnalise la teinte principale des boutons, jauges et sélections.",
+      accentMono: "Monochrome",
+      accentCustom: "Palette libre",
+      apiSection: "Clés API des modèles d'IA",
+      apiSectionHint: "Stockées uniquement en local sur ton ordinateur — jamais envoyées sur Git.",
+      apiConfigured: "Configurée",
+      apiEmpty: "Non configurée",
+      apiShow: "Voir",
+      apiHide: "Masquer",
+      apiClear: "Effacer",
+      apiPlaceholder: "Colle ta clé API ici...",
+      ollamaPlaceholder: "http://127.0.0.1:11434 (local)",
       controlSection: "Exécution IA",
       defaultModeTitle: "Mode de contrôle par défaut",
       defaultModeDesc: "Supervisé demande ton accord avant les actions sensibles.",
       onboardingTitle: "Guide de démarrage",
-      onboardingDesc: "Revoir les 3 étapes de configuration initiale (langue, sécurité, CLI).",
+      onboardingDesc: "Revoir les 3 étapes de configuration initiale.",
       replayOnboarding: "Revoir le guide",
       aboutSection: "Système",
       platformTitle: "Système détecté",
@@ -356,13 +443,13 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     onboarding: {
       step1Title: "Bienvenue sur NoNameProject",
-      step1Sub: "Choisis ta langue et ton thème. Tu pourras les modifier à tout moment dans Paramètres.",
+      step1Sub: "Choisis ta langue, ton thème et ta couleur d'accentuation.",
       step2Title: "Contrôle transparent & sécurisé",
       step2Sub:
-        "L'IA pilote via l'arbre UI (zéro screenshot) avec un curseur visible. Appuie sur Ctrl+Alt+Esc à tout moment pour tout stopper instantanément.",
-      step3Title: "Prêt à brancher ton CLI",
+        "L'IA pilote via l'arbre UI (zéro screenshot) avec un curseur visible. Appuie sur Ctrl+Alt+Esc à tout moment pour tout stopper.",
+      step3Title: "Prêt avec Gemini ou ton CLI",
       step3Sub:
-        "Copie la config MCP dans l'onglet CLI ou teste dès maintenant le curseur IA dans Bureau IA.",
+        "Ajoute ta clé API Gemini / Claude / OpenAI dans Paramètres, ou copie la config MCP dans l'onglet CLI.",
       back: "Retour",
       next: "Continuer",
       finish: "Commencer",
@@ -376,6 +463,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       activity: "Activity",
       desktop: "AI Desktop",
       permissions: "Permissions",
+      usage: "Usage & Limits",
       cli: "CLI",
       settings: "Settings",
     },
@@ -393,7 +481,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       newChat: "New",
       welcomeTitle: "What should AI do on your desktop?",
       welcomeSub:
-        "Pick your CLI and model below. Every action uses the structured UI tree with zero screenshots.",
+        "Gemini is selected by default (fast and affordable). Add an API key in Settings to run live requests.",
       suggestions: [
         "Open Notepad and write a quick note",
         "Check recent files in Downloads",
@@ -402,18 +490,26 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       placeholder: "Ask the AI to perform an action on your desktop...",
       mcpPill: "MCP · No screenshots",
       send: "Send",
+      sending: "Sending...",
       you: "You",
+      liveModeBadge: "API connected",
+      simModeBadge: "Simulation (no API key set)",
+      quotaBlocked: "Daily token limit reached. Adjust your quota in Usage & Limits.",
+      addKeyHint: "Set API key",
       planPrefix: (cli, model) =>
-        `Plan prepared with ${cli} (${model}) without screenshots — ~95 tokens instead of ~1,500.`,
+        `[Simulation] Plan prepared with ${cli} (${model}) without screenshots — ~95 tokens instead of ~1,500.`,
       modeSupervisedNote: "User confirmation requested before execution.",
       modeAutonomousNote: "Autonomous execution on the dedicated desktop.",
       models: {
-        "claude-sonnet": { desc: "Balanced speed & action accuracy", tag: "Recommended" },
-        "claude-opus": { desc: "Complex multi-step workflows", tag: "Advanced" },
-        "gemini-pro": { desc: "Long context & fast reasoning", tag: "Fast" },
-        "gemini-flash": { desc: "Ultra-low latency & minimal cost", tag: "Eco" },
-        "codex-cli": { desc: "Optimized for terminal, code & files", tag: "Code" },
-        "local-ollama": { desc: "100% offline on your machine", tag: "Local" },
+        "gemini-3.6-flash": { desc: "Best speed-to-cost ratio for desktop agents", tag: "Default" },
+        "gemini-3.5-flash-lite": { desc: "Minimal cost, ultra-low latency", tag: "Eco" },
+        "claude-sonnet": { desc: "Highly accurate for code & complex UIs", tag: "Claude" },
+        "claude-opus": { desc: "Advanced multi-step reasoning", tag: "Pro" },
+        "openai-gpt41": { desc: "Fast all-rounder (OpenAI / Codex)", tag: "OpenAI" },
+        "deepseek-chat": { desc: "Budget-friendly reasoning model", tag: "Eco" },
+        "mistral-large": { desc: "Fast European flagship model", tag: "Mistral" },
+        "openrouter-auto": { desc: "Unified multi-model router", tag: "Multi" },
+        "ollama-local": { desc: "100% free and offline on your machine", tag: "Local" },
       },
     },
     activity: {
@@ -512,6 +608,29 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       refuse: "Deny",
       stopToast: "Emergency stop triggered — cursor hidden and actions halted.",
     },
+    usage: {
+      title: "Usage & Limits",
+      subtitle: "Token tracking, estimated cost per provider, and spending guardrails",
+      resetBtn: "Reset today",
+      tokensToday: "Tokens today",
+      quotaOf: (limit) => `Daily quota: ${limit} tok`,
+      estCost: "Estimated cost",
+      vsScreenshots: (saved) => `Saved vs screenshots: ~${saved}`,
+      callsToday: "AI requests",
+      realAndSim: "Total today",
+      byProvider: "Usage by AI provider",
+      noUsageYet: "Send a prompt to see live per-provider usage breakdown.",
+      callsLabel: "calls",
+      limitsSection: "Limits & Guardrails",
+      dailyLimitTitle: "Daily token limit",
+      dailyLimitDesc: "Global daily cap across all AI models.",
+      maxActionsTitle: "Max actions per prompt",
+      maxActionsDesc: "Prevents runaway click loops or excessive API turns.",
+      hardStopTitle: "Auto-block at 100% quota",
+      hardStopDesc: "Blocks new API requests as soon as your daily limit is reached.",
+      configured: "Key active",
+      notConfigured: "No key",
+    },
     cli: {
       title: "Connect a CLI",
       subtitle: "Connect any terminal AI CLI in one click via MCP",
@@ -542,19 +661,32 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     settings: {
       title: "Settings",
-      subtitle: "Language, appearance, and default application behavior",
-      generalSection: "General",
+      subtitle: "Language, color palette, AI model API keys, and preferences",
+      generalSection: "Language & Appearance",
       languageTitle: "Interface language",
       languageDesc: "Instantly switch the app language (Français, English, 中文).",
-      appearanceTitle: "Appearance",
+      appearanceTitle: "Theme",
       appearanceDesc: "Choose between crisp light and matte dark themes.",
       light: "Light",
       dark: "Dark",
+      accentTitle: "Accent color (Palette)",
+      accentDesc: "Customize the primary tint for buttons, meters, and active highlights.",
+      accentMono: "Monochrome",
+      accentCustom: "Custom picker",
+      apiSection: "AI Model API Keys",
+      apiSectionHint: "Stored locally on your machine only — never pushed to Git.",
+      apiConfigured: "Configured",
+      apiEmpty: "Not set",
+      apiShow: "Show",
+      apiHide: "Hide",
+      apiClear: "Clear",
+      apiPlaceholder: "Paste your API key here...",
+      ollamaPlaceholder: "http://127.0.0.1:11434 (local)",
       controlSection: "AI Execution",
       defaultModeTitle: "Default control mode",
       defaultModeDesc: "Supervised asks for your approval before sensitive system actions.",
       onboardingTitle: "Quick start guide",
-      onboardingDesc: "Replay the 3-step onboarding walkthrough (language, safety, CLI).",
+      onboardingDesc: "Replay the 3-step onboarding walkthrough.",
       replayOnboarding: "Replay guide",
       aboutSection: "System",
       platformTitle: "Detected OS",
@@ -564,13 +696,13 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     onboarding: {
       step1Title: "Welcome to NoNameProject",
-      step1Sub: "Pick your language and theme. You can change them anytime in Settings.",
+      step1Sub: "Pick your language, theme, and accent color.",
       step2Title: "Transparent & safe control",
       step2Sub:
-        "AI acts via the UI tree (zero screenshots) with a visible cursor. Press Ctrl+Alt+Esc anytime to halt everything immediately.",
-      step3Title: "Ready to connect your CLI",
+        "AI acts via the UI tree (zero screenshots) with a visible cursor. Press Ctrl+Alt+Esc anytime to halt everything.",
+      step3Title: "Ready with Gemini or your CLI",
       step3Sub:
-        "Copy the MCP config from the CLI tab, or test the visible AI cursor right now in AI Desktop.",
+        "Add your Gemini / Claude / OpenAI API key in Settings, or copy the MCP config from the CLI tab.",
       back: "Back",
       next: "Continue",
       finish: "Get started",
@@ -584,6 +716,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       activity: "动态",
       desktop: "AI 桌面",
       permissions: "权限",
+      usage: "用量与限额",
       cli: "CLI",
       settings: "设置",
     },
@@ -600,7 +733,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       autonomous: "自主模式",
       newChat: "新对话",
       welcomeTitle: "想让 AI 在你的桌面上做什么？",
-      welcomeSub: "在下方选择 CLI 与模型。所有操作均通过结构化 UI 树完成，无需反复截图。",
+      welcomeSub: "默认已选用 Gemini（高速低成本）。在「设置」中填入 API 密钥即可真实调用。",
       suggestions: [
         "打开记事本并写一段备忘",
         "检查下载文件夹中的最新文件",
@@ -609,18 +742,26 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       placeholder: "输入想让 AI 在桌面上执行的操作...",
       mcpPill: "MCP · 零截图",
       send: "发送",
+      sending: "发送中...",
       you: "你",
+      liveModeBadge: "API 已连接",
+      simModeBadge: "模拟模式（未填写密钥）",
+      quotaBlocked: "已达到每日 Token 上限，请前往「用量与限额」调整。",
+      addKeyHint: "配置 API 密钥",
       planPrefix: (cli, model) =>
-        `已通过 ${cli}（${model}）生成无截图执行计划 — 预计仅需 95 tokens（截图模式约 1,500）。`,
+        `[模拟] 已通过 ${cli}（${model}）生成无截图执行计划 — 预计仅需 95 tokens（截图模式约 1,500）。`,
       modeSupervisedNote: "执行前将请求你的确认。",
       modeAutonomousNote: "将在专属 AI 桌面中自主执行。",
       models: {
-        "claude-sonnet": { desc: "速度与操作精准度兼顾", tag: "推荐" },
-        "claude-opus": { desc: "适合复杂多步骤任务", tag: "进阶" },
-        "gemini-pro": { desc: "长上下文与快速推理", tag: "高速" },
-        "gemini-flash": { desc: "极低延迟，超低成本", tag: "轻量" },
-        "codex-cli": { desc: "专为终端、代码与文件优化", tag: "代码" },
-        "local-ollama": { desc: "100% 本地离线运行", tag: "本地" },
+        "gemini-3.6-flash": { desc: "桌面代理速度与性价比首选", tag: "默认" },
+        "gemini-3.5-flash-lite": { desc: "极低成本，超低延迟", tag: "轻量" },
+        "claude-sonnet": { desc: "代码与复杂界面操作精准", tag: "Claude" },
+        "claude-opus": { desc: "高阶多步骤推理", tag: "旗舰" },
+        "openai-gpt41": { desc: "全能高速（OpenAI / Codex）", tag: "OpenAI" },
+        "deepseek-chat": { desc: "高性价比推理模型", tag: "经济" },
+        "mistral-large": { desc: "欧洲高速主力模型", tag: "Mistral" },
+        "openrouter-auto": { desc: "统一多模型路由", tag: "多模型" },
+        "ollama-local": { desc: "100% 免费本地离线运行", tag: "本地" },
       },
     },
     activity: {
@@ -719,6 +860,29 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       refuse: "拒绝",
       stopToast: "已触发紧急停止 — 光标已隐藏，所有任务已中止。",
     },
+    usage: {
+      title: "用量与限额",
+      subtitle: "实时 Token 统计、各模型预估费用与防超支护栏",
+      resetBtn: "重置今日统计",
+      tokensToday: "今日 Tokens",
+      quotaOf: (limit) => `每日限额：${limit} tok`,
+      estCost: "预估费用",
+      vsScreenshots: (saved) => `相比截图节省约 ${saved}`,
+      callsToday: "AI 请求次数",
+      realAndSim: "今日总计",
+      byProvider: "按 AI 提供商统计",
+      noUsageYet: "发送一条提示词即可查看各提供商的实时用量明细。",
+      callsLabel: "次调用",
+      limitsSection: "限额与安全护栏",
+      dailyLimitTitle: "每日 Token 上限",
+      dailyLimitDesc: "所有模型合计的每日消耗上限。",
+      maxActionsTitle: "单次提示词最大步数",
+      maxActionsDesc: "防止死循环点击或重复消耗 API。",
+      hardStopTitle: "达到 100% 限额时自动拦截",
+      hardStopDesc: "超出每日 Token 上限后自动暂停新的 API 请求。",
+      configured: "已配置密钥",
+      notConfigured: "未配置",
+    },
     cli: {
       title: "连接 CLI",
       subtitle: "通过 MCP 协议一键接入任意终端 AI CLI",
@@ -749,19 +913,32 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     settings: {
       title: "设置",
-      subtitle: "语言、外观与默认执行行为",
-      generalSection: "通用",
+      subtitle: "语言、配色调色板、主流 AI 模型密钥与偏好设置",
+      generalSection: "语言与外观",
       languageTitle: "界面语言",
-      languageDesc: "即时切换应用界面语言（Français / English / 中文）。",
-      appearanceTitle: "外观主题",
+      languageDesc: "即时切换界面语言（Français / English / 中文）。",
+      appearanceTitle: "主题模式",
       appearanceDesc: "在极简浅色与哑光深色之间自由切换。",
       light: "浅色",
       dark: "深色",
+      accentTitle: "主题强调色（调色板）",
+      accentDesc: "自定义主按钮、进度条与高亮元素的配色。",
+      accentMono: "极简单色",
+      accentCustom: "自定义取色",
+      apiSection: "主流 AI 模型 API 密钥",
+      apiSectionHint: "仅保存在本地设备中，绝不会上传至 Git 仓库。",
+      apiConfigured: "已配置",
+      apiEmpty: "未配置",
+      apiShow: "显示",
+      apiHide: "隐藏",
+      apiClear: "清除",
+      apiPlaceholder: "在此粘贴你的 API 密钥...",
+      ollamaPlaceholder: "http://127.0.0.1:11434（本地）",
       controlSection: "AI 执行",
       defaultModeTitle: "默认控制模式",
       defaultModeDesc: "监督模式会在执行敏感系统操作前请求你的授权。",
       onboardingTitle: "快速上手引导",
-      onboardingDesc: "重新查看 3 步初始配置引导（语言、安全、CLI）。",
+      onboardingDesc: "重新查看 3 步初始配置引导。",
       replayOnboarding: "重看引导",
       aboutSection: "系统信息",
       platformTitle: "当前系统",
@@ -771,11 +948,11 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     onboarding: {
       step1Title: "欢迎使用 NoNameProject",
-      step1Sub: "选择你的语言与外观主题，随时可在「设置」中调整。",
+      step1Sub: "选择你的语言、外观主题与强调色。",
       step2Title: "透明且安全的系统控制",
       step2Sub: "AI 通过 UI 树操作（零截图）并显示可见光标。随时按下 Ctrl+Alt+Esc 立即紧急停止。",
-      step3Title: "准备好连接你的 CLI",
-      step3Sub: "前往「CLI」页一键复制 MCP 配置，或在「AI 桌面」中测试可见光标。",
+      step3Title: "使用 Gemini 或你的 CLI 开始",
+      step3Sub: "在「设置」中填入 Gemini / Claude / OpenAI 密钥，或前往「CLI」页复制 MCP 配置。",
       back: "上一步",
       next: "继续",
       finish: "开始使用",

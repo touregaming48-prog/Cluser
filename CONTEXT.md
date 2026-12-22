@@ -57,6 +57,7 @@
   - **Préparation SYNC 1 (`app/src-tauri/src/ipc.rs`)** : serveur **WebSocket IPC local sur `ws://127.0.0.1:47890`** prêt à recevoir `CoreToAppEvent` depuis `core/mcp-server` (curseur, clics, permissions, logs) et renvoyer `AppToCoreCommand` (`permission_response`, `emergency_stop`, `set_paused`).
   - **B5 (UI Session & Export)** : gestion de session Bureau IA + export JSON du journal d'actions et d'audit.
   - **B6 (Onboarding)** : guide de bienvenue en 3 étapes (langue/thème, sécurité `Ctrl+Alt+Esc`, CLI) rejouable depuis **Paramètres**.
+  - **Paramètres avancés & Usage** : palette de couleurs d'accentuation (6 préréglages + color picker libre), gestion locale des clés API mainstream (**Google Gemini par défaut (`gemini-3.6-flash` / `gemini-3.5-flash-lite`)**, **Claude**, **OpenAI/Codex**, **DeepSeek**, **Mistral**, **OpenRouter**, **Ollama local**), vrai backend Rust HTTP (`app/src-tauri/src/ai.rs` via `ureq`), et nouvelle page dédiée **Usage & Limites** (suivi tokens, coût estimé vs screenshots, quota journalier, max actions/prompt et blocage auto à 100 %).
   - Traduction complète **Français / English / 中文** sur toutes les pages.
 - **Décisions / Changements de contrat :** Port WebSocket IPC local fixé à **`ws://127.0.0.1:47890`** (aucun fichier `core/` Windows modifié — zéro conflit avec Elies).
 - **Prochaine étape :** Attendre **A1 + A2** d'Elies sur Windows (`core/os-adapter/src/windows.rs`), puis **SYNC 1** (brancher `core/mcp-server` sur `ws://127.0.0.1:47890`).
