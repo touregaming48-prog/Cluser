@@ -31,12 +31,12 @@
 
 | Module | Pôle | Statut | Prochaine étape concrète |
 | :--- | :--- | :--- | :--- |
-| `protocol/` | Commun | ✅ Base v0.1 posée | Valider les 8 outils MCP et types IPC avec le collaborateur |
+| `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **File A complète (A1 → A6)** (Windows UIA + opti navigateur, `SendInput`, `launch_app`, bureaux virtuels, capture zone GDI) | Prêt pour SYNC 3 (test PC propre) & Release V1 |
-| `core/mcp-server` | Dev 1 | ✅ **File A complète (SYNC 1 + A3 → A6)** (8 outils MCP + `get_ui_tree(filter)` + `get_region_screenshot` fallback + sécurité) | SYNC 3 (packaging sidecar + test bout-en-bout) & Release V1 |
-| `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
-| CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
+| `core/os-adapter` | Dev 1 | ✅ **File A complète (A1 → A6)** (Windows UIA + opti navigateur, `SendInput`, `launch_app`, bureaux virtuels, capture zone GDI) | Branché dans `app/` sur Windows (`#[cfg(target_os = "windows")]`) |
+| `core/mcp-server` | Dev 1 | ✅ **File A complète (SYNC 1 + A3 → A6)** (9 outils MCP + `get_ui_tree(filter)` + `get_region_screenshot` fallback + sécurité) | SYNC 3 (test PC Windows + packaging `.msi`/`.dmg`) |
+| `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
+| CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
 
 ---
 
@@ -50,6 +50,16 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Drissa / Dev 2 (`main`, SYNC Windows/macOS V1 + `icon.ico` + `mcp-tools.json` + Browser Bridge)
+- **Fait :**
+  - **Icône Windows** : génération de `app/src-tauri/icons/icon.ico` (multi-résolution 16→256 px depuis `icon.png`) et déclaration dans `app/src-tauri/tauri.conf.json` pour débloquer la compilation Tauri sur Windows.
+  - **Contrat MCP synchronisé (`protocol/mcp-tools.json`)** : ajout officiel du paramètre `filter` dans `get_ui_tree` et de l'outil borné `get_region_screenshot` (max `640×640`, aligné avec `core/mcp-server/src/main.rs`).
+  - **Branchement natif Windows dans `app/`** : `app/src-tauri/Cargo.toml` et `app/src-tauri/src/macos_exec.rs` branchent directement `noname_os_adapter::windows::WindowsAdapter` (A1→A6 : UIA + `filter` + `stabilize_ids`, `SendInput` DPI-aware avec conversion physique→logique pour l'overlay curseur, `launch_app`, `scroll`, `press_hotkey`, `manage_desktop`) sous `#[cfg(target_os = "windows")]`.
+  - **Browser Bridge cross-platform** (`extensions/browser-bridge/`, `ws://127.0.0.1:47891`) : extension Manifest V3 (Chrome/Edge/Comet) activée en priorité sur macOS **et** Windows pour lire le DOM en ~5 ms + outil `open_search` + garde-fous anti-achat/paiement/suppression.
+  - **CI étendue** (`.github/workflows/ci.yml`) : ajout du job `app-tauri` sur `windows-latest` et `macos-latest` (`npm ci && npm run build && cargo check`).
+- **Décisions / Changements de contrat :** `protocol/mcp-tools.json` passe à 9 outils (`get_region_screenshot` ajouté, `filter` ajouté à `get_ui_tree`). Port `47890` = IPC `core/mcp-server`, port `47891` = extension `browser-bridge`.
+- **Prochaine étape :** `git pull` chez Elies, test réel de l'app desktop complète sur Windows (`npm run tauri dev` + `core/mcp-server`), puis packaging Release V1.
 
 ### 2026-12-22 — Elies / Dev 1 (`feat/a6-browser-and-fallback`)
 - **Fait — 🎉 File A (`A1 → A6`) 100 % terminée :**

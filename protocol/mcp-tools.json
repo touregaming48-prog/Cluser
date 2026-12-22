@@ -23,6 +23,10 @@
             "default": 8,
             "minimum": 1,
             "maximum": 20
+          },
+          "filter": {
+            "type": "string",
+            "description": "Optionnel : filtre insensible à la casse sur le nom, la valeur ou le rôle des éléments (idéal pour les pages web afin d'économiser des tokens)."
           }
         },
         "additionalProperties": false
@@ -148,6 +152,25 @@
             "enum": ["create", "list", "switch", "close"]
           },
           "desktop_id": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_region_screenshot",
+      "description": "Plan B borné (max 640x640) : capture uniquement une petite zone ciblée (par ID d'élément ou rectangle x/y/w/h) quand get_ui_tree n'expose pas de texte exploitable (canvas, UI custom). Ne jamais utiliser en boucle ni en plein écran.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "ID d'un élément du dernier arbre UI dont on veut capturer la zone."
+          },
+          "x": { "type": "integer", "description": "Position X écran (si id n'est pas fourni)." },
+          "y": { "type": "integer", "description": "Position Y écran (si id n'est pas fourni)." },
+          "w": { "type": "integer", "minimum": 1, "maximum": 640, "description": "Largeur maximale 640 px." },
+          "h": { "type": "integer", "minimum": 1, "maximum": 640, "description": "Hauteur maximale 640 px." }
         },
         "additionalProperties": false
       }

@@ -231,6 +231,18 @@ fn gemini_tool_declarations() -> Value {
                     },
                     "required": ["actions"]
                 }
+            },
+            {
+                "name": "manage_desktop",
+                "description": "Crée, liste, bascule ou ferme un bureau virtuel dédié de l'IA (disponible nativement sur Windows).",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": { "type": "STRING", "description": "Un parmi: create, list, switch, close." },
+                        "desktop_id": { "type": "STRING", "description": "ID du bureau cible (optionnel pour create/list)." }
+                    },
+                    "required": ["action"]
+                }
             }
         ]
     }])
@@ -287,9 +299,16 @@ fn call_gemini_agent_loop(
     let bridge_live = browser.is_connected();
     let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
 
+    let os_hint = if cfg!(target_os = "windows") {
+        "OS actuel : Windows (raccourcis avec Ctrl, apps natives : notepad, calc, explorer, msedge, chrome, bureau virtuel via manage_desktop)."
+    } else {
+        "OS actuel : macOS (raccourcis avec command, apps natives : Finder, TextEdit, Notes, Safari, Calculator)."
+    };
+
     let system_instruction = format!(
-        "{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour TOUTE recherche sur Wikipédia, Amazon, YouTube, Google ou GitHub, commence TOUJOURS par `open_search(site, query)` (n'invente JAMAIS une URL produit/article de mémoire !).\n2) Ne fais JAMAIS d'action dangereuse : aucun achat, paiement, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n3) Après `open_search`, attends 1200 ms puis appelle `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir un article Wikipédia, une vidéo ou un produit.\n4) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.",
+        "{}\n\n{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour TOUTE recherche sur Wikipédia, Amazon, YouTube, Google ou GitHub, commence TOUJOURS par `open_search(site, query)` (n'invente JAMAIS une URL produit/article de mémoire !).\n2) Ne fais JAMAIS d'action dangereuse : aucun achat, paiement, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n3) Après `open_search`, attends 1200 ms puis appelle `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir un article Wikipédia, une vidéo ou un produit.\n4) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.",
         req.system_prompt,
+        os_hint,
         if bridge_live {
             "CONNECTÉE (DOM 5 ms actif — utilise get_ui_tree + click_element)"
         } else {

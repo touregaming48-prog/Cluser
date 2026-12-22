@@ -44,6 +44,10 @@ pub struct DesktopExecutor {
     browser: BrowserBridge,
     last_nodes: Vec<CachedNode>,
     last_tree_from_browser: bool,
+    #[cfg(target_os = "windows")]
+    win_adapter: noname_os_adapter::windows::WindowsAdapter,
+    #[cfg(target_os = "windows")]
+    last_win_snapshot: Option<noname_protocol::UiSnapshot>,
 }
 
 impl DesktopExecutor {
@@ -54,7 +58,21 @@ impl DesktopExecutor {
             browser,
             last_nodes: Vec::new(),
             last_tree_from_browser: false,
+            #[cfg(target_os = "windows")]
+            win_adapter: noname_os_adapter::windows::WindowsAdapter::default(),
+            #[cfg(target_os = "windows")]
+            last_win_snapshot: None,
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn overlay_scale_factor(&self) -> f64 {
+        self.app
+            .get_webview_window("overlay")
+            .and_then(|o| o.primary_monitor().ok().flatten())
+            .map(|m| m.scale_factor())
+            .filter(|s| *s > 0.0)
+            .unwrap_or(1.0)
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -205,6 +223,14 @@ impl DesktopExecutor {
                 }
                 Ok(results.join(" | "))
             }
+            "manage_desktop" => {
+                let action = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Paramètre manquant: action".to_string())?;
+                let desktop_id = args.get("desktop_id").and_then(Value::as_str);
+                self.manage_desktop(action, desktop_id)
+            }
             other => Err(format!("Outil inconnu: {other}")),
         }
     }
@@ -245,11 +271,39 @@ impl DesktopExecutor {
         Ok(format!("Application '{app_name}' ouverte et mise au premier plan."))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    fn manage_desktop(&mut self, action: &str, desktop_id: Option<&str>) -> Result<String, String> {
+        use noname_os_adapter::{DesktopAction, OsAdapter};
+
+        let act = match action.trim().to_lowercase().as_str() {
+            "create" => DesktopAction::Create,
+            "list" => DesktopAction::List,
+            "switch" => DesktopAction::Switch,
+            "close" => DesktopAction::Close,
+            other => return Err(format!("Action manage_desktop inconnue : {other}")),
+        };
+        self.show_cursor(420.0, 200.0, &format!("Bureau IA · {action}"), None);
+        self.win_adapter.manage_desktop(act, desktop_id)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn manage_desktop(&mut self, _action: &str, _desktop_id: Option<&str>) -> Result<String, String> {
+        Err("manage_desktop est actuellement disponible nativement sur Windows (macOS prévu V1.1)".into())
+    }
+
+    #[cfg(target_os = "windows")]
     fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
-        Err(format!(
-            "launch_app('{app_name}') natif en cours d'intégration sur cet OS (disponible via SYNC 1 Windows)"
-        ))
+        use noname_os_adapter::OsAdapter;
+
+        self.show_cursor(420.0, 220.0, &format!("Ouverture · {app_name}"), None);
+        self.win_adapter.launch_app(app_name, &[])?;
+        thread::sleep(Duration::from_millis(320));
+        Ok(format!("Application '{app_name}' ouverte sur Windows."))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
+        Err(format!("launch_app('{app_name}') non supporté sur cet OS"))
     }
 
     fn open_search(&mut self, site: &str, query: &str, browser: Option<&str>) -> Result<String, String> {
@@ -264,10 +318,7 @@ impl DesktopExecutor {
         self.open_url(&url, browser)
     }
 
-    #[cfg(target_os = "macos")]
     fn open_url(&mut self, url: &str, browser: Option<&str>) -> Result<String, String> {
-        use std::process::Command;
-
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err("URL invalide : doit commencer par http:// ou https://".into());
         }
@@ -275,8 +326,8 @@ impl DesktopExecutor {
         let target_label = browser.unwrap_or("Navigateur");
         self.show_cursor(480.0, 180.0, &format!("URL · {target_label}"), None);
 
-        // Si l'extension Browser Bridge est connectée et aucun navigateur différent n'est forcé,
-        // on navigue dans le MÊME onglet actif (0 onglet dupliqué !).
+        // Niveau 1 (cross-platform) : si l'extension Browser Bridge est connectée et aucun navigateur
+        // différent n'est forcé, on navigue dans le MÊME onglet actif (0 onglet dupliqué).
         if self.browser.is_connected() && browser.is_none() {
             if let Ok(res) = self.browser.call("navigate", json!({ "url": url })) {
                 thread::sleep(Duration::from_millis(900));
@@ -287,6 +338,18 @@ impl DesktopExecutor {
                 return Ok(msg.to_string());
             }
         }
+
+        self.open_url_native(url, browser, target_label)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_url_native(
+        &mut self,
+        url: &str,
+        browser: Option<&str>,
+        target_label: &str,
+    ) -> Result<String, String> {
+        use std::process::Command;
 
         let mut cmd = Command::new("open");
         if let Some(b) = browser.filter(|s| !s.trim().is_empty()) {
@@ -313,17 +376,51 @@ impl DesktopExecutor {
         Ok(format!("URL ouverte dans {target_label} : {url}"))
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn open_url(&mut self, url: &str, _browser: Option<&str>) -> Result<String, String> {
-        Err(format!("open_url('{url}') non branché sur cet OS"))
-    }
-
-    #[cfg(target_os = "macos")]
-    fn get_ui_tree(&mut self, filter: Option<&str>) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    fn open_url_native(
+        &mut self,
+        url: &str,
+        browser: Option<&str>,
+        target_label: &str,
+    ) -> Result<String, String> {
+        use noname_os_adapter::OsAdapter;
         use std::process::Command;
 
-        // Niveau 1 (Adaptive App Driver) : si l'extension navigateur est connectée,
-        // on lit le vrai DOM en ~5 ms au lieu de 7 000 ms !
+        if let Some(b) = browser.filter(|s| !s.trim().is_empty()) {
+            let exe = match b.trim().to_lowercase().as_str() {
+                "chrome" | "google chrome" => "chrome",
+                "edge" | "microsoft edge" | "msedge" => "msedge",
+                "firefox" => "firefox",
+                "brave" => "brave",
+                _ => b.trim(),
+            };
+            self.win_adapter.launch_app(exe, &[url.to_string()])?;
+        } else {
+            let status = Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", url])
+                .status()
+                .map_err(|e| format!("Impossible d'ouvrir l'URL sur Windows : {e}"))?;
+            if !status.success() {
+                return Err(format!("Échec d'ouverture de {url} sur Windows"));
+            }
+        }
+        thread::sleep(Duration::from_millis(700));
+        Ok(format!("URL ouverte dans {target_label} : {url}"))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn open_url_native(
+        &mut self,
+        url: &str,
+        _browser: Option<&str>,
+        _target_label: &str,
+    ) -> Result<String, String> {
+        Err(format!("open_url('{url}') non supporté sur cet OS"))
+    }
+
+    fn get_ui_tree(&mut self, filter: Option<&str>) -> Result<String, String> {
+        // Niveau 1 (Adaptive App Driver, cross-platform macOS + Windows) :
+        // si l'extension navigateur est connectée, on lit le vrai DOM en ~5 ms !
         if self.browser.is_connected() {
             if let Ok(res) = self.browser.call("snapshot", json!({ "filter": filter.unwrap_or("") })) {
                 let title = res.get("title").and_then(Value::as_str).unwrap_or("Page web");
@@ -354,6 +451,12 @@ impl DesktopExecutor {
         }
 
         self.last_tree_from_browser = false;
+        self.get_ui_tree_native(filter)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn get_ui_tree_native(&mut self, filter: Option<&str>) -> Result<String, String> {
+        use std::process::Command;
         let jxa = r#"
 ObjC.import("stdlib");
 const rawFilter = $.getenv("NONAME_UI_FILTER");
@@ -538,12 +641,68 @@ if (procs.length === 0) {
         Ok(compact)
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn get_ui_tree(&mut self, _filter: Option<&str>) -> Result<String, String> {
-        Err("get_ui_tree natif en cours d'intégration sur cet OS (disponible via SYNC 1 Windows)".into())
+    #[cfg(target_os = "windows")]
+    fn get_ui_tree_native(&mut self, filter: Option<&str>) -> Result<String, String> {
+        use noname_os_adapter::OsAdapter;
+        use noname_protocol::{format_compact, stabilize_ids, UiSnapshot};
+
+        let mut snap = self.win_adapter.snapshot_active_window(8)?;
+        if let Some(prev) = &self.last_win_snapshot {
+            stabilize_ids(prev, &mut snap);
+        }
+
+        self.last_nodes = snap
+            .nodes
+            .iter()
+            .map(|n| CachedNode {
+                id: n.id,
+                role: n.role.as_short().to_string(),
+                name: n.name.clone(),
+                value: n.value.clone(),
+                bounds: UiRect {
+                    x: n.bounds.x as f64,
+                    y: n.bounds.y as f64,
+                    w: n.bounds.w as f64,
+                    h: n.bounds.h as f64,
+                },
+            })
+            .collect();
+
+        let trimmed_filter = filter.map(str::trim).filter(|s| !s.is_empty());
+        let rendered = if let Some(q) = trimmed_filter {
+            let ql = q.to_lowercase();
+            let filtered = UiSnapshot {
+                window_id: snap.window_id.clone(),
+                window_title: snap.window_title.clone(),
+                bounds: snap.bounds,
+                nodes: snap
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        n.focused
+                            || n.name.to_lowercase().contains(&ql)
+                            || n.value
+                                .as_deref()
+                                .is_some_and(|v| v.to_lowercase().contains(&ql))
+                            || n.role.as_short().contains(&ql)
+                    })
+                    .cloned()
+                    .collect(),
+            };
+            format!("FILTER \"{q}\"\n{}", format_compact(&filtered))
+        } else {
+            format_compact(&snap)
+        };
+
+        self.last_win_snapshot = Some(snap);
+        Ok(rendered)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn get_ui_tree_native(&mut self, _filter: Option<&str>) -> Result<String, String> {
+        Err("get_ui_tree natif non supporté sur cet OS".into())
+    }
+
     fn scroll(&mut self, direction: &str, amount: i32) -> Result<String, String> {
         let dir = direction.trim().to_lowercase();
         if self.last_tree_from_browser && self.browser.is_connected() {
@@ -553,6 +712,11 @@ if (procs.length === 0) {
                 return Ok(format!("Défilement page web ({dir}) effectué"));
             }
         }
+        self.scroll_native(&dir, amount)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn scroll_native(&mut self, dir: &str, amount: i32) -> Result<String, String> {
         let lines = amount.clamp(1, 20);
         let delta = if dir == "up" { lines } else { -lines };
         self.show_cursor(640.0, 420.0, &format!("Scroll · {dir}"), None);
@@ -561,12 +725,28 @@ if (procs.length === 0) {
         Ok(format!("Défilement {dir} ({lines} crans) effectué"))
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn scroll(&mut self, _direction: &str, _amount: i32) -> Result<String, String> {
-        Err("scroll non branché sur cet OS".into())
+    #[cfg(target_os = "windows")]
+    fn scroll_native(&mut self, dir: &str, amount: i32) -> Result<String, String> {
+        use noname_os_adapter::{OsAdapter, ScrollDirection};
+
+        let scroll_dir = match dir {
+            "up" => ScrollDirection::Up,
+            "left" => ScrollDirection::Left,
+            "right" => ScrollDirection::Right,
+            _ => ScrollDirection::Down,
+        };
+        let lines = amount.clamp(1, 20) as u32;
+        self.show_cursor(640.0, 420.0, &format!("Scroll · {dir}"), None);
+        self.win_adapter.scroll(None, scroll_dir, lines)?;
+        thread::sleep(Duration::from_millis(220));
+        Ok(format!("Défilement {dir} ({lines} crans) effectué sur Windows"))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn scroll_native(&mut self, _dir: &str, _amount: i32) -> Result<String, String> {
+        Err("scroll non supporté sur cet OS".into())
+    }
+
     fn click_element(&mut self, id: u32, double_click: bool) -> Result<String, String> {
         if self.last_tree_from_browser && self.browser.is_connected() {
             let res = self.browser.call("click", json!({ "id": id }))?;
@@ -589,6 +769,11 @@ if (procs.length === 0) {
             .cloned()
             .ok_or_else(|| format!("Élément [{id}] introuvable (appelle get_ui_tree d'abord)"))?;
 
+        self.click_node_native(&node, double_click)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn click_node_native(&mut self, node: &CachedNode, double_click: bool) -> Result<String, String> {
         let cx = node.bounds.x + node.bounds.w / 2.0;
         let cy = node.bounds.y + node.bounds.h / 2.0;
 
@@ -608,17 +793,58 @@ if (procs.length === 0) {
         thread::sleep(Duration::from_millis(90));
 
         Ok(format!(
-            "Clic effectué sur [{id}] \"{}\" à ({:.0}, {:.0})",
-            node.name, cx, cy
+            "Clic effectué sur [{}] \"{}\" à ({:.0}, {:.0})",
+            node.id, node.name, cx, cy
         ))
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn click_element(&mut self, id: u32, _double_click: bool) -> Result<String, String> {
-        Err(format!("click_element({id}) non branché sur cet OS"))
+    #[cfg(target_os = "windows")]
+    fn click_node_native(&mut self, node: &CachedNode, double_click: bool) -> Result<String, String> {
+        use noname_os_adapter::{MouseButton, OsAdapter};
+
+        let phys_x = node.bounds.x + node.bounds.w / 2.0;
+        let phys_y = node.bounds.y + node.bounds.h / 2.0;
+        let scale = self.overlay_scale_factor();
+        let log_x = phys_x / scale;
+        let log_y = phys_y / scale;
+        let log_bounds = UiRect {
+            x: node.bounds.x / scale,
+            y: node.bounds.y / scale,
+            w: node.bounds.w / scale,
+            h: node.bounds.h / scale,
+        };
+
+        self.show_cursor(
+            log_x,
+            log_y,
+            &format!("Clic · {}", if node.name.is_empty() { &node.role } else { &node.name }),
+            Some(log_bounds),
+        );
+        thread::sleep(Duration::from_millis(180));
+        if self.is_stopped() {
+            return Err("Arrêt d'urgence".into());
+        }
+
+        self.pulse_click(log_x, log_y, double_click);
+        self.win_adapter.click_point(
+            phys_x.round() as i32,
+            phys_y.round() as i32,
+            MouseButton::Left,
+            double_click,
+        )?;
+        thread::sleep(Duration::from_millis(90));
+
+        Ok(format!(
+            "Clic effectué sur [{}] \"{}\" à ({:.0}, {:.0})",
+            node.id, node.name, phys_x, phys_y
+        ))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn click_node_native(&mut self, node: &CachedNode, _double_click: bool) -> Result<String, String> {
+        Err(format!("click_element({}) non supporté sur cet OS", node.id))
+    }
+
     fn type_text(&mut self, text: &str, id: Option<u32>, submit: bool) -> Result<String, String> {
         if let Some(target_id) = id {
             if self.last_tree_from_browser && self.browser.is_connected() {
@@ -637,6 +863,11 @@ if (procs.length === 0) {
             let _ = self.click_element(target_id, false)?;
         }
         self.show_cursor(520.0, 260.0, &format!("Clavier · {}", &text.chars().take(24).collect::<String>()), None);
+        self.type_text_native(text, submit)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn type_text_native(&mut self, text: &str, submit: bool) -> Result<String, String> {
         macos_cg::type_unicode(text);
         if submit {
             thread::sleep(Duration::from_millis(60));
@@ -646,9 +877,18 @@ if (procs.length === 0) {
         Ok(format!("Texte saisi : \"{text}\" (submit={submit})"))
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn type_text(&mut self, _text: &str, _id: Option<u32>, _submit: bool) -> Result<String, String> {
-        Err("type_text non branché sur cet OS".into())
+    #[cfg(target_os = "windows")]
+    fn type_text_native(&mut self, text: &str, submit: bool) -> Result<String, String> {
+        use noname_os_adapter::OsAdapter;
+
+        self.win_adapter.type_text(text, submit)?;
+        thread::sleep(Duration::from_millis(80));
+        Ok(format!("Texte saisi sur Windows : \"{text}\" (submit={submit})"))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn type_text_native(&mut self, _text: &str, _submit: bool) -> Result<String, String> {
+        Err("type_text non supporté sur cet OS".into())
     }
 
     #[cfg(target_os = "macos")]
@@ -717,9 +957,23 @@ if (procs.length === 0) {
         Ok(format!("Raccourci exécuté : {}", keys.join("+")))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    fn press_hotkey(&mut self, keys: &[String]) -> Result<String, String> {
+        use noname_os_adapter::OsAdapter;
+
+        if keys.is_empty() {
+            return Err("Liste keys vide".into());
+        }
+        let label = format!("Raccourci · {}", keys.join("+"));
+        self.show_cursor(480.0, 240.0, &label, None);
+        self.win_adapter.press_hotkey(keys)?;
+        thread::sleep(Duration::from_millis(120));
+        Ok(format!("Raccourci exécuté sur Windows : {}", keys.join("+")))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn press_hotkey(&mut self, _keys: &[String]) -> Result<String, String> {
-        Err("press_hotkey non branché sur cet OS".into())
+        Err("press_hotkey non supporté sur cet OS".into())
     }
 }
 

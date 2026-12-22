@@ -31,3 +31,25 @@ jobs:
         run: |
           cargo fmt --all -- --check || true
           cargo test --workspace
+
+  app-tauri:
+    name: Desktop App (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build frontend
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+      - name: Check Tauri Rust backend
+        working-directory: app/src-tauri
+        run: cargo check
