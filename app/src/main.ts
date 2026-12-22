@@ -1,5 +1,6 @@
 import "./styles.css";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { CoreToAppEvent } from "../../protocol/ipc-events";
 
 type ActionLogEvent = Extract<CoreToAppEvent, { type: "action_log" }>;
@@ -90,11 +91,18 @@ const MOCK_SCENARIO: Array<{ tool: string; summary: string; tokens: number }> = 
 
 const savedTheme = localStorage.getItem("noname_theme");
 let theme: "dark" | "light" = savedTheme === "dark" ? "dark" : "light";
-let activeTab: TabId = "prompt";
+let activeTab: TabId = "desktop";
 let agentState: AgentState = "ready";
 let controlMode: ControlMode = "supervised";
 let selectedModelId: string = MODELS[0].id;
 let modelMenuOpen = false;
+let overlayVisible = false;
+let demoRunning = false;
+let lastCursorPos: { x: number; y: number; label: string } = {
+  x: 0,
+  y: 0,
+  label: "En attente",
+};
 let draftPrompt = "";
 let stepCursor = 0;
 let msgSeq = 1;
@@ -410,16 +418,79 @@ function renderActivityPage(): string {
   `;
 }
 
+function renderDesktopPage(): string {
+  return `
+    <header class="header">
+      <div class="header-title">
+        <h1>Bureau IA</h1>
+        <p>Curseur virtuel visible par-dessus l'écran · click-through actif</p>
+      </div>
+      <div class="actions-bar">
+        <button id="btn-run-cursor-demo" class="btn btn-primary" ${demoRunning ? "disabled" : ""}>
+          ${ICONS.play}
+          <span>${demoRunning ? "Démo en cours..." : "Tester le curseur"}</span>
+        </button>
+        <button id="btn-hide-overlay" class="btn">
+          <span>${overlayVisible ? "Masquer" : "Afficher"}</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="metrics">
+      <div class="metric-card">
+        <div class="metric-head"><span>Overlay écran</span></div>
+        <div class="metric-value">${overlayVisible ? "Actif" : "Masqué"}</div>
+        <div class="metric-foot"><span>Ta souris reste 100 % libre</span></div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-head"><span>Position curseur IA</span></div>
+        <div class="metric-value">${lastCursorPos.x > 0 ? `${lastCursorPos.x}, ${lastCursorPos.y}` : "—"}</div>
+        <div class="metric-foot"><span>Coordonnées locales (0 token)</span></div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-head"><span>Dernière action</span></div>
+        <div class="metric-value" style="font-size: 16px; line-height: 1.35;">${escapeHtml(lastCursorPos.label)}</div>
+        <div class="metric-foot"><span>Temps réel via Tauri IPC</span></div>
+      </div>
+    </section>
+
+    <section class="surface-card">
+      <div class="card-header">
+        <span class="card-title">Contrôles de l'overlay (B2)</span>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Curseur IA visible par-dessus toutes les fenêtres</div>
+          <div class="toggle-desc">Affiche le pointeur animé, le halo de clic et le cadre autour des éléments ciblés.</div>
+        </div>
+        <button id="switch-overlay" class="switch ${overlayVisible ? "on" : ""}" aria-label="Afficher l'overlay"></button>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Mode Click-Through permanent</div>
+          <div class="toggle-desc">Tous tes clics traversent la couche transparente — l'overlay ne te bloque jamais.</div>
+        </div>
+        <span class="nav-badge">Toujours actif</span>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Liaison moteur Windows / Mac (SYNC 1)</div>
+          <div class="toggle-desc">Prêt à recevoir les coordonnées réelles d'Elies (A1+A2) via WebSocket local.</div>
+        </div>
+        <span class="nav-badge">Prêt</span>
+      </div>
+    </section>
+  `;
+}
+
 function renderMainContent(): string {
   if (activeTab === "prompt") return renderPromptPage();
   if (activeTab === "activity") return renderActivityPage();
+  if (activeTab === "desktop") return renderDesktopPage();
 
-  const copy: Record<Exclude<TabId, "prompt" | "activity">, { title: string; stage: string; desc: string }> = {
-    desktop: {
-      title: "Bureau IA",
-      stage: "Étape B2 & B5",
-      desc: "Contrôle du curseur visible par-dessus l'écran et gestion de l'espace dédié de l'IA.",
-    },
+  const copy: Record<Exclude<TabId, "prompt" | "activity" | "desktop">, { title: string; stage: string; desc: string }> = {
     permissions: {
       title: "Permissions & Sécurité",
       stage: "Étape B3",
@@ -460,6 +531,44 @@ function bindEvents(): void {
     theme = theme === "dark" ? "light" : "dark";
     localStorage.setItem("noname_theme", theme);
     render();
+  });
+
+  // Bureau IA (B2) overlay controls
+  const toggleOverlay = async () => {
+    const next = !overlayVisible;
+    try {
+      await invoke("set_overlay_visible", { visible: next });
+      overlayVisible = next;
+      if (next) {
+        await invoke("emit_cursor_move", {
+          payload: { x: 420, y: 260, label: "Curseur IA actif", target_bounds: null },
+        });
+        lastCursorPos = { x: 420, y: 260, label: "Curseur IA actif" };
+      }
+    } catch {
+      overlayVisible = next;
+    }
+    render();
+  };
+
+  document.querySelector("#switch-overlay")?.addEventListener("click", toggleOverlay);
+  document.querySelector("#btn-hide-overlay")?.addEventListener("click", toggleOverlay);
+
+  document.querySelector("#btn-run-cursor-demo")?.addEventListener("click", async () => {
+    if (demoRunning) return;
+    demoRunning = true;
+    overlayVisible = true;
+    render();
+    try {
+      await invoke("run_cursor_demo");
+      setTimeout(() => {
+        demoRunning = false;
+        render();
+      }, 3600);
+    } catch {
+      demoRunning = false;
+      render();
+    }
   });
 
   // Activity page controls
@@ -574,7 +683,7 @@ function render(): void {
             <div class="brand-mark">${ICONS.brand}</div>
             <div>
               <div class="brand-name">NoNameProject</div>
-              <div class="brand-ver">v0.1 · B1</div>
+              <div class="brand-ver">v0.1 · B2</div>
             </div>
           </div>
 
@@ -587,7 +696,6 @@ function render(): void {
             </button>
             <button class="nav-item ${activeTab === "desktop" ? "active" : ""}" data-tab="desktop">
               <span class="nav-left">${ICONS.desktop}<span>Bureau IA</span></span>
-              <span class="nav-badge">B2</span>
             </button>
             <button class="nav-item ${activeTab === "permissions" ? "active" : ""}" data-tab="permissions">
               <span class="nav-left">${ICONS.shield}<span>Permissions</span></span>
@@ -633,6 +741,16 @@ window.addEventListener("click", () => {
 async function bootstrap(): Promise<void> {
   try {
     runtimeInfo = await invoke<AppStatus>("get_app_status");
+    await listen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {
+      const label = event.payload.label ?? "Déplacement curseur";
+      lastCursorPos = {
+        x: Math.round(event.payload.x),
+        y: Math.round(event.payload.y),
+        label,
+      };
+      pushActionLog("cursor_move", `${label} (${lastCursorPos.x}, ${lastCursorPos.y})`, 18);
+      render();
+    });
   } catch {
     // Fallback hors Tauri
   }
