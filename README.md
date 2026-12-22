@@ -74,6 +74,7 @@ cargo run -p noname-mcp-server -- --mock
 
 ## Organisation à deux & Contexte IA partagé
 
+- **[docs/ROADMAP-V1.md](docs/ROADMAP-V1.md)** : plan d'exécution étape par étape en **2 files parallèles** (File A `core/` + File B `app/`) avec points de synchro & merge jusqu'à la V1.
 - **[CONTEXT.md](CONTEXT.md)** : mémoire commune et journal chronologique des sessions (mis à jour à chaque PR pour que vos IA respectives aient toujours le même contexte).
 - **[AGENTS.md](AGENTS.md)** / **[CLAUDE.md](CLAUDE.md)** : règles automatiques lues par les assistants IA (Antigravity, Codex, Claude Code, Cursor, Gemini CLI).
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** : répartition des pôles (**Dev 1 : `core/`**, **Dev 2 : `app/`**, contrat commun dans **`protocol/`**) et workflow Git/PR.

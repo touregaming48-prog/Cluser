@@ -50,6 +50,12 @@
 > - **Prochaine étape :** ...
 > ```
 
+### 2026-12-22 — Drissa (`main`, roadmap V1 + Rust)
+- **Fait :**
+  - Ajout de la feuille de route complète en 2 files parallèles sans conflits (`docs/ROADMAP-V1.md`) : File A (`core/`, A1→A6) et File B (`app/`, B1→B6) rythmées par 3 points de synchronisation (`SYNC 1`, `SYNC 2`, `SYNC 3`) jusqu'à la `RELEASE V1`.
+  - Installation locale de Rust sur le Mac de Drissa et vérification de `cargo test --workspace`.
+- **Prochaine étape :** Répartir File A / File B avec le collaborateur puis démarrer en parallèle **A1** (`feat/a1-windows-uia`) et **B1** (`feat/b1-tauri-init`).
+
 ### 2026-12-22 — Drissa (`main`, init)
 - **Fait :**
   - Cadrage complet de la vision projet et génération du cahier des charges PDF (`docs/cahier-des-charges.pdf`).
