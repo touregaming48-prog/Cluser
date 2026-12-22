@@ -3,6 +3,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CoreToAppEvent, PermissionScope } from "../../protocol/ipc-events";
 import { LOCALE_LABELS, TRANSLATIONS, type Locale } from "./i18n";
+import {
+  applyVisualTheme,
+  FONT_STACKS,
+  getPresetPalette,
+  hexToHsv,
+  hsvToHex,
+  loadVisualTheme,
+  resolveEffectiveMode,
+  saveVisualTheme,
+  THEME_PRESETS,
+  type ColorField,
+  type DisplayMode,
+  type FontChoice,
+  type VisualThemeConfig,
+} from "./theme";
 
 type ActionLogEvent = Extract<CoreToAppEvent, { type: "action_log" }>;
 type PermissionReqEvent = Extract<CoreToAppEvent, { type: "permission_request" }>;
@@ -164,15 +179,6 @@ const MODELS: ModelMeta[] = [
   },
 ];
 
-const ACCENT_PRESETS: Array<{ id: string; hex: string | null; label: string }> = [
-  { id: "mono", hex: null, label: "Mono" },
-  { id: "indigo", hex: "#2563eb", label: "Indigo" },
-  { id: "emerald", hex: "#059669", label: "Emerald" },
-  { id: "graphite", hex: "#475569", label: "Graphite" },
-  { id: "coral", hex: "#e11d48", label: "Coral" },
-  { id: "amber", hex: "#d97706", label: "Amber" },
-];
-
 const SCOPES: PermissionScope[] = [
   "read_ui_tree",
   "mouse_keyboard",
@@ -256,14 +262,13 @@ function loadUsageStore(): UsageStore {
   return fresh;
 }
 
-const savedTheme = localStorage.getItem("noname_theme");
 const savedLocale = localStorage.getItem("noname_lang");
-const savedAccent = localStorage.getItem("noname_accent");
 const onboardingDone = localStorage.getItem("noname_onboarding_done") === "1";
 
-let theme: "dark" | "light" = savedTheme === "dark" ? "dark" : "light";
+let visualTheme: VisualThemeConfig = loadVisualTheme();
+let openColorPicker: ColorField | null = null;
+let pickerHsv: { h: number; s: number; v: number } = { h: 43, s: 0.72, v: 0.96 };
 let locale: Locale = savedLocale === "en" || savedLocale === "zh" ? savedLocale : "fr";
-let accentColor: string | null = savedAccent && savedAccent !== "mono" ? savedAccent : null;
 let apiKeys: Record<ProviderId, string> = loadApiKeys();
 let visibleKeyFields: Partial<Record<ProviderId, boolean>> = {};
 let usageStore: UsageStore = loadUsageStore();
@@ -338,26 +343,26 @@ function saveUsage(): void {
   localStorage.setItem("noname_usage", JSON.stringify(usageStore));
 }
 
-function applyAccentColor(): void {
-  const root = document.documentElement;
-  if (!accentColor) {
-    root.style.removeProperty("--accent-btn-bg");
-    root.style.removeProperty("--accent-btn-text");
-    root.style.removeProperty("--accent-btn-hover");
-    return;
+function setDisplayMode(mode: DisplayMode): void {
+  visualTheme.displayMode = mode;
+  if (visualTheme.presetId !== "custom") {
+    const pal = getPresetPalette(visualTheme.presetId, mode);
+    visualTheme.accent = pal.accent;
+    visualTheme.background = pal.background;
+    visualTheme.foreground = pal.foreground;
   }
-  const hex = accentColor.replace("#", "");
-  const r = parseInt(hex.slice(0, 2), 16) || 0;
-  const g = parseInt(hex.slice(2, 4), 16) || 0;
-  const b = parseInt(hex.slice(4, 6), 16) || 0;
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  const textCol = luminance > 0.62 ? "#111113" : "#ffffff";
-  const darken = (v: number) => Math.max(0, Math.round(v * 0.86));
-  const hoverHex = `rgb(${darken(r)}, ${darken(g)}, ${darken(b)})`;
+  saveVisualTheme(visualTheme);
+  applyVisualTheme(visualTheme);
+}
 
-  root.style.setProperty("--accent-btn-bg", accentColor);
-  root.style.setProperty("--accent-btn-text", textCol);
-  root.style.setProperty("--accent-btn-hover", hoverHex);
+function applyPreset(presetId: string): void {
+  visualTheme.presetId = presetId;
+  const pal = getPresetPalette(presetId, visualTheme.displayMode);
+  visualTheme.accent = pal.accent;
+  visualTheme.background = pal.background;
+  visualTheme.foreground = pal.foreground;
+  saveVisualTheme(visualTheme);
+  applyVisualTheme(visualTheme);
 }
 
 function showToast(msg: string): void {
@@ -1202,20 +1207,46 @@ function renderCliPage(): string {
   `;
 }
 
-function renderPalettePicker(): string {
-  const dict = t();
-  const pickerHex = accentColor ?? "#2563eb";
+function renderColorPickerPopover(field: ColorField): string {
+  if (openColorPicker !== field) return "";
+  const hex = visualTheme[field];
+  const { h, s, v } = pickerHsv;
+  const svLeft = Math.round(s * 100);
+  const svTop = Math.round((1 - v) * 100);
+  const hueLeft = Math.round((h / 360) * 100);
+
   return `
-    <div class="palette-row">
-      ${ACCENT_PRESETS.map((p) => {
-        const isActive = p.hex === null ? accentColor === null : accentColor?.toLowerCase() === p.hex;
-        const style = p.hex ? `style="background:${p.hex}"` : "";
-        return `<button class="swatch ${p.hex === null ? "swatch-mono" : ""} ${isActive ? "active" : ""}" ${style} data-accent="${p.hex ?? "mono"}" title="${p.hex === null ? dict.settings.accentMono : p.label}"></button>`;
-      }).join("")}
-      <label class="color-picker-wrap" title="${dict.settings.accentCustom}">
-        <input id="input-accent-color" class="color-picker-input" type="color" value="${pickerHex}" />
-        <span>${dict.settings.accentCustom}</span>
-      </label>
+    <div class="picker-popover" id="active-color-popover" data-picker-field="${field}">
+      <div class="picker-sv" id="picker-sv" style="background: hsl(${Math.round(h)}, 100%, 50%);">
+        <div class="picker-sv-white"></div>
+        <div class="picker-sv-black"></div>
+        <div class="picker-handle" id="picker-sv-handle" style="left: ${svLeft}%; top: ${svTop}%; background: ${hex};"></div>
+      </div>
+      <div class="picker-hue" id="picker-hue">
+        <div class="picker-hue-handle" id="picker-hue-handle" style="left: ${hueLeft}%; background: hsl(${Math.round(h)}, 100%, 50%);"></div>
+      </div>
+      <div class="picker-hex-row">
+        <input id="picker-hex-input" class="picker-hex-input" type="text" maxlength="7" value="${hex}" spellcheck="false" />
+      </div>
+    </div>
+  `;
+}
+
+function renderColorRow(field: ColorField, title: string, desc: string): string {
+  const hex = visualTheme[field];
+  return `
+    <div class="toggle-row">
+      <div>
+        <div class="toggle-title">${title}</div>
+        <div class="toggle-desc">${desc}</div>
+      </div>
+      <div class="color-control-wrap">
+        <button class="hex-pill" type="button" data-open-picker="${field}">
+          <span class="hex-dot" id="dot-${field}" style="background: ${hex};"></span>
+          <span id="hex-${field}">${hex}</span>
+        </button>
+        ${renderColorPickerPopover(field)}
+      </div>
     </div>
   `;
 }
@@ -1225,6 +1256,69 @@ function renderSettingsGeneralTab(): string {
   const locales: Locale[] = ["fr", "en", "zh"];
 
   return `
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0; overflow: visible;">
+      <div class="card-header">
+        <span class="card-title">${dict.settings.visualStyleTitle}</span>
+        <div class="actions-bar">
+          <button id="btn-copy-theme" class="text-btn">${dict.settings.copyTheme}</button>
+          <button id="btn-reset-theme" class="text-btn">${dict.settings.resetTheme}</button>
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.displayModeTitle}</div>
+          <div class="toggle-desc">${dict.settings.displayModeDesc}</div>
+        </div>
+        <div class="mode-cards">
+          <button class="mode-card ${visualTheme.displayMode === "system" ? "active" : ""}" data-display-mode="system" title="${dict.settings.systemMode}">
+            <div class="mode-preview-system">
+              <div class="mode-preview-light"><div class="mini-line"></div><div class="mini-line accent"></div><div class="mini-line"></div></div>
+              <div class="mode-preview-dark"><div class="mini-line"></div><div class="mini-line accent"></div><div class="mini-line"></div></div>
+            </div>
+          </button>
+          <button class="mode-card ${visualTheme.displayMode === "light" ? "active" : ""}" data-display-mode="light" title="${dict.settings.light}">
+            <div class="mode-preview-light"><div class="mini-line"></div><div class="mini-line accent"></div><div class="mini-line"></div></div>
+          </button>
+          <button class="mode-card ${visualTheme.displayMode === "dark" ? "active" : ""}" data-display-mode="dark" title="${dict.settings.dark}">
+            <div class="mode-preview-dark"><div class="mini-line"></div><div class="mini-line accent"></div><div class="mini-line"></div></div>
+          </button>
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.themePresetTitle}</div>
+          <div class="toggle-desc">${dict.settings.themePresetDesc}</div>
+        </div>
+        <select id="select-theme-preset" class="select-pill">
+          ${THEME_PRESETS.map(
+            (p) => `<option value="${p.id}" ${visualTheme.presetId === p.id ? "selected" : ""}>${p.name}</option>`
+          ).join("")}
+          ${visualTheme.presetId === "custom" ? `<option value="custom" selected>${dict.settings.customLabel}</option>` : ""}
+        </select>
+      </div>
+
+      ${renderColorRow("accent", dict.settings.accentTitle, dict.settings.accentDesc)}
+      ${renderColorRow("background", dict.settings.bgColorTitle, dict.settings.bgColorDesc)}
+      ${renderColorRow("foreground", dict.settings.fgColorTitle, dict.settings.fgColorDesc)}
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.fontTitle}</div>
+          <div class="toggle-desc">${dict.settings.fontDesc}</div>
+        </div>
+        <select id="select-font" class="select-pill">
+          ${(Object.keys(FONT_STACKS) as FontChoice[])
+            .map(
+              (fk) =>
+                `<option value="${fk}" ${visualTheme.font === fk ? "selected" : ""}>${FONT_STACKS[fk].label}</option>`
+            )
+            .join("")}
+        </select>
+      </div>
+    </section>
+
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="card-header">
         <span class="card-title">${dict.settings.generalSection}</span>
@@ -1245,31 +1339,6 @@ function renderSettingsGeneralTab(): string {
             )
             .join("")}
         </div>
-      </div>
-
-      <div class="toggle-row">
-        <div>
-          <div class="toggle-title">${dict.settings.appearanceTitle}</div>
-          <div class="toggle-desc">${dict.settings.appearanceDesc}</div>
-        </div>
-        <div class="segmented" role="radiogroup">
-          <button class="seg-btn ${theme === "light" ? "active" : ""}" data-theme-choice="light">${dict.settings.light}</button>
-          <button class="seg-btn ${theme === "dark" ? "active" : ""}" data-theme-choice="dark">${dict.settings.dark}</button>
-        </div>
-      </div>
-
-      <div class="toggle-row">
-        <div>
-          <div class="toggle-title">${dict.settings.accentTitle}</div>
-          <div class="toggle-desc">${dict.settings.accentDesc}</div>
-        </div>
-        ${renderPalettePicker()}
-      </div>
-    </section>
-
-    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
-      <div class="card-header">
-        <span class="card-title">${dict.settings.controlSection}</span>
       </div>
 
       <div class="toggle-row">
@@ -1452,15 +1521,20 @@ function renderOnboardingModal(): string {
         </div>
       </div>
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:6px;">
-        <span>${dict.settings.appearanceTitle}</span>
+        <span>${dict.settings.displayModeTitle}</span>
         <div class="segmented">
-          <button class="seg-btn ${theme === "light" ? "active" : ""}" data-theme-choice="light">${dict.settings.light}</button>
-          <button class="seg-btn ${theme === "dark" ? "active" : ""}" data-theme-choice="dark">${dict.settings.dark}</button>
+          <button class="seg-btn ${visualTheme.displayMode === "system" ? "active" : ""}" data-display-mode="system">${dict.settings.systemMode}</button>
+          <button class="seg-btn ${visualTheme.displayMode === "light" ? "active" : ""}" data-display-mode="light">${dict.settings.light}</button>
+          <button class="seg-btn ${visualTheme.displayMode === "dark" ? "active" : ""}" data-display-mode="dark">${dict.settings.dark}</button>
         </div>
       </div>
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:6px;">
-        <span>${dict.settings.accentTitle}</span>
-        ${renderPalettePicker()}
+        <span>${dict.settings.themePresetTitle}</span>
+        <select id="select-theme-preset-onb" class="select-pill">
+          ${THEME_PRESETS.map(
+            (p) => `<option value="${p.id}" ${visualTheme.presetId === p.id ? "selected" : ""}>${p.name}</option>`
+          ).join("")}
+        </select>
       </div>
     </div>
   `;
@@ -1536,25 +1610,174 @@ function bindEvents(): void {
   });
 
   document.querySelector("#btn-theme")?.addEventListener("click", () => {
-    theme = theme === "dark" ? "light" : "dark";
-    localStorage.setItem("noname_theme", theme);
+    const next: DisplayMode = resolveEffectiveMode(visualTheme.displayMode) === "dark" ? "light" : "dark";
+    setDisplayMode(next);
     render();
   });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-display-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.displayMode as DisplayMode;
+      if (next === "system" || next === "light" || next === "dark") {
+        setDisplayMode(next);
+        render();
+      }
+    });
+  });
+
+  const bindPresetSelect = (sel: HTMLSelectElement | null) => {
+    sel?.addEventListener("change", () => {
+      if (sel.value !== "custom") {
+        applyPreset(sel.value);
+        render();
+      }
+    });
+  };
+  bindPresetSelect(document.querySelector<HTMLSelectElement>("#select-theme-preset"));
+  bindPresetSelect(document.querySelector<HTMLSelectElement>("#select-theme-preset-onb"));
+
+  document.querySelector<HTMLSelectElement>("#select-font")?.addEventListener("change", (e) => {
+    const val = (e.target as HTMLSelectElement).value as FontChoice;
+    visualTheme.font = val;
+    saveVisualTheme(visualTheme);
+    applyVisualTheme(visualTheme);
+    render();
+  });
+
+  document.querySelector("#btn-reset-theme")?.addEventListener("click", () => {
+    visualTheme.displayMode = "light";
+    visualTheme.font = "system";
+    applyPreset("apple");
+    openColorPicker = null;
+    render();
+  });
+
+  document.querySelector("#btn-copy-theme")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(visualTheme, null, 2));
+      showToast(t().settings.copiedTheme);
+    } catch {
+      // ignore
+    }
+  });
+
+  // 2D HSV Color Picker interactions
+  document.querySelectorAll<HTMLButtonElement>("[data-open-picker]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const field = btn.dataset.openPicker as ColorField;
+      if (openColorPicker === field) {
+        openColorPicker = null;
+      } else {
+        openColorPicker = field;
+        pickerHsv = hexToHsv(visualTheme[field]);
+      }
+      render();
+    });
+  });
+
+  const popover = document.querySelector<HTMLDivElement>("#active-color-popover");
+  if (popover && openColorPicker) {
+    const field = openColorPicker;
+    popover.addEventListener("click", (e) => e.stopPropagation());
+
+    const svEl = document.querySelector<HTMLDivElement>("#picker-sv");
+    const svHandle = document.querySelector<HTMLDivElement>("#picker-sv-handle");
+    const hueEl = document.querySelector<HTMLDivElement>("#picker-hue");
+    const hueHandle = document.querySelector<HTMLDivElement>("#picker-hue-handle");
+    const hexInput = document.querySelector<HTMLInputElement>("#picker-hex-input");
+    const dotEl = document.querySelector<HTMLSpanElement>(`#dot-${field}`);
+    const hexLabel = document.querySelector<HTMLSpanElement>(`#hex-${field}`);
+
+    const commitLiveColor = () => {
+      const hex = hsvToHex(pickerHsv.h, pickerHsv.s, pickerHsv.v);
+      visualTheme[field] = hex;
+      visualTheme.presetId = "custom";
+      applyVisualTheme(visualTheme);
+      if (svEl) svEl.style.background = `hsl(${Math.round(pickerHsv.h)}, 100%, 50%)`;
+      if (svHandle) {
+        svHandle.style.left = `${pickerHsv.s * 100}%`;
+        svHandle.style.top = `${(1 - pickerHsv.v) * 100}%`;
+        svHandle.style.background = hex;
+      }
+      if (hueHandle) {
+        hueHandle.style.left = `${(pickerHsv.h / 360) * 100}%`;
+        hueHandle.style.background = `hsl(${Math.round(pickerHsv.h)}, 100%, 50%)`;
+      }
+      if (hexInput && document.activeElement !== hexInput) hexInput.value = hex;
+      if (dotEl) dotEl.style.background = hex;
+      if (hexLabel) hexLabel.textContent = hex;
+    };
+
+    const handleSv = (clientX: number, clientY: number) => {
+      if (!svEl) return;
+      const rect = svEl.getBoundingClientRect();
+      pickerHsv.s = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      pickerHsv.v = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
+      commitLiveColor();
+    };
+
+    const handleHue = (clientX: number) => {
+      if (!hueEl) return;
+      const rect = hueEl.getBoundingClientRect();
+      pickerHsv.h = Math.max(0, Math.min(359.9, ((clientX - rect.left) / rect.width) * 360));
+      commitLiveColor();
+    };
+
+    svEl?.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      svEl.setPointerCapture(e.pointerId);
+      handleSv(e.clientX, e.clientY);
+      const onMove = (mv: PointerEvent) => handleSv(mv.clientX, mv.clientY);
+      const onUp = () => {
+        saveVisualTheme(visualTheme);
+        svEl.removeEventListener("pointermove", onMove);
+        svEl.removeEventListener("pointerup", onUp);
+      };
+      svEl.addEventListener("pointermove", onMove);
+      svEl.addEventListener("pointerup", onUp);
+    });
+
+    hueEl?.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      hueEl.setPointerCapture(e.pointerId);
+      handleHue(e.clientX);
+      const onMove = (mv: PointerEvent) => handleHue(mv.clientX);
+      const onUp = () => {
+        saveVisualTheme(visualTheme);
+        hueEl.removeEventListener("pointermove", onMove);
+        hueEl.removeEventListener("pointerup", onUp);
+      };
+      hueEl.addEventListener("pointermove", onMove);
+      hueEl.addEventListener("pointerup", onUp);
+    });
+
+    hexInput?.addEventListener("input", () => {
+      const clean = hexInput.value.trim();
+      if (/^#[0-9a-fA-F]{6}$/.test(clean)) {
+        pickerHsv = hexToHsv(clean);
+        commitLiveColor();
+        saveVisualTheme(visualTheme);
+      }
+    });
+  }
 
   document.querySelector("#btn-goto-keys")?.addEventListener("click", () => {
     activeTab = "settings";
     settingsSubTab = "models";
+    openColorPicker = null;
     render();
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-settings-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       settingsSubTab = (btn.dataset.settingsTab as SettingsSubTab) ?? "general";
+      openColorPicker = null;
       render();
     });
   });
 
-  // Language, Theme & Color Palette
+  // Language
   document.querySelectorAll<HTMLButtonElement>("[data-locale]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.locale as Locale;
@@ -1564,34 +1787,6 @@ function bindEvents(): void {
         render();
       }
     });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-theme-choice]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const next = btn.dataset.themeChoice;
-      if (next === "light" || next === "dark") {
-        theme = next;
-        localStorage.setItem("noname_theme", theme);
-        render();
-      }
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-accent]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const val = btn.dataset.accent ?? "mono";
-      accentColor = val === "mono" ? null : val;
-      localStorage.setItem("noname_accent", val);
-      applyAccentColor();
-      render();
-    });
-  });
-
-  document.querySelector<HTMLInputElement>("#input-accent-color")?.addEventListener("input", (e) => {
-    const val = (e.target as HTMLInputElement).value;
-    accentColor = val;
-    localStorage.setItem("noname_accent", val);
-    applyAccentColor();
   });
 
   // API Keys inputs
@@ -1890,9 +2085,9 @@ function bindEvents(): void {
 
 function render(): void {
   const dict = t();
-  document.documentElement.setAttribute("data-theme", theme);
   document.documentElement.setAttribute("lang", locale);
-  applyAccentColor();
+  applyVisualTheme(visualTheme);
+  const effectiveDark = resolveEffectiveMode(visualTheme.displayMode) === "dark";
 
   const statusText =
     agentState === "stopped"
@@ -1944,7 +2139,7 @@ function render(): void {
           <div class="theme-row">
             <span class="os-label">${runtimeInfo.platform} · ${locale.toUpperCase()}</span>
             <button id="btn-theme" class="icon-btn" title="${dict.status.toggleTheme}">
-              ${theme === "dark" ? ICONS.sun : ICONS.moon}
+              ${effectiveDark ? ICONS.sun : ICONS.moon}
             </button>
           </div>
         </div>
@@ -1963,8 +2158,16 @@ function render(): void {
 }
 
 window.addEventListener("click", () => {
-  if (modelMenuOpen) {
+  if (modelMenuOpen || openColorPicker) {
     modelMenuOpen = false;
+    openColorPicker = null;
+    render();
+  }
+});
+
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  if (visualTheme.displayMode === "system") {
+    setDisplayMode("system");
     render();
   }
 });

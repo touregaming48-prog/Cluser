@@ -165,10 +165,24 @@ export interface Dictionary {
     appearanceDesc: string;
     light: string;
     dark: string;
+    systemMode: string;
+    visualStyleTitle: string;
+    displayModeTitle: string;
+    displayModeDesc: string;
+    themePresetTitle: string;
+    themePresetDesc: string;
     accentTitle: string;
     accentDesc: string;
-    accentMono: string;
-    accentCustom: string;
+    bgColorTitle: string;
+    bgColorDesc: string;
+    fgColorTitle: string;
+    fgColorDesc: string;
+    fontTitle: string;
+    fontDesc: string;
+    customLabel: string;
+    resetTheme: string;
+    copyTheme: string;
+    copiedTheme: string;
     apiSection: string;
     apiSectionHint: string;
     apiConfigured: string;
@@ -430,10 +444,24 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       appearanceDesc: "Mode clair épuré ou sombre monochrome.",
       light: "Clair",
       dark: "Sombre",
-      accentTitle: "Couleur d'accentuation (Palette)",
-      accentDesc: "Personnalise la teinte principale des boutons, jauges et sélections.",
-      accentMono: "Monochrome",
-      accentCustom: "Palette libre",
+      systemMode: "Système",
+      visualStyleTitle: "Style visuel",
+      displayModeTitle: "Mode d'affichage",
+      displayModeDesc: "Utilisez des couleurs claires ou sombres, ou suivez le réglage de votre système.",
+      themePresetTitle: "Thème",
+      themePresetDesc: "Partez d'un thème prédéfini, puis ajustez ses couleurs et ses polices.",
+      accentTitle: "Accentuation",
+      accentDesc: "Définissez la couleur des éléments en surbrillance et des commandes sélectionnées.",
+      bgColorTitle: "Arrière-plan",
+      bgColorDesc: "Définissez la couleur d'arrière-plan du contenu de l'application.",
+      fgColorTitle: "Avant-plan",
+      fgColorDesc: "Choisissez la couleur principale du texte.",
+      fontTitle: "Police",
+      fontDesc: "Définissez la police des menus et des commandes.",
+      customLabel: "Personnalisé",
+      resetTheme: "Réinitialiser",
+      copyTheme: "Copier JSON",
+      copiedTheme: "Thème copié !",
       apiSection: "Clés API des modèles d'IA",
       apiSectionHint: "Stockées uniquement en local sur ton ordinateur — jamais envoyées sur Git.",
       apiConfigured: "Configurée",
@@ -690,10 +718,24 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       appearanceDesc: "Choose between crisp light and matte dark themes.",
       light: "Light",
       dark: "Dark",
-      accentTitle: "Accent color (Palette)",
-      accentDesc: "Customize the primary tint for buttons, meters, and active highlights.",
-      accentMono: "Monochrome",
-      accentCustom: "Custom picker",
+      systemMode: "System",
+      visualStyleTitle: "Visual style",
+      displayModeTitle: "Display mode",
+      displayModeDesc: "Use light or dark colors, or follow your system setting.",
+      themePresetTitle: "Theme",
+      themePresetDesc: "Start from a preset theme, then fine-tune its colors and fonts.",
+      accentTitle: "Accent",
+      accentDesc: "Set the color of highlighted controls and primary actions.",
+      bgColorTitle: "Background",
+      bgColorDesc: "Set the main canvas background color of the application.",
+      fgColorTitle: "Foreground",
+      fgColorDesc: "Choose the primary text color across the interface.",
+      fontTitle: "Font",
+      fontDesc: "Set the typeface used for menus and commands.",
+      customLabel: "Custom",
+      resetTheme: "Reset",
+      copyTheme: "Copy JSON",
+      copiedTheme: "Theme copied!",
       apiSection: "AI Model API Keys",
       apiSectionHint: "Stored locally on your machine only — never pushed to Git.",
       apiConfigured: "Configured",
@@ -949,10 +991,24 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       appearanceDesc: "在极简浅色与哑光深色之间自由切换。",
       light: "浅色",
       dark: "深色",
-      accentTitle: "主题强调色（调色板）",
-      accentDesc: "自定义主按钮、进度条与高亮元素的配色。",
-      accentMono: "极简单色",
-      accentCustom: "自定义取色",
+      systemMode: "跟随系统",
+      visualStyleTitle: "视觉风格",
+      displayModeTitle: "显示模式",
+      displayModeDesc: "使用浅色或深色外观，或自动跟随系统设置。",
+      themePresetTitle: "预设主题",
+      themePresetDesc: "从预设主题开始，再微调配色与字体。",
+      accentTitle: "强调色",
+      accentDesc: "设置高亮元素与主要操作按钮的颜色。",
+      bgColorTitle: "背景色",
+      bgColorDesc: "自定义应用主界面的背景颜色。",
+      fgColorTitle: "前景色",
+      fgColorDesc: "选择界面的主要文字颜色。",
+      fontTitle: "字体",
+      fontDesc: "设置菜单与界面指令的显示字体。",
+      customLabel: "自定义",
+      resetTheme: "重置",
+      copyTheme: "复制 JSON",
+      copiedTheme: "已复制主题！",
       apiSection: "主流 AI 模型 API 密钥",
       apiSectionHint: "仅保存在本地设备中，绝不会上传至 Git 仓库。",
       apiConfigured: "已配置",
