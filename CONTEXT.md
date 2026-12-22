@@ -34,7 +34,7 @@
 | `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
 | `core/os-adapter` | Dev 1 | 🟡 `MockAdapter` prêt, stubs Win/Mac | Implémenter `windows.rs` (`IUIAutomation` + `SendInput`) |
 | `core/mcp-server` | Dev 1 | 🟡 Serveur stdio MCP fonctionnel en `--mock` | Connecter le bridge IPC vers `app/` (curseur + permissions) |
-| `app/` | Dev 2 | ⚪ Squelette `package.json` | Initialiser Tauri v2 + fenêtre overlay curseur transparent + modale permissions |
+| `app/` | Dev 2 | 🟡 **B1 terminé** (Tauri v2 + Prompt + Activité) | **B2** : fenêtre overlay transparente + curseur IA visible |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
 ---
@@ -49,6 +49,14 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-22 — Drissa (`main`, merge B1)
+- **Fait :**
+  - Initialisation complète de l'app desktop **Tauri v2 + Vite + TypeScript** dans `app/` (compilée et testée sur macOS).
+  - Design UI/UX épuré style Apple × ChatGPT × Cursor × Bevel × Uber (thème Clair / Sombre mémorisé, sidebar épurée).
+  - Ajout de la page **Prompt** avec sélecteur de CLI & Modèle (Claude Code, Gemini CLI, Codex CLI, Local Ollama), switch Supervisé/Autonome, suggestions et traces d'outils MCP synchronisées avec l'onglet **Activité**.
+  - Invitation collaborateur envoyée à `vfvvegegegeebeb` (`ets`).
+- **Prochaine étape :** **B2** (`feat/b2-cursor-overlay` : fenêtre transparente *click-through* + curseur IA animé visible sur l'écran) en parallèle de **A1** (`feat/a1-windows-uia` côté collaborateur).
 
 ### 2026-12-22 — Drissa (`main`, roadmap V1 + Rust)
 - **Fait :**
