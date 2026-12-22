@@ -34,7 +34,7 @@
 | `core/protocol` | Dev 1 | ✅ Compilable + tests | Étendre si besoin (batching, filtre de rôles) |
 | `core/os-adapter` | Dev 1 | 🟡 **A1 terminé** (`MockAdapter` + Windows UIA `snapshot_active_window`) | **A2** : implémenter `SendInput` (`click_point`, `type_text`, `press_hotkey`, `scroll`) dans `windows.rs` |
 | `core/mcp-server` | Dev 1 | 🟡 Serveur stdio MCP fonctionnel en `--mock` | Connecter le bridge IPC vers `app/` (curseur + permissions) |
-| `app/` | Dev 2 | 🟡 **B1 terminé** (Tauri v2 + Prompt + Activité) | **B2** : fenêtre overlay transparente + curseur IA visible |
+| `app/` | Dev 2 | ✅ **File B quasi-complète (B1 → B6 UI + Pont IPC SYNC 1)** | Packaging `.msi`/`.dmg` final en SYNC 3 |
 | CI GitHub Actions | Commun | ✅ Configurée (`windows-latest` + `macos-latest`) | Vérifier le premier run vert sur GitHub Actions |
 
 ---
@@ -57,6 +57,25 @@
   - Ajout des tests unitaires et du test d'intégration Windows (`snapshot_foreground_window`) validé sur Windows 11 Bloc-notes (27 nœuds, ≈184 tokens — `debug`: cold 101 ms / warm 30,7 ms ; `release`: cold 96,7 ms / warm 51,2 ms ; descendu depuis 288,7 ms sans cache de sous-arbre).
 - **Décisions / Changements de contrat :** Aucun changement dans `protocol/` ni `app/` (compilation macOS préservée).
 - **Prochaine étape :** Relecture et merge de la PR A1 par Drissa, puis démarrage de **A2** (`feat/a2-windows-input` : `SendInput` clics & clavier).
+
+### 2026-12-22 — Drissa (`main`, B3 + B4 + B5 UI + B6 Onboarding + Pont WebSocket IPC)
+- **Fait :**
+  - **B3 (Permissions & Sécurité)** : onglet **Permissions** avec politiques par catégorie (`Demander / Session / Bloquer`), journal d'audit, modale de consentement (*Autoriser 1× / Session / Refuser*) et **raccourci global d'arrêt d'urgence `Ctrl+Alt+Esc`** (`tauri-plugin-global-shortcut`).
+  - **B4 (Connecteur CLI 1-clic)** : onglet **CLI** générant les configurations MCP prêtes à copier pour **Claude Code**, **Gemini CLI**, **Codex CLI** et **JSON MCP standard**.
+  - **Préparation SYNC 1 (`app/src-tauri/src/ipc.rs`)** : serveur **WebSocket IPC local sur `ws://127.0.0.1:47890`** prêt à recevoir `CoreToAppEvent` depuis `core/mcp-server` (curseur, clics, permissions, logs) et renvoyer `AppToCoreCommand` (`permission_response`, `emergency_stop`, `set_paused`).
+  - **B5 (UI Session & Export)** : gestion de session Bureau IA + export JSON du journal d'actions et d'audit.
+  - **B6 (Onboarding)** : guide de bienvenue en 3 étapes (langue/thème, sécurité `Ctrl+Alt+Esc`, CLI) rejouable depuis **Paramètres**.
+  - **Paramètres avancés & Usage** : palette de couleurs d'accentuation (6 préréglages + color picker libre), gestion locale des clés API mainstream (**Google Gemini par défaut (`gemini-3.6-flash` / `gemini-3.5-flash-lite`)**, **Claude**, **OpenAI/Codex**, **DeepSeek**, **Mistral**, **OpenRouter**, **Ollama local**), vrai backend Rust HTTP (`app/src-tauri/src/ai.rs` via `ureq`), et nouvelle page dédiée **Usage & Limites** (suivi tokens, coût estimé vs screenshots, quota journalier, max actions/prompt et blocage auto à 100 %).
+  - Traduction complète **Français / English / 中文** sur toutes les pages.
+- **Décisions / Changements de contrat :** Port WebSocket IPC local fixé à **`ws://127.0.0.1:47890`** (aucun fichier `core/` Windows modifié — zéro conflit avec Elies).
+- **Prochaine étape :** Attendre **A1 + A2** d'Elies sur Windows (`core/os-adapter/src/windows.rs`), puis **SYNC 1** (brancher `core/mcp-server` sur `ws://127.0.0.1:47890`).
+
+### 2026-12-22 — Drissa (`main`, merge B2)
+- **Fait :**
+  - Implémentation et validation sur macOS de **B2 (`feat/b2-cursor-overlay`)** : fenêtre Tauri transparente plein écran *click-through*, curseur IA monochrome animé avec cadre cible, étiquette d'action et halo de clic (`app/overlay.html`, `app/src/overlay.ts`, `app/src-tauri/src/lib.rs`).
+  - Onglet **Bureau IA** activé avec bouton **Tester le curseur**, switch Afficher/Masquer et coordonnées temps réel remontées dans **Activité**.
+  - Ajout de la page **Paramètres** (`app/src/i18n.ts` + `app/src/main.ts`) avec support complet **Français / English / 中文** (changement instantané et mémorisé), thème Clair/Sombre et mode par défaut.
+- **Prochaine étape :** **B3** (modale de permissions + raccourci `Ctrl+Alt+Esc`) et **SYNC 1** avec Elies dès que `A1+A2` sont prêts.
 
 ### 2026-12-22 — Drissa (`main`, merge B1)
 - **Fait :**

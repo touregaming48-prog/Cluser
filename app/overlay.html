@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NoNameProject — Curseur IA</title>
+  </head>
+  <body>
+    <div id="overlay-root">
+      <div id="target-box" class="target-box"></div>
+      <div id="ripple-layer" class="ripple-layer"></div>
+      <div id="ai-cursor" class="ai-cursor hidden">
+        <svg class="cursor-svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <path
+            d="M4.5 3.5L19.5 11.2L12.4 13.4L9.2 20.2L4.5 3.5Z"
+            fill="#111113"
+            stroke="#FFFFFF"
+            stroke-width="1.8"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <div id="cursor-pill" class="cursor-pill">
+          <span class="pill-dot"></span>
+          <span id="cursor-label">IA prête</span>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/overlay.ts"></script>
+  </body>
+</html>

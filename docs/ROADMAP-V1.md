@@ -78,7 +78,7 @@ flowchart TD
   - Construire le Dashboard de base : statut MCP, flux des actions en direct, bouton Pause / Stop (testé avec de fausses données basées sur `protocol/ipc-events.ts`).
   - **Critère de fin :** `npm run tauri dev` lance l'app proprement sans erreur.
 
-- [ ] **B2 — Fenêtre Overlay Curseur IA visible** (`feat/b2-cursor-overlay`)
+- [x] **B2 — Fenêtre Overlay Curseur IA visible** (`feat/b2-cursor-overlay`)
   - Créer une 2e fenêtre Tauri transparente, sans bordure, plein écran, **toujours au premier plan et *click-through*** (ne bloque jamais les clics de l'utilisateur).
   - Animer un **curseur IA** qui glisse vers `(x, y)`, affiche un halo au clic, surligne `target_bounds` et affiche un petit label d'action (ex. *« Clic : Enregistrer »*).
   - Ajouter un bouton « Simuler clic IA » dans le Dashboard pour tester tout seul.
@@ -108,12 +108,12 @@ flowchart TD
 
 ### File B (Dev 2 — `app/`)
 
-- [ ] **B3 — Modale de Permissions & Raccourci d'urgence** (`feat/b3-permissions-ui`)
+- [x] **B3 — Modale de Permissions & Raccourci d'urgence** (`feat/b3-permissions-ui` — intégré dans `main`)
   - Afficher une popup claire à chaque `permission_request` : action demandée + boutons **Autoriser 1 fois / Autoriser pour la session / Refuser**.
   - Enregistrer le raccourci global **`Ctrl+Alt+Esc`** (Tauri global shortcut) qui déclenche `emergency_stop` même en arrière-plan.
   - **Critère de fin :** chaque demande est claire, réactive, et `Ctrl+Alt+Esc` fige tout immédiatement.
 
-- [ ] **B4 — Connecteur CLI en 1 clic & Compteur Tokens** (`feat/b4-cli-connector-stats`)
+- [x] **B4 — Connecteur CLI en 1 clic & Compteur Tokens** (`feat/b4-cli-connector-stats` — intégré dans `main`)
   - Écran « Connecter mon CLI » générant automatiquement le bloc de config MCP pour **Claude Code**, **Gemini CLI** et **Codex CLI**.
   - Widgets en direct dans le Dashboard : **tokens consommés**, **tokens économisés (%)**, temps moyen par action.
   - **Critère de fin :** connecter un CLI d'IA prend moins de 30 secondes.
@@ -140,11 +140,11 @@ flowchart TD
 
 ### File B (Dev 2 — `app/`)
 
-- [ ] **B5 — Contrôle du Bureau IA dans l'interface** (`feat/b5-desktop-view-ui`)
+- [x] **B5 — Contrôle du Bureau IA dans l'interface** (`feat/b5-desktop-view-ui` — UI + export JSON intégrés dans `main`)
   - Ajouter dans le Dashboard un panneau « Bureau IA » : créer/fermer le bureau, basculer dessus, voir les apps ouvertes, exporter le journal de session.
   - **Critère de fin :** tout le cycle de vie du bureau de l'IA se pilote depuis l'app.
 
-- [ ] **B6 — Onboarding & Installateur Windows** (`feat/b6-polish-installer`)
+- [ ] **B6 — Onboarding & Installateur Windows** (`feat/b6-polish-installer` — onboarding 3 étapes fait, reste packaging `.msi`/`.exe` en SYNC 3)
   - Ajouter un court écran de bienvenue (3 étapes : permissions, test curseur, copie config CLI).
   - Configurer `noname-mcp-server` en **sidecar Tauri** et générer l'installateur Windows (`.msi` / `.exe`).
   - **Critère de fin :** un double-clic installe l'app + le serveur MCP prêts à l'emploi.

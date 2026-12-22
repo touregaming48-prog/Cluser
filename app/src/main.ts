@@ -1,23 +1,47 @@
 import "./styles.css";
 import { invoke } from "@tauri-apps/api/core";
-import type { CoreToAppEvent } from "../../protocol/ipc-events";
+import { listen } from "@tauri-apps/api/event";
+import type { CoreToAppEvent, PermissionScope } from "../../protocol/ipc-events";
+import { LOCALE_LABELS, TRANSLATIONS, type Locale } from "./i18n";
 
 type ActionLogEvent = Extract<CoreToAppEvent, { type: "action_log" }>;
+type PermissionReqEvent = Extract<CoreToAppEvent, { type: "permission_request" }>;
 type AgentState = "ready" | "paused" | "stopped";
-type TabId = "prompt" | "activity" | "desktop" | "permissions" | "cli";
+type TabId = "prompt" | "activity" | "desktop" | "permissions" | "usage" | "cli" | "settings";
 type ControlMode = "supervised" | "autonomous";
+type ScopePolicy = "ask" | "session" | "deny";
+type ProviderId = "gemini" | "claude" | "openai" | "deepseek" | "mistral" | "openrouter" | "ollama";
 
 interface AppStatus {
   platform: string;
   mcp_mode: string;
+  ipc_endpoint: string;
+  ipc_connected: boolean;
+  emergency_shortcut: string;
 }
 
-interface ModelOption {
+interface AiPromptResponse {
+  text: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
+interface ModelMeta {
   id: string;
-  cli: string;
+  provider: ProviderId;
+  providerLabel: string;
+  apiModel: string;
   name: string;
-  desc: string;
-  tag: string;
+  /** Coût estimé moyen en $ par 1M de tokens (blend input/output) */
+  usdPerMillion: number;
+}
+
+interface ProviderConfigMeta {
+  id: ProviderId;
+  label: string;
+  hint: string;
+  isUrl?: boolean;
 }
 
 interface ChatMessage {
@@ -27,80 +51,259 @@ interface ChatMessage {
   timestamp: number;
   modelLabel?: string;
   traces?: Array<{ tool: string; tokens: number }>;
+  isLive?: boolean;
 }
 
-const MODELS: ModelOption[] = [
+interface PermissionAuditEntry {
+  timestamp: number;
+  scope: PermissionScope;
+  tool_name: string;
+  description: string;
+  decision: "once" | "session" | "denied";
+}
+
+interface ProviderUsage {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimatedUsd: number;
+}
+
+interface UsageStore {
+  date: string;
+  dailyTokenLimit: number;
+  maxActionsPerPrompt: number;
+  hardStopOnLimit: boolean;
+  byProvider: Record<ProviderId, ProviderUsage>;
+}
+
+const PROVIDERS: ProviderConfigMeta[] = [
+  { id: "gemini", label: "Google Gemini", hint: "Google AI Studio · Défaut recommandé (rapide & économique)" },
+  { id: "claude", label: "Anthropic Claude", hint: "Anthropic Console · Sonnet / Opus" },
+  { id: "openai", label: "OpenAI / Codex", hint: "OpenAI Platform · GPT-4.1 / Codex" },
+  { id: "deepseek", label: "DeepSeek", hint: "DeepSeek API · Économique" },
+  { id: "mistral", label: "Mistral AI", hint: "La Plateforme · Modèles européens" },
+  { id: "openrouter", label: "OpenRouter", hint: "Accès unifié à des centaines de modèles" },
+  { id: "ollama", label: "Ollama (Local)", hint: "Serveur local gratuit (aucune clé requise)", isUrl: true },
+];
+
+const MODELS: ModelMeta[] = [
+  {
+    id: "gemini-3.6-flash",
+    provider: "gemini",
+    providerLabel: "Google Gemini",
+    apiModel: "gemini-3.6-flash",
+    name: "Gemini 3.6 Flash",
+    usdPerMillion: 0.35,
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    provider: "gemini",
+    providerLabel: "Google Gemini",
+    apiModel: "gemini-3.5-flash-lite",
+    name: "Gemini 3.5 Flash-Lite",
+    usdPerMillion: 0.12,
+  },
   {
     id: "claude-sonnet",
-    cli: "Claude Code",
+    provider: "claude",
+    providerLabel: "Anthropic Claude",
+    apiModel: "claude-sonnet-4-20250514",
     name: "Claude Sonnet",
-    desc: "Équilibre vitesse & précision d'actions",
-    tag: "Recommandé",
+    usdPerMillion: 6.0,
   },
   {
     id: "claude-opus",
-    cli: "Claude Code",
+    provider: "claude",
+    providerLabel: "Anthropic Claude",
+    apiModel: "claude-opus-4-20250514",
     name: "Claude Opus",
-    desc: "Tâches multi-étapes complexes",
-    tag: "Avancé",
+    usdPerMillion: 25.0,
   },
   {
-    id: "gemini-pro",
-    cli: "Gemini CLI",
-    name: "Gemini 2.5 Pro",
-    desc: "Contexte long & raisonnement rapide",
-    tag: "Rapide",
+    id: "openai-gpt41",
+    provider: "openai",
+    providerLabel: "OpenAI / Codex",
+    apiModel: "gpt-4.1",
+    name: "GPT-4.1 / Codex",
+    usdPerMillion: 4.0,
   },
   {
-    id: "gemini-flash",
-    cli: "Gemini CLI",
-    name: "Gemini Flash",
-    desc: "Latence minimale, coût ultra-bas",
-    tag: "Éco",
+    id: "deepseek-chat",
+    provider: "deepseek",
+    providerLabel: "DeepSeek",
+    apiModel: "deepseek-chat",
+    name: "DeepSeek V3",
+    usdPerMillion: 0.4,
   },
   {
-    id: "codex-cli",
-    cli: "Codex CLI",
-    name: "Codex",
-    desc: "Optimisé terminal, code et fichiers",
-    tag: "Code",
+    id: "mistral-large",
+    provider: "mistral",
+    providerLabel: "Mistral AI",
+    apiModel: "mistral-large-latest",
+    name: "Mistral Large",
+    usdPerMillion: 3.0,
   },
   {
-    id: "local-ollama",
-    cli: "Local (Ollama)",
+    id: "openrouter-auto",
+    provider: "openrouter",
+    providerLabel: "OpenRouter",
+    apiModel: "openrouter/auto",
+    name: "OpenRouter Auto",
+    usdPerMillion: 1.5,
+  },
+  {
+    id: "ollama-local",
+    provider: "ollama",
+    providerLabel: "Ollama (Local)",
+    apiModel: "qwen2.5:7b",
     name: "Qwen / Llama Local",
-    desc: "100 % hors-ligne sur ta machine",
-    tag: "Local",
+    usdPerMillion: 0,
   },
 ];
 
-const PROMPT_SUGGESTIONS = [
-  "Ouvre Notepad et écris une note",
-  "Vérifie les fichiers dans Téléchargements",
-  "Ouvre GitHub et affiche mes Pull Requests",
+const ACCENT_PRESETS: Array<{ id: string; hex: string | null; label: string }> = [
+  { id: "mono", hex: null, label: "Mono" },
+  { id: "indigo", hex: "#2563eb", label: "Indigo" },
+  { id: "emerald", hex: "#059669", label: "Emerald" },
+  { id: "graphite", hex: "#475569", label: "Graphite" },
+  { id: "coral", hex: "#e11d48", label: "Coral" },
+  { id: "amber", hex: "#d97706", label: "Amber" },
+];
+
+const SCOPES: PermissionScope[] = [
+  "read_ui_tree",
+  "mouse_keyboard",
+  "launch_app",
+  "manage_desktop",
+  "filesystem",
 ];
 
 const MOCK_SCENARIO: Array<{ tool: string; summary: string; tokens: number }> = [
-  { tool: "get_ui_tree", summary: "Lecture arbre UI · Notepad (4 éléments)", tokens: 62 },
-  { tool: "click_element", summary: "Curseur → Champ « Éditeur de texte »", tokens: 18 },
-  { tool: "type_text", summary: "Saisie · « Bonjour depuis le CLI »", tokens: 24 },
-  { tool: "click_element", summary: "Curseur → Bouton « Enregistrer »", tokens: 16 },
-  { tool: "get_ui_tree", summary: "Delta UI · + « Fichier enregistré »", tokens: 21 },
+  { tool: "get_ui_tree", summary: "UI Tree · Notepad (4 nodes)", tokens: 62 },
+  { tool: "click_element", summary: "Cursor → [1] Text Editor", tokens: 18 },
+  { tool: "type_text", summary: "Keyboard · « Hello from CLI »", tokens: 24 },
+  { tool: "click_element", summary: "Cursor → [2] Save", tokens: 16 },
+  { tool: "get_ui_tree", summary: "UI Delta · + [3] Saved", tokens: 21 },
 ];
 
+function todayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function emptyUsageByProvider(): Record<ProviderId, ProviderUsage> {
+  return {
+    gemini: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    claude: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    openai: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    deepseek: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    mistral: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    openrouter: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+    ollama: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedUsd: 0 },
+  };
+}
+
+function loadApiKeys(): Record<ProviderId, string> {
+  const defaults: Record<ProviderId, string> = {
+    gemini: "",
+    claude: "",
+    openai: "",
+    deepseek: "",
+    mistral: "",
+    openrouter: "",
+    ollama: "http://127.0.0.1:11434",
+  };
+  try {
+    const raw = localStorage.getItem("noname_api_keys");
+    if (raw) return { ...defaults, ...JSON.parse(raw) };
+  } catch {
+    // ignore
+  }
+  return defaults;
+}
+
+function loadUsageStore(): UsageStore {
+  const fresh: UsageStore = {
+    date: todayKey(),
+    dailyTokenLimit: 100_000,
+    maxActionsPerPrompt: 25,
+    hardStopOnLimit: true,
+    byProvider: emptyUsageByProvider(),
+  };
+  try {
+    const raw = localStorage.getItem("noname_usage");
+    if (raw) {
+      const parsed = JSON.parse(raw) as UsageStore;
+      if (parsed.date === todayKey()) {
+        return {
+          ...fresh,
+          ...parsed,
+          byProvider: { ...emptyUsageByProvider(), ...parsed.byProvider },
+        };
+      }
+      return {
+        ...fresh,
+        dailyTokenLimit: parsed.dailyTokenLimit ?? fresh.dailyTokenLimit,
+        maxActionsPerPrompt: parsed.maxActionsPerPrompt ?? fresh.maxActionsPerPrompt,
+        hardStopOnLimit: parsed.hardStopOnLimit ?? fresh.hardStopOnLimit,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return fresh;
+}
+
 const savedTheme = localStorage.getItem("noname_theme");
+const savedLocale = localStorage.getItem("noname_lang");
+const savedAccent = localStorage.getItem("noname_accent");
+const onboardingDone = localStorage.getItem("noname_onboarding_done") === "1";
+
 let theme: "dark" | "light" = savedTheme === "dark" ? "dark" : "light";
-let activeTab: TabId = "prompt";
+let locale: Locale = savedLocale === "en" || savedLocale === "zh" ? savedLocale : "fr";
+let accentColor: string | null = savedAccent && savedAccent !== "mono" ? savedAccent : null;
+let apiKeys: Record<ProviderId, string> = loadApiKeys();
+let visibleKeyFields: Partial<Record<ProviderId, boolean>> = {};
+let usageStore: UsageStore = loadUsageStore();
+
+let activeTab: TabId = "settings";
 let agentState: AgentState = "ready";
 let controlMode: ControlMode = "supervised";
-let selectedModelId: string = MODELS[0].id;
+let selectedModelId: string = MODELS[0].id; // Gemini 3.6 Flash par défaut !
 let modelMenuOpen = false;
+let overlayVisible = false;
+let desktopSessionOpen = false;
+let demoRunning = false;
+let sendingPrompt = false;
+let copiedKey: string | null = null;
+let toastMessage: string | null = null;
+let onboardingStep: number | null = onboardingDone ? null : 1;
+let pendingPermission: PermissionReqEvent | null = null;
+let pendingPromptCallback: (() => void) | null = null;
+
+let policies: Record<PermissionScope, ScopePolicy> = {
+  read_ui_tree: "session",
+  mouse_keyboard: "ask",
+  launch_app: "ask",
+  manage_desktop: "ask",
+  filesystem: "deny",
+};
+
+let lastCursorPos: { x: number; y: number; label: string } = { x: 0, y: 0, label: "" };
 let draftPrompt = "";
 let stepCursor = 0;
 let msgSeq = 1;
 let logs: ActionLogEvent[] = [];
+let auditLog: PermissionAuditEntry[] = [];
 let messages: ChatMessage[] = [];
-let runtimeInfo: AppStatus = { platform: "macos", mcp_mode: "MCP local" };
+let runtimeInfo: AppStatus = {
+  platform: "macos",
+  mcp_mode: "MCP local",
+  ipc_endpoint: "ws://127.0.0.1:47890",
+  ipc_connected: false,
+  emergency_shortcut: "Ctrl+Alt+Esc",
+};
 
 const ICONS = {
   brand: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l7.07 17 2.51-7.39L21 11.07z"/></svg>`,
@@ -108,7 +311,9 @@ const ICONS = {
   activity: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
   desktop: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,
   shield: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+  gauge: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>`,
   terminal: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+  settings: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
   play: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
   pause: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`,
   stop: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>`,
@@ -119,6 +324,51 @@ const ICONS = {
   moon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
 };
 
+function t() {
+  return TRANSLATIONS[locale];
+}
+
+function saveApiKeys(): void {
+  localStorage.setItem("noname_api_keys", JSON.stringify(apiKeys));
+}
+
+function saveUsage(): void {
+  localStorage.setItem("noname_usage", JSON.stringify(usageStore));
+}
+
+function applyAccentColor(): void {
+  const root = document.documentElement;
+  if (!accentColor) {
+    root.style.removeProperty("--accent-btn-bg");
+    root.style.removeProperty("--accent-btn-text");
+    root.style.removeProperty("--accent-btn-hover");
+    return;
+  }
+  const hex = accentColor.replace("#", "");
+  const r = parseInt(hex.slice(0, 2), 16) || 0;
+  const g = parseInt(hex.slice(2, 4), 16) || 0;
+  const b = parseInt(hex.slice(4, 6), 16) || 0;
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const textCol = luminance > 0.62 ? "#111113" : "#ffffff";
+  const darken = (v: number) => Math.max(0, Math.round(v * 0.86));
+  const hoverHex = `rgb(${darken(r)}, ${darken(g)}, ${darken(b)})`;
+
+  root.style.setProperty("--accent-btn-bg", accentColor);
+  root.style.setProperty("--accent-btn-text", textCol);
+  root.style.setProperty("--accent-btn-hover", hoverHex);
+}
+
+function showToast(msg: string): void {
+  toastMessage = msg;
+  render();
+  setTimeout(() => {
+    if (toastMessage === msg) {
+      toastMessage = null;
+      render();
+    }
+  }, 3200);
+}
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, "&amp;")
@@ -127,16 +377,57 @@ function escapeHtml(raw: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function getSelectedModel(): ModelOption {
+function getSelectedModel(): ModelMeta {
   return MODELS.find((m) => m.id === selectedModelId) ?? MODELS[0];
 }
 
+function isProviderConfigured(provider: ProviderId): boolean {
+  if (provider === "ollama") return Boolean(apiKeys.ollama.trim());
+  return Boolean(apiKeys[provider]?.trim());
+}
+
+function totalTokensToday(): number {
+  return Object.values(usageStore.byProvider).reduce((sum, p) => sum + p.totalTokens, 0);
+}
+
+function totalCallsToday(): number {
+  return Object.values(usageStore.byProvider).reduce((sum, p) => sum + p.calls, 0);
+}
+
+function totalCostToday(): number {
+  return Object.values(usageStore.byProvider).reduce((sum, p) => sum + p.estimatedUsd, 0);
+}
+
+function recordUsage(model: ModelMeta, inputTok: number, outputTok: number): void {
+  const total = inputTok + outputTok;
+  const entry = usageStore.byProvider[model.provider];
+  entry.calls += 1;
+  entry.inputTokens += inputTok;
+  entry.outputTokens += outputTok;
+  entry.totalTokens += total;
+  entry.estimatedUsd += (total / 1_000_000) * model.usdPerMillion;
+  saveUsage();
+}
+
 function formatTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString("fr-FR", {
+  const intlLocale = locale === "zh" ? "zh-CN" : locale === "en" ? "en-US" : "fr-FR";
+  return new Date(ts).toLocaleTimeString(intlLocale, {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
+    hour12: false,
   });
+}
+
+function formatNumber(n: number): string {
+  const intlLocale = locale === "zh" ? "zh-CN" : locale === "en" ? "en-US" : "fr-FR";
+  return n.toLocaleString(intlLocale);
+}
+
+function formatUsd(amount: number): string {
+  if (amount === 0) return "$0.00";
+  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  return `$${amount.toFixed(2)}`;
 }
 
 function pushActionLog(tool: string, summary: string, tokens: number): void {
@@ -154,9 +445,137 @@ function pushActionLog(tool: string, summary: string, tokens: number): void {
   ];
 }
 
+function resolvePermission(granted: boolean, remember: boolean): void {
+  if (!pendingPermission) return;
+  const req = pendingPermission;
+  pendingPermission = null;
+
+  if (granted && remember) {
+    policies[req.scope] = "session";
+  }
+
+  auditLog = [
+    {
+      timestamp: Date.now(),
+      scope: req.scope,
+      tool_name: req.tool_name,
+      description: req.description,
+      decision: !granted ? "denied" : remember ? "session" : "once",
+    },
+    ...auditLog,
+  ];
+
+  void invoke("send_permission_decision", {
+    requestId: req.request_id,
+    granted,
+    rememberForSession: remember,
+  }).catch(() => {});
+
+  const cb = pendingPromptCallback;
+  pendingPromptCallback = null;
+  if (granted && cb) {
+    cb();
+  }
+  render();
+}
+
+async function executePromptWithModel(text: string, model: ModelMeta): Promise<void> {
+  const dict = t();
+  const hasKey = model.provider === "ollama" ? Boolean(apiKeys.ollama.trim()) : Boolean(apiKeys[model.provider].trim());
+
+  if (hasKey) {
+    sendingPrompt = true;
+    render();
+    try {
+      const resp = await invoke<AiPromptResponse>("send_ai_prompt", {
+        request: {
+          provider: model.provider,
+          model: model.apiModel,
+          api_key: apiKeys[model.provider],
+          base_url: model.provider === "ollama" ? apiKeys.ollama : null,
+          prompt: text,
+          system_prompt:
+            "Tu es l'agent desktop NoNameProject. Réponds de façon concise et propose un plan d'actions MCP minimal (get_ui_tree, click_element, type_text, press_hotkey, launch_app) sans jamais utiliser de captures d'écran.",
+        },
+      });
+      recordUsage(model, resp.input_tokens, resp.output_tokens);
+      pushActionLog("ai_prompt", `${model.name} · ${text.slice(0, 40)}`, resp.total_tokens);
+      messages = [
+        ...messages,
+        {
+          id: msgSeq++,
+          role: "assistant",
+          text: resp.text || "(Réponse vide)",
+          timestamp: Date.now(),
+          modelLabel: `${model.providerLabel} · ${model.name}`,
+          isLive: true,
+          traces: [
+            { tool: "in", tokens: resp.input_tokens },
+            { tool: "out", tokens: resp.output_tokens },
+          ],
+        },
+      ];
+    } catch (err) {
+      messages = [
+        ...messages,
+        {
+          id: msgSeq++,
+          role: "assistant",
+          text: String(err),
+          timestamp: Date.now(),
+          modelLabel: `${model.providerLabel} · Error`,
+        },
+      ];
+    } finally {
+      sendingPrompt = false;
+      render();
+      const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+      if (thread) thread.scrollTop = thread.scrollHeight;
+    }
+    return;
+  }
+
+  // Fallback simulation propre si aucune clé API n'est renseignée
+  const traces = [
+    { tool: "get_ui_tree", tokens: 58 },
+    { tool: "click_element", tokens: 18 },
+    { tool: "get_ui_tree (delta)", tokens: 19 },
+  ];
+  recordUsage(model, 58, 37);
+  pushActionLog("get_ui_tree", `${model.name} · UI tree`, 58);
+  pushActionLog("click_element", text.slice(0, 46), 18);
+
+  const modeNote =
+    controlMode === "supervised"
+      ? dict.prompt.modeSupervisedNote
+      : dict.prompt.modeAutonomousNote;
+
+  messages = [
+    ...messages,
+    {
+      id: msgSeq++,
+      role: "assistant",
+      text: `${dict.prompt.planPrefix(model.providerLabel, model.name)} ${modeNote}`,
+      timestamp: Date.now(),
+      modelLabel: `${model.providerLabel} · ${model.name}`,
+      isLive: false,
+      traces,
+    },
+  ];
+  render();
+  const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+  if (thread) thread.scrollTop = thread.scrollHeight;
+}
+
 function submitPrompt(rawText: string): void {
   const text = rawText.trim();
-  if (!text) return;
+  if (!text || sendingPrompt) return;
+
+  const dict = t();
+  if (usageStore.hardStopOnLimit && totalTokensToday() >= usageStore.dailyTokenLimit) {
+    showToast(dict.prompt.quotaBlocked);
+    return;
+  }
 
   const model = getSelectedModel();
   const now = Date.now();
@@ -164,73 +583,115 @@ function submitPrompt(rawText: string): void {
   modelMenuOpen = false;
   draftPrompt = "";
 
-  messages = [
-    ...messages,
-    {
-      id: msgSeq++,
-      role: "user",
-      text,
-      timestamp: now,
-    },
-  ];
+  messages = [...messages, { id: msgSeq++, role: "user", text, timestamp: now }];
 
-  // Simulation d'exécution MCP (branchée sur le vrai CLI en SYNC 1)
-  const traces = [
-    { tool: "get_ui_tree", tokens: 58 },
-    { tool: "click_element", tokens: 18 },
-    { tool: "get_ui_tree (delta)", tokens: 19 },
-  ];
-  pushActionLog("get_ui_tree", `Prompt via ${model.name} · lecture arbre UI`, 58);
-  pushActionLog("click_element", `Exécution « ${text.slice(0, 42)} »`, 18);
+  const runAction = () => {
+    void executePromptWithModel(text, model);
+  };
 
-  const modeNote =
-    controlMode === "supervised"
-      ? "Demande d'accès prête avant exécution système."
-      : "Exécution autonome sur le bureau dédié.";
-
-  messages = [
-    ...messages,
-    {
-      id: msgSeq++,
-      role: "assistant",
-      text: `Plan préparé avec ${model.cli} (${model.name}) sans capture d'écran — 95 tokens estimés au lieu de ~1 500. ${modeNote}`,
-      timestamp: now + 1,
-      modelLabel: `${model.cli} · ${model.name}`,
-      traces,
-    },
-  ];
-
-  render();
-  const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
-  if (thread) {
-    thread.scrollTop = thread.scrollHeight;
+  if (controlMode === "supervised" && policies.mouse_keyboard === "ask") {
+    pendingPromptCallback = runAction;
+    pendingPermission = {
+      type: "permission_request",
+      request_id: `local-${now}`,
+      scope: "mouse_keyboard",
+      tool_name: "click_element / type_text",
+      description: text,
+    };
+    render();
+    return;
   }
+
+  runAction();
+}
+
+function cliSnippets(): Array<{ key: string; title: string; code: string }> {
+  const binPath =
+    runtimeInfo.platform === "windows"
+      ? "C:\\\\NoNameProject\\\\target\\\\release\\\\noname-mcp-server.exe"
+      : "/Users/idrissa/.gemini/antigravity/scratch/NoNameProject/target/release/noname-mcp-server";
+
+  return [
+    {
+      key: "gemini",
+      title: "Gemini CLI",
+      code: JSON.stringify(
+        { mcpServers: { "noname-desktop": { command: binPath, args: [] } } },
+        null,
+        2
+      ),
+    },
+    {
+      key: "claude",
+      title: "Claude Code",
+      code: `claude mcp add noname-desktop -- ${binPath}`,
+    },
+    {
+      key: "codex",
+      title: "Codex CLI",
+      code: `[mcp_servers.noname-desktop]\ncommand = "${binPath}"\nargs = []`,
+    },
+    {
+      key: "generic",
+      title: "MCP JSON",
+      code: JSON.stringify(
+        { name: "noname-desktop", transport: "stdio", command: binPath, args: ["--mock"] },
+        null,
+        2
+      ),
+    },
+  ];
+}
+
+function exportLogsAsJson(): void {
+  const payload = JSON.stringify(
+    {
+      exported_at: new Date().toISOString(),
+      platform: runtimeInfo.platform,
+      usage_today: usageStore,
+      actions: logs,
+      permission_audit: auditLog,
+    },
+    null,
+    2
+  );
+  const blob = new Blob([payload], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `noname-session-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 function renderModelPopover(): string {
   if (!modelMenuOpen) return "";
-  const providers = Array.from(new Set(MODELS.map((m) => m.cli)));
+  const dict = t();
+  const groups = Array.from(new Set(MODELS.map((m) => m.providerLabel)));
   return `
-    <div class="model-popover" id="model-popover">
-      ${providers
-        .map((provider) => {
-          const items = MODELS.filter((m) => m.cli === provider);
+    <div class="model-popover" id="model-popover" style="max-height: 360px; overflow-y: auto;">
+      ${groups
+        .map((group) => {
+          const items = MODELS.filter((m) => m.providerLabel === group);
           return `
-            <div class="popover-group">${provider}</div>
+            <div class="popover-group">${group}</div>
             ${items
-              .map(
-                (m) => `
+              .map((m) => {
+                const meta = dict.prompt.models[m.id];
+                const ready = isProviderConfigured(m.provider);
+                return `
               <button class="model-option ${m.id === selectedModelId ? "selected" : ""}" data-model-id="${m.id}">
                 <div>
                   <div class="model-opt-name">${m.name}</div>
-                  <div class="model-opt-desc">${m.desc}</div>
+                  <div class="model-opt-desc">${meta.desc}</div>
                 </div>
                 <div class="model-opt-right">
-                  <span class="model-tag">${m.tag}</span>
+                  ${ready ? `<span class="status-dot" title="API ready"></span>` : ""}
+                  <span class="model-tag">${meta.tag}</span>
                   ${m.id === selectedModelId ? ICONS.check : ""}
                 </div>
-              </button>`
-              )
+              </button>`;
+              })
               .join("")}
           `;
         })
@@ -240,19 +701,22 @@ function renderModelPopover(): string {
 }
 
 function renderPromptPage(): string {
+  const dict = t();
   const model = getSelectedModel();
+  const ready = isProviderConfigured(model.provider);
+
   return `
     <div class="prompt-shell">
       <div class="prompt-topbar">
         <div class="header-title">
-          <h1>Prompt</h1>
+          <h1>${dict.prompt.title}</h1>
         </div>
         <div class="actions-bar">
           <div class="segmented" role="tablist">
-            <button class="seg-btn ${controlMode === "supervised" ? "active" : ""}" data-mode="supervised">Supervisé</button>
-            <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">Autonome</button>
+            <button class="seg-btn ${controlMode === "supervised" ? "active" : ""}" data-mode="supervised">${dict.prompt.supervised}</button>
+            <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">${dict.prompt.autonomous}</button>
           </div>
-          ${messages.length > 0 ? `<button id="btn-new-chat" class="text-btn">Nouveau</button>` : ""}
+          ${messages.length > 0 ? `<button id="btn-new-chat" class="text-btn">${dict.prompt.newChat}</button>` : ""}
         </div>
       </div>
 
@@ -262,13 +726,21 @@ function renderPromptPage(): string {
             ? `
           <div class="prompt-welcome">
             <div class="empty-icon">${ICONS.brand}</div>
-            <div class="welcome-title">Que doit faire l'IA sur ton bureau ?</div>
-            <p class="welcome-sub">Choisis ton CLI et ton modèle ci-dessous. Chaque action passe par l'arbre UI structuré sans capture d'écran.</p>
+            <div class="welcome-title">${dict.prompt.welcomeTitle}</div>
+            <p class="welcome-sub">${dict.prompt.welcomeSub}</p>
             <div class="suggestions">
-              ${PROMPT_SUGGESTIONS.map(
-                (s) => `<button class="suggestion-chip" data-suggestion="${escapeHtml(s)}">${escapeHtml(s)}</button>`
-              ).join("")}
+              ${dict.prompt.suggestions
+                .map(
+                  (s) =>
+                    `<button class="suggestion-chip" data-suggestion="${escapeHtml(s)}">${escapeHtml(s)}</button>`
+                )
+                .join("")}
             </div>
+            ${
+              !ready
+                ? `<button id="btn-goto-keys" class="text-btn" style="margin-top: 6px;">${dict.prompt.addKeyHint} →</button>`
+                : ""
+            }
           </div>`
             : messages
                 .map(
@@ -280,14 +752,14 @@ function renderPromptPage(): string {
                     msg.traces
                       ? `<div class="trace-list">
                           ${msg.traces
-                            .map((t) => `<span class="trace-chip">${t.tool} · ${t.tokens} tok</span>`)
+                            .map((tr) => `<span class="trace-chip">${tr.tool} · ${tr.tokens} tok</span>`)
                             .join("")}
                         </div>`
                       : ""
                   }
                 </div>
                 <div class="msg-meta">
-                  <span>${msg.modelLabel ?? "Toi"}</span>
+                  <span>${msg.modelLabel ?? dict.prompt.you}</span>
                   <span>·</span>
                   <span>${formatTime(msg.timestamp)}</span>
                 </div>
@@ -304,18 +776,19 @@ function renderPromptPage(): string {
             id="prompt-input"
             class="composer-input"
             rows="1"
-            placeholder="Demande une action à exécuter sur le bureau..."
+            placeholder="${escapeHtml(dict.prompt.placeholder)}"
           >${escapeHtml(draftPrompt)}</textarea>
           <div class="composer-footer">
             <div class="composer-left">
               <button id="btn-model-trigger" class="model-trigger" type="button">
+                ${ready ? `<span class="status-dot"></span>` : ""}
                 <span>${model.name}</span>
-                <span class="model-provider-tag">· ${model.cli}</span>
+                <span class="model-provider-tag">· ${model.providerLabel}</span>
                 ${ICONS.chevron}
               </button>
-              <span class="mcp-pill">MCP · Sans screenshot</span>
+              <span class="mcp-pill">${ready ? dict.prompt.liveModeBadge : dict.prompt.simModeBadge}</span>
             </div>
-            <button id="btn-send-prompt" class="send-btn" type="button" ${draftPrompt.trim() ? "" : "disabled"} title="Envoyer">
+            <button id="btn-send-prompt" class="send-btn" type="button" ${draftPrompt.trim() && !sendingPrompt ? "" : "disabled"} title="${sendingPrompt ? dict.prompt.sending : dict.prompt.send}">
               ${ICONS.arrowUp}
             </button>
           </div>
@@ -326,6 +799,7 @@ function renderPromptPage(): string {
 }
 
 function renderActivityPage(): string {
+  const dict = t();
   const totalUsed = logs.reduce((acc, item) => acc + item.estimated_tokens, 0);
   const totalSaved = logs.reduce((acc, item) => acc + item.estimated_tokens_saved, 0);
   const savingsPct =
@@ -334,44 +808,44 @@ function renderActivityPage(): string {
   return `
     <header class="header">
       <div class="header-title">
-        <h1>Activité</h1>
-        <p>Pilotage par arbre UI structuré · zéro capture d'écran</p>
+        <h1>${dict.activity.title}</h1>
+        <p>${dict.activity.subtitle}</p>
       </div>
       <div class="actions-bar">
         <button id="btn-simulate" class="btn btn-primary">
           ${ICONS.play}
-          <span>Simuler</span>
+          <span>${dict.activity.simulate}</span>
         </button>
         <button id="btn-pause" class="btn">
           ${agentState === "paused" ? ICONS.play : ICONS.pause}
-          <span>${agentState === "paused" ? "Reprendre" : "Pause"}</span>
+          <span>${agentState === "paused" ? dict.activity.resume : dict.activity.pause}</span>
         </button>
         <button id="btn-stop" class="btn btn-danger ${agentState === "stopped" ? "is-stopped" : ""}">
           ${ICONS.stop}
-          <span>Stop</span>
+          <span>${dict.activity.stop}</span>
         </button>
       </div>
     </header>
 
     <section class="metrics">
       <div class="metric-card">
-        <div class="metric-head"><span>Actions</span></div>
+        <div class="metric-head"><span>${dict.activity.actions}</span></div>
         <div class="metric-value">${logs.length}</div>
-        <div class="metric-foot"><span>Session en cours</span></div>
+        <div class="metric-foot"><span>${dict.activity.currentSession}</span></div>
       </div>
 
       <div class="metric-card">
-        <div class="metric-head"><span>Tokens utilisés</span></div>
-        <div class="metric-value">${totalUsed}</div>
-        <div class="metric-foot"><span>Arbre compact + Delta</span></div>
+        <div class="metric-head"><span>${dict.activity.tokensUsed}</span></div>
+        <div class="metric-value">${formatNumber(totalUsed)}</div>
+        <div class="metric-foot"><span>${dict.activity.compactDelta}</span></div>
       </div>
 
       <div class="metric-card">
         <div class="metric-head">
-          <span>Économie</span>
+          <span>${dict.activity.savings}</span>
           <span class="metric-delta">${savingsPct > 0 ? `−${savingsPct}%` : "—"}</span>
         </div>
-        <div class="metric-value">${totalSaved.toLocaleString("fr-FR")}</div>
+        <div class="metric-value">${formatNumber(totalSaved)}</div>
         <div class="meter-track">
           <div class="meter-fill" style="width: ${savingsPct}%"></div>
         </div>
@@ -380,16 +854,19 @@ function renderActivityPage(): string {
 
     <section class="surface-card">
       <div class="card-header">
-        <span class="card-title">Flux d'exécution</span>
-        ${logs.length > 0 ? `<button id="btn-clear" class="text-btn">Effacer</button>` : ""}
+        <span class="card-title">${dict.activity.feedTitle}</span>
+        <div class="actions-bar">
+          ${logs.length > 0 ? `<button id="btn-export-logs" class="text-btn">${dict.activity.exportJson}</button>` : ""}
+          ${logs.length > 0 ? `<button id="btn-clear" class="text-btn">${dict.activity.clear}</button>` : ""}
+        </div>
       </div>
       ${
         logs.length === 0
           ? `
         <div class="empty-state">
           <div class="empty-icon">${ICONS.brand}</div>
-          <div class="empty-title">Prêt à recevoir un CLI</div>
-          <p class="empty-sub">Clique sur <strong>Simuler</strong> ou envoie une instruction dans l'onglet <strong>Prompt</strong>.</p>
+          <div class="empty-title">${dict.activity.emptyTitle}</div>
+          <p class="empty-sub">${dict.activity.emptySub}</p>
         </div>`
           : `
         <ul class="feed">
@@ -410,41 +887,627 @@ function renderActivityPage(): string {
   `;
 }
 
-function renderMainContent(): string {
-  if (activeTab === "prompt") return renderPromptPage();
-  if (activeTab === "activity") return renderActivityPage();
-
-  const copy: Record<Exclude<TabId, "prompt" | "activity">, { title: string; stage: string; desc: string }> = {
-    desktop: {
-      title: "Bureau IA",
-      stage: "Étape B2 & B5",
-      desc: "Contrôle du curseur visible par-dessus l'écran et gestion de l'espace dédié de l'IA.",
-    },
-    permissions: {
-      title: "Permissions & Sécurité",
-      stage: "Étape B3",
-      desc: "Validation explicite avant chaque accès sensible et raccourci d'arrêt d'urgence Ctrl+Alt+Esc.",
-    },
-    cli: {
-      title: "Connecter un CLI",
-      stage: "Étape B4",
-      desc: "Configuration MCP en un clic pour Claude Code, Gemini CLI et Codex.",
-    },
-  };
-  const info = copy[activeTab];
+function renderDesktopPage(): string {
+  const dict = t();
+  const displayLabel = lastCursorPos.label || dict.desktop.waiting;
   return `
     <header class="header">
       <div class="header-title">
-        <h1>${info.title}</h1>
-        <p>${info.stage}</p>
+        <h1>${dict.desktop.title}</h1>
+        <p>${dict.desktop.subtitle}</p>
+      </div>
+      <div class="actions-bar">
+        <button id="btn-run-cursor-demo" class="btn btn-primary" ${demoRunning ? "disabled" : ""}>
+          ${ICONS.play}
+          <span>${demoRunning ? dict.desktop.demoRunning : dict.desktop.testCursor}</span>
+        </button>
+        <button id="btn-hide-overlay" class="btn">
+          <span>${overlayVisible ? dict.desktop.hide : dict.desktop.show}</span>
+        </button>
       </div>
     </header>
-    <section class="placeholder-view">
-      <div class="empty-icon">${ICONS.brand}</div>
-      <div class="empty-title">Module prévu à l'étape suivante</div>
-      <p class="empty-sub">${info.desc}</p>
+
+    <section class="metrics">
+      <div class="metric-card">
+        <div class="metric-head"><span>${dict.desktop.overlayCard}</span></div>
+        <div class="metric-value">${overlayVisible ? dict.desktop.active : dict.desktop.hidden}</div>
+        <div class="metric-foot"><span>${dict.desktop.mouseFree}</span></div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-head"><span>${dict.desktop.cursorPos}</span></div>
+        <div class="metric-value">${lastCursorPos.x > 0 ? `${lastCursorPos.x}, ${lastCursorPos.y}` : "—"}</div>
+        <div class="metric-foot"><span>${dict.desktop.localCoords}</span></div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-head"><span>${dict.desktop.lastAction}</span></div>
+        <div class="metric-value" style="font-size: 16px; line-height: 1.35;">${escapeHtml(displayLabel)}</div>
+        <div class="metric-foot"><span>${dict.desktop.realtimeIpc}</span></div>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.desktop.sessionTitle}</span>
+        <button id="btn-toggle-desktop-session" class="btn ${desktopSessionOpen ? "" : "btn-primary"}">
+          <span>${desktopSessionOpen ? dict.desktop.closeDesktop : dict.desktop.createDesktop}</span>
+        </button>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${desktopSessionOpen ? dict.desktop.desktopCreated : dict.desktop.desktopIdle}</div>
+          <div class="toggle-desc">${dict.desktop.desktopDesc}</div>
+        </div>
+        <span class="nav-badge">${desktopSessionOpen ? dict.desktop.active : dict.desktop.waiting}</span>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.desktop.controlsTitle}</span>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.desktop.visibleTitle}</div>
+          <div class="toggle-desc">${dict.desktop.visibleDesc}</div>
+        </div>
+        <button id="switch-overlay" class="switch ${overlayVisible ? "on" : ""}" aria-label="${dict.desktop.visibleTitle}"></button>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.desktop.clickThroughTitle}</div>
+          <div class="toggle-desc">${dict.desktop.clickThroughDesc}</div>
+        </div>
+        <span class="nav-badge">${dict.desktop.alwaysOn}</span>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.desktop.syncTitle}</div>
+          <div class="toggle-desc">${dict.desktop.syncDesc}</div>
+        </div>
+        <span class="nav-badge">${runtimeInfo.ipc_connected ? dict.desktop.connectedBadge : dict.desktop.waitingBridgeBadge}</span>
+      </div>
     </section>
   `;
+}
+
+function renderPermissionsPage(): string {
+  const dict = t();
+  return `
+    <header class="header">
+      <div class="header-title">
+        <h1>${dict.permissions.title}</h1>
+        <p>${dict.permissions.subtitle}</p>
+      </div>
+      <div class="actions-bar">
+        <button id="btn-test-permission" class="btn btn-primary">
+          ${ICONS.shield}
+          <span>${dict.permissions.testPrompt}</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.permissions.shortcutCard}</div>
+          <div class="toggle-desc">${dict.permissions.shortcutSub}</div>
+        </div>
+        <span class="kbd">${runtimeInfo.emergency_shortcut}</span>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.permissions.policySection}</span>
+      </div>
+      ${SCOPES.map((scope) => {
+        const meta = dict.permissions.scopes[scope];
+        const current = policies[scope];
+        return `
+          <div class="toggle-row">
+            <div>
+              <div class="toggle-title">${meta.title}</div>
+              <div class="toggle-desc">${meta.desc}</div>
+            </div>
+            <div class="segmented">
+              <button class="seg-btn ${current === "ask" ? "active" : ""}" data-scope="${scope}" data-policy="ask">${dict.permissions.ask}</button>
+              <button class="seg-btn ${current === "session" ? "active" : ""}" data-scope="${scope}" data-policy="session">${dict.permissions.session}</button>
+              <button class="seg-btn ${current === "deny" ? "active" : ""}" data-scope="${scope}" data-policy="deny">${dict.permissions.deny}</button>
+            </div>
+          </div>`;
+      }).join("")}
+    </section>
+
+    <section class="surface-card" style="min-height: 150px;">
+      <div class="card-header">
+        <span class="card-title">${dict.permissions.auditTitle}</span>
+      </div>
+      ${
+        auditLog.length === 0
+          ? `<div class="empty-state"><p class="empty-sub">${dict.permissions.auditEmpty}</p></div>`
+          : `<ul class="feed">
+              ${auditLog
+                .map((entry) => {
+                  const decisionLabel =
+                    entry.decision === "once"
+                      ? dict.permissions.grantedOnce
+                      : entry.decision === "session"
+                      ? dict.permissions.grantedSession
+                      : dict.permissions.denied;
+                  return `
+                  <li class="feed-row">
+                    <span class="feed-time">${formatTime(entry.timestamp)}</span>
+                    <span class="feed-tag">${entry.scope}</span>
+                    <span class="feed-desc">${escapeHtml(entry.description)}</span>
+                    <span class="feed-tok">${decisionLabel}</span>
+                  </li>`;
+                })
+                .join("")}
+            </ul>`
+      }
+    </section>
+  `;
+}
+
+function renderUsagePage(): string {
+  const dict = t();
+  const used = totalTokensToday();
+  const calls = totalCallsToday();
+  const cost = totalCostToday();
+  const quotaPct = Math.min(100, Math.round((used / Math.max(1, usageStore.dailyTokenLimit)) * 100));
+  const screenshotBaselineUsd = (calls * 1500 * 3.0) / 1_000_000;
+  const savedUsd = Math.max(0, screenshotBaselineUsd - cost);
+
+  const limitPresets = [50_000, 100_000, 250_000, 1_000_000];
+  const actionPresets = [10, 25, 50];
+
+  return `
+    <header class="header">
+      <div class="header-title">
+        <h1>${dict.usage.title}</h1>
+        <p>${dict.usage.subtitle}</p>
+      </div>
+      <div class="actions-bar">
+        <button id="btn-reset-usage" class="btn">${dict.usage.resetBtn}</button>
+      </div>
+    </header>
+
+    <section class="metrics">
+      <div class="metric-card">
+        <div class="metric-head">
+          <span>${dict.usage.tokensToday}</span>
+          <span class="metric-delta">${quotaPct}%</span>
+        </div>
+        <div class="metric-value">${formatNumber(used)}</div>
+        <div class="meter-track"><div class="meter-fill" style="width: ${quotaPct}%"></div></div>
+        <div class="metric-foot"><span>${dict.usage.quotaOf(formatNumber(usageStore.dailyTokenLimit))}</span></div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-head"><span>${dict.usage.estCost}</span></div>
+        <div class="metric-value">${formatUsd(cost)}</div>
+        <div class="metric-foot"><span>${dict.usage.vsScreenshots(formatUsd(savedUsd))}</span></div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-head"><span>${dict.usage.callsToday}</span></div>
+        <div class="metric-value">${calls}</div>
+        <div class="metric-foot"><span>${dict.usage.realAndSim}</span></div>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.usage.byProvider}</span>
+      </div>
+      ${PROVIDERS.map((p) => {
+        const stats = usageStore.byProvider[p.id];
+        const pct = used > 0 ? Math.round((stats.totalTokens / used) * 100) : 0;
+        const active = isProviderConfigured(p.id);
+        return `
+          <div class="usage-provider-row">
+            <div class="usage-provider-top">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <strong>${p.label}</strong>
+                <span class="${active ? "badge-ok" : "nav-badge"}">${active ? dict.usage.configured : dict.usage.notConfigured}</span>
+              </div>
+              <span class="usage-provider-meta">
+                ${stats.calls} ${dict.usage.callsLabel} · ${formatNumber(stats.totalTokens)} tok · ${formatUsd(stats.estimatedUsd)}
+              </span>
+            </div>
+            <div class="meter-track"><div class="meter-fill" style="width: ${pct}%"></div></div>
+          </div>`;
+      }).join("")}
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.usage.limitsSection}</span>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.usage.dailyLimitTitle}</div>
+          <div class="toggle-desc">${dict.usage.dailyLimitDesc}</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <div class="segmented">
+            ${limitPresets
+              .map(
+                (v) => `
+              <button class="seg-btn ${usageStore.dailyTokenLimit === v ? "active" : ""}" data-daily-limit="${v}">
+                ${v >= 1_000_000 ? "1M" : `${v / 1000}k`}
+              </button>`
+              )
+              .join("")}
+          </div>
+          <input id="input-custom-limit" class="number-input" type="number" min="1000" step="5000" value="${usageStore.dailyTokenLimit}" />
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.usage.maxActionsTitle}</div>
+          <div class="toggle-desc">${dict.usage.maxActionsDesc}</div>
+        </div>
+        <div class="segmented">
+          ${actionPresets
+            .map(
+              (v) => `
+            <button class="seg-btn ${usageStore.maxActionsPerPrompt === v ? "active" : ""}" data-max-actions="${v}">
+              ${v}
+            </button>`
+            )
+            .join("")}
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.usage.hardStopTitle}</div>
+          <div class="toggle-desc">${dict.usage.hardStopDesc}</div>
+        </div>
+        <button id="switch-hard-stop" class="switch ${usageStore.hardStopOnLimit ? "on" : ""}" aria-label="${dict.usage.hardStopTitle}"></button>
+      </div>
+    </section>
+  `;
+}
+
+function renderCliPage(): string {
+  const dict = t();
+  const snippets = cliSnippets();
+  return `
+    <header class="header">
+      <div class="header-title">
+        <h1>${dict.cli.title}</h1>
+        <p>${dict.cli.subtitle}</p>
+      </div>
+    </header>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.cli.bridgeCard}</div>
+          <div class="toggle-desc">${runtimeInfo.ipc_connected ? dict.cli.bridgeConnected : dict.cli.bridgeReady}</div>
+        </div>
+        <span class="kbd">${runtimeInfo.ipc_endpoint}</span>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-desc" style="margin-top: 0;">${dict.cli.stepHint}</div>
+      </div>
+    </section>
+
+    <section class="cli-grid">
+      ${snippets
+        .map((item) => {
+          const meta = dict.cli.providers[item.key];
+          const isCopied = copiedKey === item.key;
+          return `
+            <div class="code-card">
+              <div class="code-card-head">
+                <div>
+                  <div class="code-card-title">${item.title} · ${meta.subtitle}</div>
+                  <div class="code-card-sub">${meta.note}</div>
+                </div>
+                <button class="btn ${isCopied ? "btn-primary" : ""}" data-copy-key="${item.key}" data-copy-text="${escapeHtml(item.code)}">
+                  <span>${isCopied ? dict.cli.copied : dict.cli.copy}</span>
+                </button>
+              </div>
+              <pre class="code-block">${escapeHtml(item.code)}</pre>
+            </div>`;
+        })
+        .join("")}
+    </section>
+  `;
+}
+
+function renderPalettePicker(): string {
+  const dict = t();
+  const pickerHex = accentColor ?? "#2563eb";
+  return `
+    <div class="palette-row">
+      ${ACCENT_PRESETS.map((p) => {
+        const isActive = p.hex === null ? accentColor === null : accentColor?.toLowerCase() === p.hex;
+        const style = p.hex ? `style="background:${p.hex}"` : "";
+        return `<button class="swatch ${p.hex === null ? "swatch-mono" : ""} ${isActive ? "active" : ""}" ${style} data-accent="${p.hex ?? "mono"}" title="${p.hex === null ? dict.settings.accentMono : p.label}"></button>`;
+      }).join("")}
+      <label class="color-picker-wrap" title="${dict.settings.accentCustom}">
+        <input id="input-accent-color" class="color-picker-input" type="color" value="${pickerHex}" />
+        <span>${dict.settings.accentCustom}</span>
+      </label>
+    </div>
+  `;
+}
+
+function renderSettingsPage(): string {
+  const dict = t();
+  const locales: Locale[] = ["fr", "en", "zh"];
+
+  return `
+    <header class="header">
+      <div class="header-title">
+        <h1>${dict.settings.title}</h1>
+        <p>${dict.settings.subtitle}</p>
+      </div>
+    </header>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.settings.generalSection}</span>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.languageTitle}</div>
+          <div class="toggle-desc">${dict.settings.languageDesc}</div>
+        </div>
+        <div class="segmented" role="radiogroup">
+          ${locales
+            .map(
+              (code) => `
+            <button class="seg-btn ${locale === code ? "active" : ""}" data-locale="${code}">
+              ${LOCALE_LABELS[code]}
+            </button>`
+            )
+            .join("")}
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.appearanceTitle}</div>
+          <div class="toggle-desc">${dict.settings.appearanceDesc}</div>
+        </div>
+        <div class="segmented" role="radiogroup">
+          <button class="seg-btn ${theme === "light" ? "active" : ""}" data-theme-choice="light">${dict.settings.light}</button>
+          <button class="seg-btn ${theme === "dark" ? "active" : ""}" data-theme-choice="dark">${dict.settings.dark}</button>
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.accentTitle}</div>
+          <div class="toggle-desc">${dict.settings.accentDesc}</div>
+        </div>
+        ${renderPalettePicker()}
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.settings.apiSection}</span>
+        <span style="font-size: 11px; color: var(--text-tertiary);">${dict.settings.apiSectionHint}</span>
+      </div>
+
+      ${PROVIDERS.map((p) => {
+        const val = apiKeys[p.id] ?? "";
+        const configured = isProviderConfigured(p.id);
+        const shown = Boolean(visibleKeyFields[p.id]) || Boolean(p.isUrl);
+        return `
+          <div class="api-row">
+            <div class="api-row-head">
+              <div>
+                <div class="toggle-title">${p.label}</div>
+                <div class="toggle-desc">${p.hint}</div>
+              </div>
+              <span class="${configured ? "badge-ok" : "nav-badge"}">${configured ? dict.settings.apiConfigured : dict.settings.apiEmpty}</span>
+            </div>
+            <div class="api-input-group">
+              <input
+                class="field-input"
+                type="${shown ? "text" : "password"}"
+                data-api-key="${p.id}"
+                value="${escapeHtml(val)}"
+                placeholder="${escapeHtml(p.isUrl ? dict.settings.ollamaPlaceholder : dict.settings.apiPlaceholder)}"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              ${
+                !p.isUrl
+                  ? `<button class="btn" data-toggle-key-vis="${p.id}">${shown ? dict.settings.apiHide : dict.settings.apiShow}</button>`
+                  : ""
+              }
+              ${
+                val && !p.isUrl
+                  ? `<button class="text-btn" data-clear-key="${p.id}">${dict.settings.apiClear}</button>`
+                  : ""
+              }
+            </div>
+          </div>`;
+      }).join("")}
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.settings.controlSection}</span>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.defaultModeTitle}</div>
+          <div class="toggle-desc">${dict.settings.defaultModeDesc}</div>
+        </div>
+        <div class="segmented">
+          <button class="seg-btn ${controlMode === "supervised" ? "active" : ""}" data-mode="supervised">${dict.prompt.supervised}</button>
+          <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">${dict.prompt.autonomous}</button>
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.onboardingTitle}</div>
+          <div class="toggle-desc">${dict.settings.onboardingDesc}</div>
+        </div>
+        <button id="btn-replay-onboarding" class="btn">${dict.settings.replayOnboarding}</button>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${dict.settings.aboutSection}</span>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.platformTitle}</div>
+          <div class="toggle-desc">${dict.settings.platformDesc}</div>
+        </div>
+        <span class="nav-badge" style="text-transform: capitalize;">${runtimeInfo.platform}</span>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${dict.settings.protocolTitle}</div>
+          <div class="toggle-desc">${dict.settings.protocolDesc}</div>
+        </div>
+        <span class="nav-badge">MCP v0.1</span>
+      </div>
+    </section>
+  `;
+}
+
+function renderPermissionModal(): string {
+  if (!pendingPermission) return "";
+  const dict = t();
+  const scopeMeta = dict.permissions.scopes[pendingPermission.scope];
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-sheet">
+        <div class="modal-head">
+          <div class="empty-icon" style="margin-bottom: 0;">${ICONS.shield}</div>
+          <div class="modal-title">${dict.permissions.modalTitle}</div>
+        </div>
+        <p class="modal-sub">${dict.permissions.modalSub}</p>
+        <div class="modal-detail">
+          <div><strong>${scopeMeta?.title ?? pendingPermission.scope}</strong> · <code>${escapeHtml(pendingPermission.tool_name)}</code></div>
+          <div style="color: var(--text-secondary);">${escapeHtml(pendingPermission.description)}</div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-perm-deny" class="btn btn-danger">${dict.permissions.refuse}</button>
+          <button id="btn-perm-session" class="btn">${dict.permissions.allowSession}</button>
+          <button id="btn-perm-once" class="btn btn-primary">${dict.permissions.allowOnce}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderOnboardingModal(): string {
+  if (onboardingStep === null) return "";
+  const dict = t();
+  const locales: Locale[] = ["fr", "en", "zh"];
+
+  let title = dict.onboarding.step1Title;
+  let sub = dict.onboarding.step1Sub;
+  let body = `
+    <div class="modal-detail">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+        <span>${dict.settings.languageTitle}</span>
+        <div class="segmented">
+          ${locales
+            .map(
+              (code) =>
+                `<button class="seg-btn ${locale === code ? "active" : ""}" data-locale="${code}">${LOCALE_LABELS[code]}</button>`
+            )
+            .join("")}
+        </div>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:6px;">
+        <span>${dict.settings.appearanceTitle}</span>
+        <div class="segmented">
+          <button class="seg-btn ${theme === "light" ? "active" : ""}" data-theme-choice="light">${dict.settings.light}</button>
+          <button class="seg-btn ${theme === "dark" ? "active" : ""}" data-theme-choice="dark">${dict.settings.dark}</button>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:6px;">
+        <span>${dict.settings.accentTitle}</span>
+        ${renderPalettePicker()}
+      </div>
+    </div>
+  `;
+
+  if (onboardingStep === 2) {
+    title = dict.onboarding.step2Title;
+    sub = dict.onboarding.step2Sub;
+    body = `
+      <div class="modal-detail">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span>${dict.permissions.shortcutCard}</span>
+          <span class="kbd">${runtimeInfo.emergency_shortcut}</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+          <span>${dict.settings.defaultModeTitle}</span>
+          <div class="segmented">
+            <button class="seg-btn ${controlMode === "supervised" ? "active" : ""}" data-mode="supervised">${dict.prompt.supervised}</button>
+            <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">${dict.prompt.autonomous}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (onboardingStep === 3) {
+    title = dict.onboarding.step3Title;
+    sub = dict.onboarding.step3Sub;
+    body = `
+      <div class="modal-detail">
+        <div><strong>Default Model</strong> · Gemini 3.6 Flash</div>
+        <div style="color: var(--text-secondary);">MCP Bridge · <code>${runtimeInfo.ipc_endpoint}</code></div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-sheet">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div class="step-dots">
+            <span class="step-dot ${onboardingStep === 1 ? "active" : ""}"></span>
+            <span class="step-dot ${onboardingStep === 2 ? "active" : ""}"></span>
+            <span class="step-dot ${onboardingStep === 3 ? "active" : ""}"></span>
+          </div>
+          <button id="btn-onb-skip" class="text-btn">${dict.onboarding.skip}</button>
+        </div>
+        <div class="modal-title">${title}</div>
+        <p class="modal-sub">${sub}</p>
+        ${body}
+        <div class="modal-actions">
+          ${onboardingStep > 1 ? `<button id="btn-onb-back" class="btn">${dict.onboarding.back}</button>` : ""}
+          <button id="btn-onb-next" class="btn btn-primary">
+            ${onboardingStep < 3 ? dict.onboarding.next : dict.onboarding.finish}
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderMainContent(): string {
+  if (activeTab === "prompt") return renderPromptPage();
+  if (activeTab === "activity") return renderActivityPage();
+  if (activeTab === "desktop") return renderDesktopPage();
+  if (activeTab === "permissions") return renderPermissionsPage();
+  if (activeTab === "usage") return renderUsagePage();
+  if (activeTab === "cli") return renderCliPage();
+  return renderSettingsPage();
 }
 
 function bindEvents(): void {
@@ -462,24 +1525,273 @@ function bindEvents(): void {
     render();
   });
 
+  document.querySelector("#btn-goto-keys")?.addEventListener("click", () => {
+    activeTab = "settings";
+    render();
+  });
+
+  // Language, Theme & Color Palette
+  document.querySelectorAll<HTMLButtonElement>("[data-locale]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.locale as Locale;
+      if (next === "fr" || next === "en" || next === "zh") {
+        locale = next;
+        localStorage.setItem("noname_lang", locale);
+        render();
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-theme-choice]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.themeChoice;
+      if (next === "light" || next === "dark") {
+        theme = next;
+        localStorage.setItem("noname_theme", theme);
+        render();
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-accent]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.accent ?? "mono";
+      accentColor = val === "mono" ? null : val;
+      localStorage.setItem("noname_accent", val);
+      applyAccentColor();
+      render();
+    });
+  });
+
+  document.querySelector<HTMLInputElement>("#input-accent-color")?.addEventListener("input", (e) => {
+    const val = (e.target as HTMLInputElement).value;
+    accentColor = val;
+    localStorage.setItem("noname_accent", val);
+    applyAccentColor();
+  });
+
+  // API Keys inputs
+  document.querySelectorAll<HTMLInputElement>("[data-api-key]").forEach((inp) => {
+    inp.addEventListener("change", () => {
+      const provider = inp.dataset.apiKey as ProviderId;
+      apiKeys[provider] = inp.value.trim();
+      saveApiKeys();
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle-key-vis]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const provider = btn.dataset.toggleKeyVis as ProviderId;
+      visibleKeyFields[provider] = !visibleKeyFields[provider];
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-clear-key]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const provider = btn.dataset.clearKey as ProviderId;
+      apiKeys[provider] = "";
+      saveApiKeys();
+      render();
+    });
+  });
+
+  // Usage & Limits controls
+  document.querySelector("#btn-reset-usage")?.addEventListener("click", () => {
+    usageStore.byProvider = emptyUsageByProvider();
+    usageStore.date = todayKey();
+    saveUsage();
+    render();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-daily-limit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const v = Number(btn.dataset.dailyLimit);
+      if (v > 0) {
+        usageStore.dailyTokenLimit = v;
+        saveUsage();
+        render();
+      }
+    });
+  });
+
+  document.querySelector<HTMLInputElement>("#input-custom-limit")?.addEventListener("change", (e) => {
+    const v = Number((e.target as HTMLInputElement).value);
+    if (v >= 1000) {
+      usageStore.dailyTokenLimit = v;
+      saveUsage();
+      render();
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-max-actions]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const v = Number(btn.dataset.maxActions);
+      if (v > 0) {
+        usageStore.maxActionsPerPrompt = v;
+        saveUsage();
+        render();
+      }
+    });
+  });
+
+  document.querySelector("#switch-hard-stop")?.addEventListener("click", () => {
+    usageStore.hardStopOnLimit = !usageStore.hardStopOnLimit;
+    saveUsage();
+    render();
+  });
+
+  document.querySelector("#btn-replay-onboarding")?.addEventListener("click", () => {
+    onboardingStep = 1;
+    render();
+  });
+
+  // Onboarding navigation
+  const closeOnboarding = () => {
+    onboardingStep = null;
+    localStorage.setItem("noname_onboarding_done", "1");
+    render();
+  };
+  document.querySelector("#btn-onb-skip")?.addEventListener("click", closeOnboarding);
+  document.querySelector("#btn-onb-back")?.addEventListener("click", () => {
+    if (onboardingStep && onboardingStep > 1) {
+      onboardingStep -= 1;
+      render();
+    }
+  });
+  document.querySelector("#btn-onb-next")?.addEventListener("click", () => {
+    if (onboardingStep && onboardingStep < 3) {
+      onboardingStep += 1;
+      render();
+    } else {
+      closeOnboarding();
+    }
+  });
+
+  // Permissions
+  document.querySelectorAll<HTMLButtonElement>("[data-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const scope = btn.dataset.scope as PermissionScope;
+      const policy = btn.dataset.policy as ScopePolicy;
+      if (scope && policy) {
+        policies[scope] = policy;
+        render();
+      }
+    });
+  });
+
+  document.querySelector("#btn-test-permission")?.addEventListener("click", () => {
+    pendingPermission = {
+      type: "permission_request",
+      request_id: `demo-${Date.now()}`,
+      scope: "launch_app",
+      tool_name: "launch_app",
+      description: "Open Notepad and write a short summary",
+    };
+    render();
+  });
+
+  document.querySelector("#btn-perm-once")?.addEventListener("click", () => resolvePermission(true, false));
+  document.querySelector("#btn-perm-session")?.addEventListener("click", () => resolvePermission(true, true));
+  document.querySelector("#btn-perm-deny")?.addEventListener("click", () => resolvePermission(false, false));
+
+  // CLI Copy buttons
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-key]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.copyKey ?? "";
+      const text = btn.dataset.copyText ?? "";
+      try {
+        await navigator.clipboard.writeText(text);
+        copiedKey = key;
+        render();
+        setTimeout(() => {
+          if (copiedKey === key) {
+            copiedKey = null;
+            render();
+          }
+        }, 1600);
+      } catch {
+        // ignore
+      }
+    });
+  });
+
+  // Bureau IA
+  const toggleOverlay = async () => {
+    const next = !overlayVisible;
+    const dict = t();
+    try {
+      await invoke("set_overlay_visible", { visible: next });
+      overlayVisible = next;
+      if (next) {
+        await invoke("emit_cursor_move", {
+          payload: { x: 420, y: 260, label: dict.desktop.cursorActiveLabel, target_bounds: null },
+        });
+        lastCursorPos = { x: 420, y: 260, label: dict.desktop.cursorActiveLabel };
+      }
+    } catch {
+      overlayVisible = next;
+    }
+    render();
+  };
+
+  document.querySelector("#switch-overlay")?.addEventListener("click", toggleOverlay);
+  document.querySelector("#btn-hide-overlay")?.addEventListener("click", toggleOverlay);
+
+  document.querySelector("#btn-toggle-desktop-session")?.addEventListener("click", () => {
+    desktopSessionOpen = !desktopSessionOpen;
+    pushActionLog(
+      "manage_desktop",
+      desktopSessionOpen ? "create → AI Desktop #1" : "close → AI Desktop #1",
+      14
+    );
+    render();
+  });
+
+  document.querySelector("#btn-run-cursor-demo")?.addEventListener("click", async () => {
+    if (demoRunning) return;
+    demoRunning = true;
+    overlayVisible = true;
+    agentState = "ready";
+    render();
+    try {
+      await invoke("run_cursor_demo");
+      setTimeout(() => {
+        demoRunning = false;
+        render();
+      }, 3600);
+    } catch {
+      demoRunning = false;
+      render();
+    }
+  });
+
   // Activity page controls
   document.querySelector("#btn-simulate")?.addEventListener("click", () => {
     agentState = "ready";
     const sample = MOCK_SCENARIO[stepCursor % MOCK_SCENARIO.length];
     stepCursor += 1;
     pushActionLog(sample.tool, sample.summary, sample.tokens);
+    recordUsage(getSelectedModel(), sample.tokens, 0);
     render();
   });
 
   document.querySelector("#btn-pause")?.addEventListener("click", () => {
     agentState = agentState === "paused" ? "ready" : "paused";
+    void invoke("send_pause_state", { paused: agentState === "paused" }).catch(() => {});
     render();
   });
 
   document.querySelector("#btn-stop")?.addEventListener("click", () => {
     agentState = "stopped";
-    render();
+    overlayVisible = false;
+    demoRunning = false;
+    void invoke("trigger_emergency_stop", { reason: "Stop button" }).catch(() => {});
+    showToast(t().permissions.stopToast);
   });
+
+  document.querySelector("#btn-export-logs")?.addEventListener("click", exportLogsAsJson);
 
   document.querySelector("#btn-clear")?.addEventListener("click", () => {
     logs = [];
@@ -488,8 +1800,8 @@ function bindEvents(): void {
     render();
   });
 
-  // Prompt page controls
-  document.querySelectorAll<HTMLButtonElement>(".seg-btn").forEach((btn) => {
+  // Mode segmented control
+  document.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       controlMode = (btn.dataset.mode as ControlMode) ?? "supervised";
       render();
@@ -536,7 +1848,7 @@ function bindEvents(): void {
       draftPrompt = input.value;
       autoResize();
       if (sendBtn) {
-        sendBtn.disabled = !draftPrompt.trim();
+        sendBtn.disabled = !draftPrompt.trim() || sendingPrompt;
       }
     });
     input.addEventListener("keydown", (e) => {
@@ -553,14 +1865,19 @@ function bindEvents(): void {
 }
 
 function render(): void {
+  const dict = t();
   document.documentElement.setAttribute("data-theme", theme);
+  document.documentElement.setAttribute("lang", locale);
+  applyAccentColor();
 
   const statusText =
-    agentState === "ready"
-      ? "En écoute · MCP"
+    agentState === "stopped"
+      ? dict.status.stopped
       : agentState === "paused"
-      ? "En pause"
-      : "Arrêté";
+      ? dict.status.paused
+      : runtimeInfo.ipc_connected
+      ? dict.status.connected
+      : dict.status.listening;
 
   const dotClass =
     agentState === "ready" ? "" : agentState === "paused" ? "paused" : "stopped";
@@ -574,28 +1891,31 @@ function render(): void {
             <div class="brand-mark">${ICONS.brand}</div>
             <div>
               <div class="brand-name">NoNameProject</div>
-              <div class="brand-ver">v0.1 · B1</div>
+              <div class="brand-ver">v0.1 · V1 UI</div>
             </div>
           </div>
 
           <nav class="nav">
             <button class="nav-item ${activeTab === "prompt" ? "active" : ""}" data-tab="prompt">
-              <span class="nav-left">${ICONS.prompt}<span>Prompt</span></span>
+              <span class="nav-left">${ICONS.prompt}<span>${dict.nav.prompt}</span></span>
             </button>
             <button class="nav-item ${activeTab === "activity" ? "active" : ""}" data-tab="activity">
-              <span class="nav-left">${ICONS.activity}<span>Activité</span></span>
+              <span class="nav-left">${ICONS.activity}<span>${dict.nav.activity}</span></span>
             </button>
             <button class="nav-item ${activeTab === "desktop" ? "active" : ""}" data-tab="desktop">
-              <span class="nav-left">${ICONS.desktop}<span>Bureau IA</span></span>
-              <span class="nav-badge">B2</span>
+              <span class="nav-left">${ICONS.desktop}<span>${dict.nav.desktop}</span></span>
             </button>
             <button class="nav-item ${activeTab === "permissions" ? "active" : ""}" data-tab="permissions">
-              <span class="nav-left">${ICONS.shield}<span>Permissions</span></span>
-              <span class="nav-badge">B3</span>
+              <span class="nav-left">${ICONS.shield}<span>${dict.nav.permissions}</span></span>
+            </button>
+            <button class="nav-item ${activeTab === "usage" ? "active" : ""}" data-tab="usage">
+              <span class="nav-left">${ICONS.gauge}<span>${dict.nav.usage}</span></span>
             </button>
             <button class="nav-item ${activeTab === "cli" ? "active" : ""}" data-tab="cli">
-              <span class="nav-left">${ICONS.terminal}<span>CLI</span></span>
-              <span class="nav-badge">B4</span>
+              <span class="nav-left">${ICONS.terminal}<span>${dict.nav.cli}</span></span>
+            </button>
+            <button class="nav-item ${activeTab === "settings" ? "active" : ""}" data-tab="settings">
+              <span class="nav-left">${ICONS.settings}<span>${dict.nav.settings}</span></span>
             </button>
           </nav>
         </div>
@@ -606,8 +1926,8 @@ function render(): void {
             <span>${statusText}</span>
           </div>
           <div class="theme-row">
-            <span class="os-label">${runtimeInfo.platform}</span>
-            <button id="btn-theme" class="icon-btn" title="Changer de thème">
+            <span class="os-label">${runtimeInfo.platform} · ${locale.toUpperCase()}</span>
+            <button id="btn-theme" class="icon-btn" title="${dict.status.toggleTheme}">
               ${theme === "dark" ? ICONS.sun : ICONS.moon}
             </button>
           </div>
@@ -618,6 +1938,9 @@ function render(): void {
         ${renderMainContent()}
       </main>
     </div>
+    ${renderPermissionModal()}
+    ${renderOnboardingModal()}
+    ${toastMessage ? `<div class="toast-banner">${escapeHtml(toastMessage)}</div>` : ""}
   `;
 
   bindEvents();
@@ -633,6 +1956,66 @@ window.addEventListener("click", () => {
 async function bootstrap(): Promise<void> {
   try {
     runtimeInfo = await invoke<AppStatus>("get_app_status");
+
+    await listen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {
+      const label = event.payload.label ?? "Cursor move";
+      lastCursorPos = {
+        x: Math.round(event.payload.x),
+        y: Math.round(event.payload.y),
+        label,
+      };
+      pushActionLog("cursor_move", `${label} (${lastCursorPos.x}, ${lastCursorPos.y})`, 18);
+      render();
+    });
+
+    await listen<boolean>("ipc-connection", (event) => {
+      runtimeInfo.ipc_connected = event.payload;
+      render();
+    });
+
+    await listen<string>("emergency-stop-triggered", () => {
+      agentState = "stopped";
+      overlayVisible = false;
+      demoRunning = false;
+      pendingPermission = null;
+      showToast(t().permissions.stopToast);
+    });
+
+    await listen<CoreToAppEvent>("ipc-core-event", (event) => {
+      const ev = event.payload;
+      if (ev.type === "action_log") {
+        logs = [ev, ...logs];
+        render();
+      } else if (ev.type === "cursor_move") {
+        overlayVisible = true;
+        lastCursorPos = {
+          x: Math.round(ev.x),
+          y: Math.round(ev.y),
+          label: ev.label ?? "Cursor",
+        };
+        render();
+      } else if (ev.type === "permission_request") {
+        const policy = policies[ev.scope];
+        if (policy === "session") {
+          void invoke("send_permission_decision", {
+            requestId: ev.request_id,
+            granted: true,
+            rememberForSession: true,
+          });
+          return;
+        }
+        if (policy === "deny") {
+          void invoke("send_permission_decision", {
+            requestId: ev.request_id,
+            granted: false,
+            rememberForSession: false,
+          });
+          return;
+        }
+        pendingPermission = ev;
+        render();
+      }
+    });
   } catch {
     // Fallback hors Tauri
   }
