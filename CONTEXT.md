@@ -54,7 +54,8 @@
 - **Fait :**
   - Implémentation et validation sur macOS de **B2 (`feat/b2-cursor-overlay`)** : fenêtre Tauri transparente plein écran *click-through*, curseur IA monochrome animé avec cadre cible, étiquette d'action et halo de clic (`app/overlay.html`, `app/src/overlay.ts`, `app/src-tauri/src/lib.rs`).
   - Onglet **Bureau IA** activé avec bouton **Tester le curseur**, switch Afficher/Masquer et coordonnées temps réel remontées dans **Activité**.
-- **Prochaine étape :** Ajout page **Paramètres** + support multilingue (**FR / EN / 中文**), puis **B3** (modale de permissions + raccourci `Ctrl+Alt+Esc`) et **SYNC 1** avec Elies dès que `A1+A2` sont prêts.
+  - Ajout de la page **Paramètres** (`app/src/i18n.ts` + `app/src/main.ts`) avec support complet **Français / English / 中文** (changement instantané et mémorisé), thème Clair/Sombre et mode par défaut.
+- **Prochaine étape :** **B3** (modale de permissions + raccourci `Ctrl+Alt+Esc`) et **SYNC 1** avec Elies dès que `A1+A2` sont prêts.
 
 ### 2026-12-22 — Drissa (`main`, merge B1)
 - **Fait :**
