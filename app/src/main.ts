@@ -284,6 +284,8 @@ let overlayVisible = false;
 let desktopSessionOpen = false;
 let demoRunning = false;
 let sendingPrompt = false;
+let workingStatusText = "";
+let liveWorkingTraces: Array<{ tool: string; tokens: number }> = [];
 let copiedKey: string | null = null;
 let toastMessage: string | null = null;
 let onboardingStep: number | null = onboardingDone ? null : 1;
@@ -493,7 +495,11 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
 
   if (hasKey) {
     sendingPrompt = true;
+    workingStatusText = dict.prompt.workingDefault;
+    liveWorkingTraces = [];
     render();
+    const threadBefore = document.querySelector<HTMLDivElement>(".prompt-thread");
+    if (threadBefore) threadBefore.scrollTop = threadBefore.scrollHeight;
     try {
       const resp = await invoke<AiPromptResponse>("send_ai_prompt", {
         request: {
@@ -539,6 +545,8 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
       ];
     } finally {
       sendingPrompt = false;
+      workingStatusText = "";
+      liveWorkingTraces = [];
       render();
       const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
       if (thread) thread.scrollTop = thread.scrollHeight;
@@ -778,6 +786,31 @@ function renderPromptPage(): string {
                 )
                 .join("")
         }
+        ${
+          sendingPrompt
+            ? `
+          <div class="msg-row assistant">
+            <div class="working-bubble">
+              <div class="working-head">
+                <span class="spinner-ring"></span>
+                <span class="working-shimmer">${escapeHtml(workingStatusText || dict.prompt.workingDefault)}</span>
+              </div>
+              ${
+                liveWorkingTraces.length > 0
+                  ? `<div class="trace-list" style="margin-top: 2px; padding-top: 6px;">
+                      ${liveWorkingTraces
+                        .map((tr) => `<span class="trace-chip">${tr.tool} · ${tr.tokens} tok</span>`)
+                        .join("")}
+                    </div>`
+                  : ""
+              }
+            </div>
+            <div class="msg-meta">
+              <span>${model.providerLabel} · ${model.name}</span>
+            </div>
+          </div>`
+            : ""
+        }
       </div>
 
       <div class="composer-wrap">
@@ -799,9 +832,15 @@ function renderPromptPage(): string {
               </button>
               <span class="mcp-pill">${ready ? dict.prompt.liveModeBadge : dict.prompt.simModeBadge}</span>
             </div>
-            <button id="btn-send-prompt" class="send-btn" type="button" ${draftPrompt.trim() && !sendingPrompt ? "" : "disabled"} title="${sendingPrompt ? dict.prompt.sending : dict.prompt.send}">
-              ${ICONS.arrowUp}
-            </button>
+            ${
+              sendingPrompt
+                ? `<button id="btn-stop-prompt" class="send-btn" type="button" title="${dict.activity.stop}">
+                    ${ICONS.stop}
+                  </button>`
+                : `<button id="btn-send-prompt" class="send-btn" type="button" ${draftPrompt.trim() ? "" : "disabled"} title="${dict.prompt.send}">
+                    ${ICONS.arrowUp}
+                  </button>`
+            }
           </div>
         </div>
       </div>
@@ -2085,6 +2124,13 @@ function bindEvents(): void {
   sendBtn?.addEventListener("click", () => {
     if (input) submitPrompt(input.value);
   });
+
+  document.querySelector("#btn-stop-prompt")?.addEventListener("click", () => {
+    agentState = "stopped";
+    overlayVisible = false;
+    void invoke("trigger_emergency_stop", { reason: "Stop dans Prompt" }).catch(() => {});
+    showToast(t().permissions.stopToast);
+  });
 }
 
 function render(): void {
@@ -2191,9 +2237,26 @@ async function bootstrap(): Promise<void> {
       render();
     });
 
+    await listen<string>("agent-status", (event) => {
+      if (sendingPrompt) {
+        workingStatusText = event.payload;
+        render();
+        const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+        if (thread) thread.scrollTop = thread.scrollHeight;
+      }
+    });
+
     await listen<{ tool: string; summary: string; tokens: number }>("agent-tool-executed", (event) => {
       pushActionLog(event.payload.tool, event.payload.summary, event.payload.tokens);
+      if (sendingPrompt) {
+        liveWorkingTraces = [
+          ...liveWorkingTraces,
+          { tool: event.payload.tool, tokens: event.payload.tokens },
+        ];
+      }
       render();
+      const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+      if (thread) thread.scrollTop = thread.scrollHeight;
     });
 
     await listen<boolean>("ipc-connection", (event) => {

@@ -131,10 +131,27 @@ impl DesktopExecutor {
                 let ms = args
                     .get("ms")
                     .and_then(Value::as_u64)
-                    .unwrap_or(400)
+                    .unwrap_or(250)
                     .min(5000);
                 thread::sleep(Duration::from_millis(ms));
                 Ok(format!("Attente de {ms} ms terminée"))
+            }
+            "batch_actions" => {
+                let actions = args
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "Paramètre manquant: actions".to_string())?;
+                let mut results = Vec::new();
+                for step in actions {
+                    if self.is_stopped() {
+                        return Err("Exécution interrompue par arrêt d'urgence".into());
+                    }
+                    let tool = step.get("tool").and_then(Value::as_str).unwrap_or("");
+                    let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
+                    let res = self.execute_tool(tool, &step_args)?;
+                    results.push(res);
+                }
+                Ok(results.join(" | "))
             }
             other => Err(format!("Outil inconnu: {other}")),
         }
@@ -172,7 +189,7 @@ impl DesktopExecutor {
             }
         }
 
-        thread::sleep(Duration::from_millis(550));
+        thread::sleep(Duration::from_millis(280));
         Ok(format!("Application '{app_name}' ouverte et mise au premier plan."))
     }
 
@@ -320,14 +337,14 @@ if (procs.length === 0) {
             &format!("Clic · {}", if node.name.is_empty() { &node.role } else { &node.name }),
             Some(node.bounds.clone()),
         );
-        thread::sleep(Duration::from_millis(420));
+        thread::sleep(Duration::from_millis(220));
         if self.is_stopped() {
             return Err("Arrêt d'urgence".into());
         }
 
         self.pulse_click(cx, cy, double_click);
         macos_cg::click_at(cx, cy, double_click);
-        thread::sleep(Duration::from_millis(220));
+        thread::sleep(Duration::from_millis(90));
 
         Ok(format!(
             "Clic effectué sur [{id}] \"{}\" à ({:.0}, {:.0})",
@@ -348,10 +365,10 @@ if (procs.length === 0) {
         self.show_cursor(520.0, 260.0, &format!("Clavier · {}", &text.chars().take(24).collect::<String>()), None);
         macos_cg::type_unicode(text);
         if submit {
-            thread::sleep(Duration::from_millis(120));
+            thread::sleep(Duration::from_millis(60));
             let _ = self.press_hotkey(&["return".to_string()]);
         }
-        thread::sleep(Duration::from_millis(220));
+        thread::sleep(Duration::from_millis(80));
         Ok(format!("Texte saisi : \"{text}\" (submit={submit})"))
     }
 
@@ -422,7 +439,7 @@ if (procs.length === 0) {
             ));
         }
 
-        thread::sleep(Duration::from_millis(320));
+        thread::sleep(Duration::from_millis(140));
         Ok(format!("Raccourci exécuté : {}", keys.join("+")))
     }
 
@@ -522,14 +539,14 @@ mod macos_cg {
                     CGEventPost(CG_HID_EVENT_TAP, down);
                     CFRelease(down);
                 }
-                thread::sleep(Duration::from_millis(12));
+                thread::sleep(Duration::from_millis(5));
                 if !up.is_null() {
                     CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr());
                     CGEventPost(CG_HID_EVENT_TAP, up);
                     CFRelease(up);
                 }
             }
-            thread::sleep(Duration::from_millis(18));
+            thread::sleep(Duration::from_millis(8));
         }
     }
 }

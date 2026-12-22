@@ -29,6 +29,7 @@ export interface Dictionary {
     mcpPill: string;
     send: string;
     sending: string;
+    workingDefault: string;
     you: string;
     liveModeBadge: string;
     simModeBadge: string;
@@ -259,6 +260,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       mcpPill: "MCP · Sans screenshot",
       send: "Envoyer",
       sending: "Envoi...",
+      workingDefault: "Recherche en cours...",
       you: "Toi",
       liveModeBadge: "API connectée",
       simModeBadge: "Simulation (clé API non renseignée)",
@@ -533,6 +535,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       mcpPill: "MCP · No screenshots",
       send: "Send",
       sending: "Sending...",
+      workingDefault: "Thinking & searching...",
       you: "You",
       liveModeBadge: "API connected",
       simModeBadge: "Simulation (no API key set)",
@@ -806,6 +809,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       mcpPill: "MCP · 零截图",
       send: "发送",
       sending: "发送中...",
+      workingDefault: "正在思考与执行...",
       you: "你",
       liveModeBadge: "API 已连接",
       simModeBadge: "模拟模式（未填写密钥）",

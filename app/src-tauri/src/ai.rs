@@ -129,9 +129,62 @@ fn gemini_tool_declarations() -> Value {
                     },
                     "required": ["ms"]
                 }
+            },
+            {
+                "name": "batch_actions",
+                "description": "Exécute une séquence d'actions en UN SEUL tour pour aller 3x plus vite et consommer moins de tokens.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "actions": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "properties": {
+                                    "tool": { "type": "STRING", "description": "Nom de l'outil: launch_app, press_hotkey, type_text, click_element, wait_ms" },
+                                    "args": { "type": "OBJECT", "description": "Arguments JSON de l'outil" }
+                                },
+                                "required": ["tool", "args"]
+                            }
+                        }
+                    },
+                    "required": ["actions"]
+                }
             }
         ]
     }])
+}
+
+fn post_gemini_with_retry(url: &str, api_key: &str, body: &Value) -> Result<Value, String> {
+    let agent = http_agent();
+    for attempt in 0..2 {
+        match agent
+            .post(url)
+            .set("x-goog-api-key", api_key)
+            .set("Content-Type", "application/json")
+            .send_json(body.clone())
+        {
+            Ok(resp) => {
+                return resp
+                    .into_json()
+                    .map_err(|e| format!("JSON Gemini invalide: {e}"));
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let detail = resp.into_string().unwrap_or_default();
+                if (code == 429 || code == 503) && attempt == 0 {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    continue;
+                }
+                let msg = serde_json::from_str::<Value>(&detail)
+                    .ok()
+                    .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(String::from))
+                    .unwrap_or_else(|| format!("HTTP {code}"));
+                return Err(format!("Gemini API ({code}) : {msg}"));
+            }
+            Err(e) => return Err(format!("Erreur réseau Gemini API : {e}")),
+        }
+    }
+    Err("Gemini API indisponible".into())
 }
 
 fn call_gemini_agent_loop(
@@ -152,7 +205,7 @@ fn call_gemini_agent_loop(
     let mut executor = DesktopExecutor::new(app.clone(), stop_flag);
 
     let system_instruction = format!(
-        "{}\n\nIMPORTANT : Tu as de VRAIS outils connectés à ce Mac. Ne décris PAS un plan en texte sans agir — APPELLE directement les fonctions (`launch_app`, `press_hotkey`, `get_ui_tree`, `click_element`, `type_text`) pour exécuter concrètement la demande de l'utilisateur, puis réponds brièvement une fois les actions terminées.",
+        "{}\n\nIMPORTANT : Tu as de VRAIS outils connectés à ce Mac. Ne décris PAS un plan en texte sans agir — APPELLE directement les fonctions. Pour aller le plus vite possible et économiser les tokens, enchaîne plusieurs actions évidentes dans le MÊME tour (via plusieurs appels de fonctions ou `batch_actions`, par ex. `launch_app` + `press_hotkey` + `type_text`), puis réponds en 1 phrase courte une fois terminé.",
         req.system_prompt
     );
 
@@ -172,6 +225,8 @@ fn call_gemini_agent_loop(
             break;
         }
 
+        let _ = app.emit_to("main", "agent-status", "Recherche & réflexion...");
+
         let body = json!({
             "systemInstruction": {
                 "parts": [{ "text": system_instruction }]
@@ -180,16 +235,20 @@ fn call_gemini_agent_loop(
             "tools": tools
         });
 
-        let resp = http_agent()
-            .post(&url)
-            .set("x-goog-api-key", req.api_key.trim())
-            .set("Content-Type", "application/json")
-            .send_json(body)
-            .map_err(|e| format!("Erreur Gemini API: {e}"))?;
-
-        let val: Value = resp
-            .into_json()
-            .map_err(|e| format!("JSON Gemini invalide: {e}"))?;
+        let val = match post_gemini_with_retry(&url, req.api_key.trim(), &body) {
+            Ok(v) => v,
+            Err(err) => {
+                // Si des actions ont déjà réussi et que seul le résumé final a échoué (ex. 429), on ne perd pas le résultat !
+                if !traces.is_empty() {
+                    final_text = format!(
+                        "Actions exécutées ({} étape(s)). Note : {err}",
+                        traces.len()
+                    );
+                    break;
+                }
+                return Err(err);
+            }
+        };
 
         let turn_in = val
             .pointer("/usageMetadata/promptTokenCount")
@@ -240,6 +299,7 @@ fn call_gemini_agent_loop(
 
         let mut response_parts: Vec<Value> = Vec::new();
         for (tool_name, tool_args) in function_calls {
+            let _ = app.emit_to("main", "agent-status", format!("Exécution · {tool_name}"));
             let result = executor.execute_tool(&tool_name, &tool_args);
             let (ok, output_str) = match result {
                 Ok(out) => (true, out),
