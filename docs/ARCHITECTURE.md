@@ -28,3 +28,17 @@
 - **V1 (MVP rapide)** : Overlay curseur IA transparent (*click-through*, `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST`) + contrôle Windows direct + arrêt d'urgence global (`Ctrl+Alt+Esc`).
 - **V2 (Vrai bureau isolé parallèle)** : Création d'un écran virtuel léger (Virtual Display Driver / IDD sur Windows) streamé dans une fenêtre de `app/` pour que l'IA travaille sur son propre bureau avec son curseur visible sans prendre le focus de l'utilisateur.
 - **V3 (Portage macOS)** : Implémentation de `core/os-adapter/src/macos.rs` via `AXUIElement` + `CGEvent` + overlay `NSWindow`.
+
+---
+
+## 4. Routage Adaptatif par Application (Adaptive App Drivers)
+
+Au lieu d'utiliser une seule méthode pour toutes les applications, le moteur sélectionne automatiquement **le canal le moins coûteux en tokens et le plus rapide** selon l'application active :
+
+| Priorité | Canal | Exemples d'applications | Coût estimé |
+| :---: | :--- | :--- | :--- |
+| **1. Optimal** | **API locale / JSON / CLI / DOM (CDP)** | Navigateurs (Chrome/Edge CDP, Safari JS DOM), Explorateur/Finder (lecture fichiers directe), VS Code, Git, Terminal, apps avec API/MCP | **~10–40 tokens · < 15 ms** |
+| **2. Standard** | **Arbre d'accessibilité OS** | Apps desktop natives (Bloc-notes, Office, Réglages) via Windows `IUIAutomation` / macOS `AXUIElement` | **~50–180 tokens · ~30 ms** |
+| **3. Fallback** | **Capture ciblée (zone)** | Apps opaques sans accessibilité (canvas, jeux, PDF scannés) | **Dernier recours uniquement** |
+
+Cette architecture par **drivers d'applications** permet aussi aux futurs contributeurs Open Source d'ajouter facilement des adaptateurs dédiés (ex. `drivers/chrome`, `drivers/vscode`, `drivers/excel`).

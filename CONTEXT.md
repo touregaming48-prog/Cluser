@@ -22,6 +22,7 @@
 | 2026-12-22 | **Zéro screenshot en boucle** (Arbre d'accessibilité + texte compact + diff delta) | Divise les tokens par 10–30× (`~50–150` tokens au snapshot, `~10–30` au delta) et réduit la latence à ~5–20 ms. |
 | 2026-12-22 | **Stack `Rust` (`core/`) + `Tauri v2 / TypeScript` (`app/`)** | Performance maximale, faible RAM (< 20 Mo pour le core), 1 seul binaire léger pour l'open source, appels natifs directs Windows (`IUIAutomation`, `SendInput`) et macOS (`AXUIElement`, `CGEvent`). |
 | 2026-12-22 | **Contrat partagé dans `protocol/`** | Permet aux 2 devs (et à leurs IA) de coder `core/` et `app/` en parallèle sans conflits Git. |
+| 2026-12-22 | **Routage adaptatif par app (Adaptive Drivers)** | Choisit automatiquement le canal le plus léger selon l'app : 1) API/JSON/CLI/CDP natif (~10–40 tok), 2) Arbre d'accessibilité OS (~50–180 tok), 3) Capture ciblée en dernier recours. |
 | 2026-12-22 | **Bureau dédié progressif (Windows)** | MVP avec overlay curseur visible + contrôle Windows direct ; V2 avec écran virtuel (Virtual Display Driver / IDD) affiché dans l'app pour isoler totalement le bureau de l'IA. |
 
 ---
