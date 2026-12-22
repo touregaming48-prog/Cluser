@@ -1,6 +1,6 @@
 mod ipc;
 
-use ipc::{IpcClient, DEFAULT_IPC_URL};
+use ipc::{IpcClient, DEFAULT_IPC_URL, DEFAULT_PERMISSION_TIMEOUT};
 use noname_os_adapter::mock::MockAdapter;
 use noname_os_adapter::{MouseButton, OsAdapter, ScrollDirection};
 use noname_protocol::{estimate_tokens, format_compact, format_delta, UiSnapshot};
@@ -43,7 +43,42 @@ impl ServerState {
         }
     }
 
+    fn execute_click(
+        &mut self,
+        id: u32,
+        button: MouseButton,
+        button_str: &str,
+        double_click: bool,
+    ) -> Result<String, String> {
+        let snap = match &self.last_snapshot {
+            Some(s) => s.clone(),
+            None => self.adapter.snapshot_active_window(8)?,
+        };
+        let node = snap
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .ok_or_else(|| format!("Element id={id} not found in current UI tree"))?;
+        let (cx, cy) = node.bounds.center();
+
+        let label = format!("Clic : {}", node.name);
+        self.ipc
+            .emit_cursor_move(cx, cy, Some(node.bounds), Some(&label));
+        if self.ipc.is_connected() {
+            thread::sleep(Duration::from_millis(40));
+        }
+        self.ipc.check_execution_allowed()?;
+        self.ipc.emit_cursor_click(cx, cy, button_str, double_click);
+
+        self.adapter.click_point(cx, cy, button, double_click)?;
+        let summary = format!("Clicked [{id}] \"{}\" at ({cx}, {cy})", node.name);
+        self.ipc.emit_action_log("click_element", &summary, 18);
+        Ok(summary)
+    }
+
     fn handle_tool_call(&mut self, name: &str, args: &Value) -> Result<String, String> {
+        self.ipc.check_execution_allowed()?;
+
         match name {
             "get_ui_tree" => {
                 let diff_only = args
@@ -83,29 +118,20 @@ impl ServerState {
                         _ => (MouseButton::Left, "left"),
                     };
 
-                let snap = match &self.last_snapshot {
-                    Some(s) => s.clone(),
-                    None => self.adapter.snapshot_active_window(8)?,
-                };
-                let node = snap
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == id)
-                    .ok_or_else(|| format!("Element id={id} not found in current UI tree"))?;
-                let (cx, cy) = node.bounds.center();
-
-                let label = format!("Clic : {}", node.name);
-                self.ipc
-                    .emit_cursor_move(cx, cy, Some(node.bounds), Some(&label));
-                if self.ipc.is_connected() {
-                    thread::sleep(Duration::from_millis(40));
-                }
-                self.ipc.emit_cursor_click(cx, cy, button_str, double_click);
-
-                self.adapter.click_point(cx, cy, button, double_click)?;
-                let summary = format!("Clicked [{id}] \"{}\" at ({cx}, {cy})", node.name);
-                self.ipc.emit_action_log("click_element", &summary, 18);
-                Ok(summary)
+                let node_name = self
+                    .last_snapshot
+                    .as_ref()
+                    .and_then(|s| s.nodes.iter().find(|n| n.id == id))
+                    .map(|n| n.name.clone())
+                    .unwrap_or_else(|| format!("#{id}"));
+                let desc = format!("Cliquer sur [{id}] \"{node_name}\"");
+                self.ipc.request_permission(
+                    "mouse_keyboard",
+                    "click_element",
+                    &desc,
+                    DEFAULT_PERMISSION_TIMEOUT,
+                )?;
+                self.execute_click(id, button, button_str, double_click)
             }
             "type_text" => {
                 let text = args
@@ -117,15 +143,23 @@ impl ServerState {
                     .get("clear_first")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let count = text.chars().count();
+                let desc = format!("Saisir {count} caractères (submit={submit})");
+                self.ipc.request_permission(
+                    "mouse_keyboard",
+                    "type_text",
+                    &desc,
+                    DEFAULT_PERMISSION_TIMEOUT,
+                )?;
                 if let Some(id) = args.get("id").and_then(Value::as_u64) {
-                    let _ = self.handle_tool_call("click_element", &json!({ "id": id }))?;
+                    let _ = self.execute_click(id as u32, MouseButton::Left, "left", false)?;
                     thread::sleep(Duration::from_millis(30));
                 }
+                self.ipc.check_execution_allowed()?;
                 if clear_first {
                     self.adapter.press_hotkey(&["Ctrl".into(), "A".into()])?;
                     self.adapter.press_hotkey(&["Backspace".into()])?;
                 }
-                let count = text.chars().count();
                 self.ipc
                     .emit_keyboard_activity(&format!("Saisie ({count} caractères)"));
                 self.adapter.type_text(text, submit)?;
@@ -150,6 +184,13 @@ impl ServerState {
                     }
                 };
                 let amount = args.get("amount").and_then(Value::as_u64).unwrap_or(3) as u32;
+                let desc = format!("Défiler {dir_str} (×{amount})");
+                self.ipc.request_permission(
+                    "mouse_keyboard",
+                    "scroll_element",
+                    &desc,
+                    DEFAULT_PERMISSION_TIMEOUT,
+                )?;
                 let target = if let Some(id) = args.get("id").and_then(Value::as_u64) {
                     let id = id as u32;
                     let snap = match &self.last_snapshot {
@@ -188,6 +229,13 @@ impl ServerState {
                     .map(String::from)
                     .collect();
                 let joined = keys.join("+");
+                let desc = format!("Exécuter le raccourci {joined}");
+                self.ipc.request_permission(
+                    "mouse_keyboard",
+                    "press_hotkey",
+                    &desc,
+                    DEFAULT_PERMISSION_TIMEOUT,
+                )?;
                 self.ipc
                     .emit_keyboard_activity(&format!("Raccourci : {joined}"));
                 self.adapter.press_hotkey(&keys)?;
@@ -210,6 +258,13 @@ impl ServerState {
                             .collect()
                     })
                     .unwrap_or_default();
+                let desc = format!("Lancer l'application \"{app_name}\"");
+                self.ipc.request_permission(
+                    "launch_app",
+                    "launch_app",
+                    &desc,
+                    DEFAULT_PERMISSION_TIMEOUT,
+                )?;
                 self.adapter.launch_app(app_name, &app_args)?;
                 let summary = format!("Launched app: {app_name}");
                 self.ipc.emit_action_log("launch_app", &summary, 15);
@@ -343,13 +398,26 @@ mod tests {
             let (stream, _) = listener.accept().expect("accept client");
             let mut ws = accept(stream).expect("ws handshake");
             let mut types = Vec::new();
-            // get_ui_tree (1) + click_element (3) + type_text (2) + press_hotkey (2) = 8 events
-            for _ in 0..8 {
+            // get_ui_tree (1) + permission_request (1) + click_element (3) + type_text (2) + press_hotkey (2) = 9 events
+            for _ in 0..9 {
                 let Message::Text(txt) = ws.read().expect("read event") else {
                     panic!("expected text frame");
                 };
                 let val: Value = serde_json::from_str(&txt).expect("valid json");
-                types.push(val["type"].as_str().unwrap().to_string());
+                let ev_type = val["type"].as_str().unwrap().to_string();
+                if ev_type == "permission_request" {
+                    ws.send(Message::Text(
+                        json!({
+                            "type": "permission_response",
+                            "request_id": val["request_id"],
+                            "granted": true,
+                            "remember_for_session": true
+                        })
+                        .to_string(),
+                    ))
+                    .expect("send permission_response");
+                }
+                types.push(ev_type);
             }
             types
         });
@@ -380,6 +448,7 @@ mod tests {
             types,
             vec![
                 "action_log",
+                "permission_request",
                 "cursor_move",
                 "cursor_click",
                 "action_log",
@@ -389,5 +458,84 @@ mod tests {
                 "action_log",
             ]
         );
+    }
+
+    #[test]
+    fn denied_permission_and_pause_block_tool_execution() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let ws_url = format!("ws://127.0.0.1:{port}");
+
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept client");
+            let mut ws = accept(stream).expect("ws handshake");
+
+            // Pause agent
+            ws.send(Message::Text(
+                json!({ "type": "set_paused", "paused": true }).to_string(),
+            ))
+            .unwrap();
+            thread::sleep(Duration::from_millis(80));
+
+            // Resume agent
+            ws.send(Message::Text(
+                json!({ "type": "set_paused", "paused": false }).to_string(),
+            ))
+            .unwrap();
+
+            // Expect get_ui_tree action_log, then permission_request for click_element -> deny
+            let Message::Text(log_txt) = ws.read().expect("read action_log") else {
+                panic!("expected text");
+            };
+            let log_val: Value = serde_json::from_str(&log_txt).unwrap();
+            assert_eq!(log_val["type"], "action_log");
+
+            let Message::Text(perm_txt) = ws.read().expect("read permission_request") else {
+                panic!("expected text");
+            };
+            let perm_val: Value = serde_json::from_str(&perm_txt).unwrap();
+            assert_eq!(perm_val["type"], "permission_request");
+            ws.send(Message::Text(
+                json!({
+                    "type": "permission_response",
+                    "request_id": perm_val["request_id"],
+                    "granted": false,
+                    "remember_for_session": false
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        });
+
+        let ipc = IpcClient::start(ws_url);
+        let start = Instant::now();
+        while !ipc.is_connected() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ipc.is_connected());
+
+        let mut state = ServerState::new(true, ipc);
+        let start = Instant::now();
+        while !state.ipc.is_paused() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .is_err());
+
+        let start = Instant::now();
+        while state.ipc.is_paused() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .is_ok());
+
+        let err = state
+            .handle_tool_call("click_element", &json!({ "id": 2 }))
+            .expect_err("denied permission must block click");
+        assert!(err.contains("refusée"));
+
+        server.join().expect("server thread");
     }
 }

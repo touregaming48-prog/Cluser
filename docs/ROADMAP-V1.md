@@ -96,7 +96,7 @@ flowchart TD
 
 ### File A (Dev 1 — `core/`)
 
-- [ ] **A3 — Gardien de Permissions & Arrêt d'urgence** (`feat/a3-permission-gate`)
+- [x] **A3 — Gardien de Permissions & Arrêt d'urgence** (`feat/a3-permission-gate`)
   - Avant chaque action sensible (`mouse_keyboard`, `launch_app`, `manage_desktop`), envoyer `permission_request` sur le WebSocket IPC et **bloquer** tant que `permission_response (granted: true)` n'est pas reçu.
   - Gérer `emergency_stop` et `set_paused` pour couper immédiatement l'exécution.
   - **Critère de fin :** impossible d'agir sans accord utilisateur, et `emergency_stop` stoppe tout en < 50 ms.
