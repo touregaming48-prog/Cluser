@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A8 → A10** (Elies / File A — **A7 terminée ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **SYNC R2-1 / A9 → A10** (Elies / File A — **A7 + A8 terminées ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
 
 ---
 
@@ -36,8 +36,8 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **File A complète (A1 → A6)** (Windows UIA + opti navigateur, `SendInput`, `launch_app`, bureaux virtuels, capture zone GDI) | Branché dans `app/` sur Windows (`#[cfg(target_os = "windows")]`) |
-| `core/mcp-server` | Dev 1 | ✅ **Run 1 + A7 terminés** (9 outils MCP + garde-fous secrets/clics critiques + anti-boucle) | **A8** : multi-fenêtres `window_id`, `list_windows()` et multi-écrans DPI |
+| `core/os-adapter` | Dev 1 | ✅ **Run 1 + A8 terminés** (Windows UIA + multi-fenêtres `list_windows`/`snapshot_window`, `SendInput` DPI multi-écrans, `launch_app`, bureaux virtuels, capture zone GDI clampée) | Prêt pour **A9** (pilotes adaptatifs natifs Windows) |
+| `core/mcp-server` | Dev 1 | ✅ **Run 1 + A7 + A8 terminés** (9 outils MCP + ciblage `window_id` + `list_windows` interne + garde-fous secrets/clics critiques + anti-boucle) | **SYNC R2-1** (valider exposition `list_windows` dans `protocol/mcp-tools.json`) puis **A9** |
 | `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
 | CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
 
@@ -53,6 +53,16 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Elies / Dev 1 (`feat/r2-a8-multi-window-monitor`, **A8 terminée ✅**)
+- **Fait :**
+  - **Multi-fenêtres sur `OsAdapter` (`core/os-adapter/src/lib.rs`, `mock.rs`, `windows.rs`)** : ajout de `WindowInfo`, `format_window_list`, et des méthodes par défaut `list_windows()` / `snapshot_window(window_id, max_depth)` (macOS intact).
+  - **Windows natif (`core/os-adapter/src/windows.rs`)** : énumération `EnumWindows` (visibles, non réduites, avec titre + `bounds` + marqueur `is_foreground`), parsing `parse_hwnd_id` (`hwnd-<hex>` / `0x<hex>`), et ciblage `snapshot_hwnd` sans voler le focus (ID `hwnd-...` ou sous-chaîne de titre).
+  - **Durcissement multi-écrans DPI hétérogènes** : fallback `SetCursorPos(x, y)` dans `move_mouse_to` si `SendInput` dérive de > 2 px entre écrans à zoom différent, et `clamp_region_to_virtual_screen` dans `capture_region` (gère les moniteurs à gauche/en haut avec coordonnées négatives).
+  - **Branchement MCP (`core/mcp-server/src/main.rs`)** : `get_ui_tree(window_id)` (avec `stabilize_ids` limité au même `window_id`) + handler interne `list_windows` en lecture seule.
+  - **Tests :** **53/53 passés** (`27/27` `noname-mcp-server`, `22/22` `noname-os-adapter`, `4/4` `noname-protocol`, **2 ignorés**), **0 warning `clippy`**, et validation live Windows 11 (`list_windows` : 7 fenêtres en ≈91 tok + `get_ui_tree { window_id: "hwnd-55047e" }` OK).
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/mcp-tools.json`, `app/`, `extensions/` ni `macos.rs` (à décider ensemble au **SYNC R2-1** si on expose `list_windows` dans le contrat MCP).
+- **Prochaine étape :** Merge PR A8 (**Cycle 1 complet : A7 + A8 + B7 + B8 ✅**), puis **SYNC R2-1** ou **A9** (`feat/r2-a9-adaptive-drivers`).
 
 ### 2026-12-23 — Elies / Dev 1 (`feat/r2-a7-security-hardening`, **A7 terminée ✅**)
 - **Fait :**
