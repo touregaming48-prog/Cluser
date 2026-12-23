@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A14** (Elies / File A — **A7→A13 terminées ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **Cycle 5 (`A15 → A16`)** (Elies / File A — **Cycles 1→4 terminés : A7→A14 ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
 
 ---
 
@@ -37,7 +37,7 @@
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
 | `core/os-adapter` | Dev 1 | ✅ **Windows + macOS natifs (A11 + A12 terminées ✅)** (UIA/AX-JXA, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, **bureau isolé + suivi PIDs + retour auto**, capture zone) | Prêt pour **A13** (benchmarks) & test live Mac par Drissa au **SYNC R2-3** |
-| `core/mcp-server` | Dev 1 | ✅ **Cycles 1, 2 & 3 terminés (A7→A12 ✅)** (9 outils MCP, `window_id`, `list_windows`, garde-fous, self-healing, **retour auto `emergency_stop` + nettoyage session**) | Prêt pour **A14** (binaire Release + `--doctor`) |
+| `core/mcp-server` | Dev 1 | ✅ **Cycles 1→4 terminés (A7→A14 ✅)** (9 outils MCP, sécurité, self-healing, bureau isolé, **release `0,84 Mo` LTO/strip + `--version` / `--help` / `--doctor [--json]`**) | Prêt pour **A15** (`SECURITY.md`, `docs/ADAPTER-GUIDE.md`, Clippy `-D warnings`) & sidecar **B13** |
 | `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
 | `benchmarks/` | Dev 1 | ✅ **Suite reproductible A13** (`bench.mjs`, `REPORT.md`, `results.json`, `run.ps1`) | Chiffres réels prêts à intégrer dans `README.md` |
 | CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
@@ -54,6 +54,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Elies / Dev 1 (`feat/r2-a14-release-binary`, **A14 terminée ✅ — Cycles 1→4 File A complets !**)
+- **Fait :**
+  - **Profil release optimisé (`Cargo.toml`)** : `lto = true`, `codegen-units = 1`, `strip = true` → **`noname-mcp-server.exe` passe à `0,84 Mo` (`884 224` octets)** (contre `0,93 Mo` avant LTO/strip, objectif `< 5 Mo` largement dépassé ✅).
+  - **Diagnostic autonome (`core/mcp-server/src/doctor.rs` + `main.rs`)** : ajout de **`--version` / `-V`**, **`--help` / `-h`** et **`--doctor [--json]`** (vérifie contrat MCP 9 outils, UIA/Accessibilité, port IPC `47890` et garde-fous de sécurité + `/usr/bin/osascript` sur macOS).
+  - **Tests :** **76/76 passés** (`43/43` `noname-mcp-server`, `29/29` `noname-os-adapter`, `4/4` `noname-protocol`, 3 ignorés), **0 warning `clippy`**.
+  - **Test réel Windows 11 :** `--version`, `--help`, `--doctor` et `--doctor --json` validés (`exit=0`, `8 fenêtre(s) visible(s)`).
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/`, `app/`, `extensions/` ni `macos.rs`.
+- **Prochaine étape :** Merge PR A14 (**Cycles 1→4 File A bouclés : A7→A14 ✅**), puis **Cycle 5** : **A15** (`feat/r2-a15-oss-core-docs` : audit `clippy -D warnings`, `SECURITY.md`, `docs/ADAPTER-GUIDE.md`) et **A16** (rebranding final une fois le nom officiel choisi avec Drissa).
 
 ### 2026-12-23 — Elies / Dev 1 (`feat/r2-a13-benchmarks`, **A13 terminée ✅**)
 - **Fait :**

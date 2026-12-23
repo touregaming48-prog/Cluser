@@ -1,7 +1,9 @@
+mod doctor;
 mod ipc;
 mod recovery;
 mod security;
 
+use doctor::run_doctor;
 use ipc::{IpcClient, DEFAULT_IPC_URL, DEFAULT_PERMISSION_TIMEOUT};
 use noname_os_adapter::mock::MockAdapter;
 use noname_os_adapter::{
@@ -888,9 +890,32 @@ fn tools_list_value() -> Value {
     parsed.get("tools").cloned().unwrap_or_else(|| json!([]))
 }
 
-fn parse_ipc_client_from_args(args: &[String]) -> IpcClient {
+#[derive(Debug, PartialEq, Eq)]
+enum CliMode {
+    RunServer,
+    ShowVersion,
+    ShowHelp,
+    RunDoctor { json: bool },
+}
+
+fn parse_cli_mode(args: &[String]) -> CliMode {
+    for arg in args.iter().skip(1) {
+        match arg.as_str() {
+            "--version" | "-V" | "version" => return CliMode::ShowVersion,
+            "--help" | "-h" | "help" => return CliMode::ShowHelp,
+            "--doctor" | "doctor" => {
+                let json = args.iter().any(|a| a == "--json");
+                return CliMode::RunDoctor { json };
+            }
+            _ => {}
+        }
+    }
+    CliMode::RunServer
+}
+
+fn resolve_ipc_url_from_args(args: &[String]) -> Option<String> {
     if args.iter().any(|a| a == "--no-ipc") {
-        return IpcClient::disabled();
+        return None;
     }
     let mut url = std::env::var("NONAME_IPC_URL").unwrap_or_else(|_| DEFAULT_IPC_URL.to_string());
     let mut iter = args.iter();
@@ -901,12 +926,87 @@ fn parse_ipc_client_from_args(args: &[String]) -> IpcClient {
             }
         }
     }
-    IpcClient::start(url)
+    Some(url)
+}
+
+fn parse_ipc_client_from_args(args: &[String]) -> IpcClient {
+    match resolve_ipc_url_from_args(args) {
+        Some(url) => IpcClient::start(url),
+        None => IpcClient::disabled(),
+    }
+}
+
+fn create_adapter(use_mock: bool) -> Box<dyn OsAdapter> {
+    if use_mock {
+        Box::new(MockAdapter::default())
+    } else {
+        #[cfg(target_os = "windows")]
+        {
+            Box::new(noname_os_adapter::windows::WindowsAdapter::default())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Box::new(noname_os_adapter::macos::MacosAdapter::default())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            Box::new(MockAdapter::default())
+        }
+    }
+}
+
+fn format_version_line() -> String {
+    format!(
+        "noname-mcp-server {} ({}/{})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
+fn format_help_text() -> String {
+    format!(
+        "{}\n\
+Usage: noname-mcp-server [OPTIONS]\n\
+\n\
+Options:\n\
+  --doctor [--json]   Vérifie contrat MCP, UIA/Accessibilité, IPC et sécurité\n\
+  --version, -V       Affiche la version, l'OS et l'architecture\n\
+  --help, -h          Affiche cette aide\n\
+  --mock              Utilise l'adaptateur simulé (développement/tests)\n\
+  --ipc <ws://...>    URL WebSocket IPC (défaut: {DEFAULT_IPC_URL} ou NONAME_IPC_URL)\n\
+  --no-ipc            Désactive la connexion WebSocket IPC (sans popup interactive)\n",
+        format_version_line()
+    )
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let use_mock = args.iter().any(|a| a == "--mock");
+
+    match parse_cli_mode(&args) {
+        CliMode::ShowVersion => {
+            println!("{}", format_version_line());
+            return;
+        }
+        CliMode::ShowHelp => {
+            println!("{}", format_help_text());
+            return;
+        }
+        CliMode::RunDoctor { json } => {
+            let mut adapter = create_adapter(use_mock);
+            let ipc_url = resolve_ipc_url_from_args(&args);
+            let report = run_doctor(&mut *adapter, TOOLS_CONTRACT, ipc_url.as_deref(), use_mock);
+            if json {
+                println!("{}", report.format_json());
+            } else {
+                println!("{}", report.format_human());
+            }
+            std::process::exit(if report.is_healthy() { 0 } else { 1 });
+        }
+        CliMode::RunServer => {}
+    }
+
     let ipc = parse_ipc_client_from_args(&args);
     let mut state = ServerState::new(use_mock, ipc);
 
@@ -2235,6 +2335,28 @@ mod tests {
         assert!(
             session_after.contains("(desktop-1) *"),
             "got: {session_after}"
+        );
+    }
+
+    #[test]
+    fn parse_cli_mode_recognizes_version_help_and_doctor_flags() {
+        let s = |vals: &[&str]| vals.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_cli_mode(&s(&["bin"])), CliMode::RunServer);
+        assert_eq!(parse_cli_mode(&s(&["bin", "--mock"])), CliMode::RunServer);
+        assert_eq!(
+            parse_cli_mode(&s(&["bin", "--version"])),
+            CliMode::ShowVersion
+        );
+        assert_eq!(parse_cli_mode(&s(&["bin", "-V"])), CliMode::ShowVersion);
+        assert_eq!(parse_cli_mode(&s(&["bin", "--help"])), CliMode::ShowHelp);
+        assert_eq!(parse_cli_mode(&s(&["bin", "-h"])), CliMode::ShowHelp);
+        assert_eq!(
+            parse_cli_mode(&s(&["bin", "--doctor"])),
+            CliMode::RunDoctor { json: false }
+        );
+        assert_eq!(
+            parse_cli_mode(&s(&["bin", "--doctor", "--json"])),
+            CliMode::RunDoctor { json: true }
         );
     }
 }
