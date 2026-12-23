@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A7 → A10** (Elies / File A) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A8 → A10** (Elies / File A — **A7 terminée ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
 
 ---
 
@@ -37,7 +37,7 @@
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
 | `core/os-adapter` | Dev 1 | ✅ **File A complète (A1 → A6)** (Windows UIA + opti navigateur, `SendInput`, `launch_app`, bureaux virtuels, capture zone GDI) | Branché dans `app/` sur Windows (`#[cfg(target_os = "windows")]`) |
-| `core/mcp-server` | Dev 1 | ✅ **File A complète (SYNC 1 + A3 → A6)** (9 outils MCP + `get_ui_tree(filter)` + `get_region_screenshot` fallback + sécurité) | SYNC 3 (test PC Windows + packaging `.msi`/`.dmg`) |
+| `core/mcp-server` | Dev 1 | ✅ **Run 1 + A7 terminés** (9 outils MCP + garde-fous secrets/clics critiques + anti-boucle) | **A8** : multi-fenêtres `window_id`, `list_windows()` et multi-écrans DPI |
 | `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
 | CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
 
@@ -53,6 +53,17 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Elies / Dev 1 (`feat/r2-a7-security-hardening`, **A7 terminée ✅**)
+- **Fait :**
+  - Nouveau module défensif `core/mcp-server/src/security.rs` :
+    - Refus automatique des saisies dans les champs sensibles (mot de passe, OTP/2FA, clé API, carte bancaire, CVV, IBAN, expiration — FR/EN) y compris en cible implicite `focused` et dans `batch_actions`.
+    - Détection des clics critiques (paiement, commande, suppression définitive, réinitialisation, révocation — FR/EN) qui contournent toute autorisation *session* via `IpcClient::request_explicit_confirmation` (et sont bloqués en `--no-ipc` et dans `batch_actions`).
+    - Coupe-circuit anti-boucle `LoopBreaker` bloquant après 3 appels identiques consécutifs (avec rédaction hashée du champ `text` : zéro secret en clair en mémoire).
+  - Audit zéro fuite : vérifié par test WebSocket que le texte tapé n'apparaît jamais dans les trames IPC ni dans les réponses MCP.
+  - Tests : **48/48 passés** (`26/26` `noname-mcp-server`, `18/18` `noname-os-adapter`, `4/4` `noname-protocol`), **0 warning `clippy`**.
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/`, `app/` ni `extensions/`.
+- **Prochaine étape :** Merge PR A7, puis **A8** (`feat/r2-a8-multi-window-monitor` : `window_id`, `list_windows()` et multi-écrans DPI hétérogènes).
 
 ### 2026-12-23 — Drissa / Dev 2 (`main`, **B8 + B9 + B10 + `manage_desktop` macOS + Opti/Bugfix ✅**)
 - **Fait :**

@@ -1,4 +1,5 @@
 mod ipc;
+mod security;
 
 use ipc::{IpcClient, DEFAULT_IPC_URL, DEFAULT_PERMISSION_TIMEOUT};
 use noname_os_adapter::mock::MockAdapter;
@@ -7,6 +8,7 @@ use noname_protocol::{
     estimate_tokens, estimate_tokens_saved, format_compact, format_delta, stabilize_ids, Rect,
     UiSnapshot, SCREENSHOT_BASELINE_TOKENS,
 };
+use security::{check_critical_click, check_sensitive_input_field, LoopBreaker};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::thread;
@@ -18,6 +20,7 @@ struct ServerState {
     adapter: Box<dyn OsAdapter>,
     last_snapshot: Option<UiSnapshot>,
     ipc: IpcClient,
+    loop_breaker: LoopBreaker,
 }
 
 impl ServerState {
@@ -43,7 +46,28 @@ impl ServerState {
             adapter,
             last_snapshot: None,
             ipc,
+            loop_breaker: LoopBreaker::default(),
         }
+    }
+
+    fn ensure_not_sensitive_target(&mut self, id: Option<u32>) -> Result<(), String> {
+        let snap = match &self.last_snapshot {
+            Some(s) => s.clone(),
+            None => self.adapter.snapshot_active_window(8)?,
+        };
+        let target = match id {
+            Some(target_id) => snap.nodes.iter().find(|n| n.id == target_id),
+            None => snap.nodes.iter().find(|n| n.focused),
+        };
+        if let Some(node) = target {
+            if let Some(reason) = check_sensitive_input_field(&node.name) {
+                return Err(format!(
+                    "Saisie bloquée par sécurité ({reason}) sur le champ [{}] \"{}\". Saisis toi-même tes identifiants ou coordonnées bancaires.",
+                    node.id, node.name
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn execute_click(
@@ -175,6 +199,7 @@ impl ServerState {
 
     fn handle_tool_call(&mut self, name: &str, args: &Value) -> Result<String, String> {
         self.ipc.check_execution_allowed()?;
+        self.loop_breaker.record_and_check(name, args)?;
 
         match name {
             "get_ui_tree" => {
@@ -294,19 +319,35 @@ impl ServerState {
                     .unwrap_or(false);
                 let (button, button_str) = Self::parse_button(args);
 
-                let node_name = self
-                    .last_snapshot
-                    .as_ref()
-                    .and_then(|s| s.nodes.iter().find(|n| n.id == id))
-                    .map(|n| n.name.clone())
-                    .unwrap_or_else(|| format!("#{id}"));
-                let desc = format!("Cliquer sur [{id}] \"{node_name}\"");
-                self.ipc.request_permission(
-                    "mouse_keyboard",
-                    "click_element",
-                    &desc,
-                    DEFAULT_PERMISSION_TIMEOUT,
-                )?;
+                let snap = match &self.last_snapshot {
+                    Some(s) => s.clone(),
+                    None => self.adapter.snapshot_active_window(8)?,
+                };
+                let node = snap
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .ok_or_else(|| format!("Element id={id} not found in current UI tree"))?;
+                if let Some(reason) = check_critical_click(&node.role, &node.name) {
+                    let desc = format!(
+                        "⚠️ Action critique ({reason}) : cliquer sur [{id}] \"{}\"",
+                        node.name
+                    );
+                    self.ipc.request_explicit_confirmation(
+                        "mouse_keyboard",
+                        "click_element",
+                        &desc,
+                        DEFAULT_PERMISSION_TIMEOUT,
+                    )?;
+                } else {
+                    let desc = format!("Cliquer sur [{id}] \"{}\"", node.name);
+                    self.ipc.request_permission(
+                        "mouse_keyboard",
+                        "click_element",
+                        &desc,
+                        DEFAULT_PERMISSION_TIMEOUT,
+                    )?;
+                }
                 let summary = self.execute_click(id, button, button_str, double_click)?;
                 self.ipc.emit_action_log("click_element", &summary, 18);
                 Ok(summary)
@@ -322,6 +363,7 @@ impl ServerState {
                     .get("clear_first")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                self.ensure_not_sensitive_target(id)?;
                 let count = text.chars().count();
                 let desc = format!("Saisir {count} caractères (submit={submit})");
                 self.ipc.request_permission(
@@ -389,13 +431,40 @@ impl ServerState {
                 let mut parsed: Vec<(&str, Value)> = Vec::with_capacity(actions.len());
                 let mut needs_input_perm = false;
                 let mut tool_names: Vec<&str> = Vec::with_capacity(actions.len());
+                let mut simulated_focus_id: Option<u32> = None;
                 for item in actions {
                     let tool = item
                         .get("tool")
                         .and_then(Value::as_str)
                         .ok_or_else(|| "Each batch item requires string field: tool".to_string())?;
+                    let sub_args = item.get("args").cloned().unwrap_or_else(|| json!({}));
                     match tool {
-                        "click_element" | "type_text" | "press_hotkey" | "scroll_element" => {
+                        "click_element" => {
+                            needs_input_perm = true;
+                            if let Some(id) = sub_args.get("id").and_then(Value::as_u64) {
+                                let id = id as u32;
+                                simulated_focus_id = Some(id);
+                                if let Some(node) = self
+                                    .last_snapshot
+                                    .as_ref()
+                                    .and_then(|s| s.nodes.iter().find(|n| n.id == id))
+                                {
+                                    if check_critical_click(&node.role, &node.name).is_some() {
+                                        return Err("Action critique détectée dans batch_actions : exécute ce clic séparément pour confirmation explicite.".into());
+                                    }
+                                }
+                            }
+                        }
+                        "type_text" => {
+                            needs_input_perm = true;
+                            let target_id = sub_args
+                                .get("id")
+                                .and_then(Value::as_u64)
+                                .map(|v| v as u32)
+                                .or(simulated_focus_id);
+                            self.ensure_not_sensitive_target(target_id)?;
+                        }
+                        "press_hotkey" | "scroll_element" => {
                             needs_input_perm = true;
                         }
                         "wait_ms" => {}
@@ -403,7 +472,6 @@ impl ServerState {
                             return Err(format!("Unsupported tool '{other}' inside batch_actions"));
                         }
                     }
-                    let sub_args = item.get("args").cloned().unwrap_or_else(|| json!({}));
                     tool_names.push(tool);
                     parsed.push((tool, sub_args));
                 }
@@ -1085,5 +1153,337 @@ mod tests {
             )
             .expect_err("full screen capture must be rejected");
         assert!(err.contains("Zone trop grande"));
+    }
+
+    struct SecurityMockAdapter {
+        focused_id: u32,
+    }
+
+    impl OsAdapter for SecurityMockAdapter {
+        fn snapshot_active_window(&mut self, _max_depth: usize) -> Result<UiSnapshot, String> {
+            use noname_protocol::{UiNode, UiRole};
+            Ok(UiSnapshot {
+                window_id: "sec-checkout".into(),
+                window_title: "Paiement sécurisé".into(),
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 1024,
+                    h: 768,
+                },
+                nodes: vec![
+                    UiNode {
+                        id: 1,
+                        role: UiRole::Input,
+                        name: "Mot de passe".into(),
+                        value: None,
+                        enabled: true,
+                        focused: self.focused_id == 1,
+                        bounds: Rect {
+                            x: 100,
+                            y: 100,
+                            w: 220,
+                            h: 32,
+                        },
+                    },
+                    UiNode {
+                        id: 2,
+                        role: UiRole::Input,
+                        name: "Numéro de carte".into(),
+                        value: None,
+                        enabled: true,
+                        focused: self.focused_id == 2,
+                        bounds: Rect {
+                            x: 100,
+                            y: 150,
+                            w: 220,
+                            h: 32,
+                        },
+                    },
+                    UiNode {
+                        id: 3,
+                        role: UiRole::Btn,
+                        name: "Payer maintenant".into(),
+                        value: None,
+                        enabled: true,
+                        focused: false,
+                        bounds: Rect {
+                            x: 100,
+                            y: 220,
+                            w: 160,
+                            h: 40,
+                        },
+                    },
+                    UiNode {
+                        id: 4,
+                        role: UiRole::Btn,
+                        name: "Continuer".into(),
+                        value: None,
+                        enabled: true,
+                        focused: false,
+                        bounds: Rect {
+                            x: 280,
+                            y: 220,
+                            w: 120,
+                            h: 40,
+                        },
+                    },
+                ],
+            })
+        }
+
+        fn click_point(
+            &mut self,
+            _x: i32,
+            _y: i32,
+            _button: MouseButton,
+            _double_click: bool,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn type_text(&mut self, _text: &str, _submit: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn press_hotkey(&mut self, _keys: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn scroll(
+            &mut self,
+            _target: Option<Rect>,
+            _direction: ScrollDirection,
+            _amount: u32,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn launch_app(&mut self, _name: &str, _args: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn security_state(focused_id: u32, ipc: IpcClient) -> ServerState {
+        ServerState {
+            adapter: Box::new(SecurityMockAdapter { focused_id }),
+            last_snapshot: None,
+            ipc,
+            loop_breaker: LoopBreaker::default(),
+        }
+    }
+
+    #[test]
+    fn blocks_typing_into_password_and_card_fields() {
+        let mut state = security_state(1, IpcClient::disabled());
+        state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .unwrap();
+
+        // Explicit id -> password field
+        let err1 = state
+            .handle_tool_call("type_text", &json!({ "id": 1, "text": "hunter2" }))
+            .expect_err("password field must be blocked");
+        assert!(err1.contains("Saisie bloquée"));
+        assert!(!err1.contains("hunter2"));
+
+        // Implicit focused field (id=1)
+        let err2 = state
+            .handle_tool_call("type_text", &json!({ "text": "hunter2" }))
+            .expect_err("focused password field must be blocked");
+        assert!(err2.contains("Saisie bloquée"));
+
+        // Inside batch_actions -> card number field
+        let err3 = state
+            .handle_tool_call(
+                "batch_actions",
+                &json!({
+                    "actions": [
+                        { "tool": "click_element", "args": { "id": 2 } },
+                        { "tool": "type_text", "args": { "text": "4242" } }
+                    ]
+                }),
+            )
+            .expect_err("batch typing into card field must be blocked");
+        assert!(err3.contains("Saisie bloquée"));
+        assert!(!err3.contains("4242"));
+    }
+
+    #[test]
+    fn batch_actions_rejects_critical_click() {
+        let mut state = security_state(4, IpcClient::disabled());
+        state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .unwrap();
+        let err = state
+            .handle_tool_call(
+                "batch_actions",
+                &json!({
+                    "actions": [
+                        { "tool": "click_element", "args": { "id": 3 } }
+                    ]
+                }),
+            )
+            .expect_err("critical click in batch must be rejected");
+        assert!(err.contains("Action critique"));
+    }
+
+    #[test]
+    fn critical_click_bypasses_session_grant_and_requires_fresh_confirmation() {
+        // Also verify --no-ipc blocks critical clicks outright.
+        let mut no_ipc_state = security_state(4, IpcClient::disabled());
+        no_ipc_state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .unwrap();
+        assert!(no_ipc_state
+            .handle_tool_call("click_element", &json!({ "id": 3 }))
+            .expect_err("--no-ipc must refuse critical click")
+            .contains("confirmation utilisateur interactive"));
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let ws_url = format!("ws://127.0.0.1:{port}");
+
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept client");
+            let mut ws = accept(stream).expect("ws handshake");
+
+            // action_log from get_ui_tree
+            let _ = ws.read().unwrap();
+
+            // 1st click ("Continuer") -> grant for session
+            let Message::Text(t1) = ws.read().unwrap() else {
+                panic!("expected text");
+            };
+            let v1: Value = serde_json::from_str(&t1).unwrap();
+            assert_eq!(v1["type"], "permission_request");
+            ws.send(Message::Text(
+                json!({
+                    "type": "permission_response",
+                    "request_id": v1["request_id"],
+                    "granted": true,
+                    "remember_for_session": true
+                })
+                .to_string(),
+            ))
+            .unwrap();
+
+            // cursor_move, cursor_click, action_log
+            for _ in 0..3 {
+                let _ = ws.read().unwrap();
+            }
+
+            // 2nd click ("Payer maintenant") MUST prompt again despite session grant!
+            let Message::Text(t2) = ws.read().unwrap() else {
+                panic!("expected fresh permission_request");
+            };
+            let v2: Value = serde_json::from_str(&t2).unwrap();
+            assert_eq!(v2["type"], "permission_request");
+            assert!(v2["description"]
+                .as_str()
+                .unwrap()
+                .contains("Action critique"));
+            ws.send(Message::Text(
+                json!({
+                    "type": "permission_response",
+                    "request_id": v2["request_id"],
+                    "granted": false,
+                    "remember_for_session": false
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        });
+
+        let ipc = IpcClient::start(ws_url);
+        let start = Instant::now();
+        while !ipc.is_connected() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ipc.is_connected());
+
+        let mut state = security_state(4, ipc);
+        state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .unwrap();
+        assert!(state
+            .handle_tool_call("click_element", &json!({ "id": 4 }))
+            .is_ok());
+        let err = state
+            .handle_tool_call("click_element", &json!({ "id": 3 }))
+            .expect_err("denied critical click must fail");
+        assert!(err.contains("refusée"));
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn loop_breaker_blocks_fourth_identical_call() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+        for _ in 0..3 {
+            assert!(state
+                .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+                .is_ok());
+        }
+        let err = state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .expect_err("4th identical call must trip loop breaker");
+        assert!(err.contains("Coupe-circuit anti-boucle"));
+    }
+
+    #[test]
+    fn type_text_never_leaks_secret_in_ipc_or_response() {
+        let secret = "SuperSecret_99!";
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let ws_url = format!("ws://127.0.0.1:{port}");
+
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept client");
+            let mut ws = accept(stream).expect("ws handshake");
+            let mut frames = Vec::new();
+            // permission_request, keyboard_activity, action_log
+            for _ in 0..3 {
+                let Message::Text(txt) = ws.read().unwrap() else {
+                    panic!("expected text");
+                };
+                let v: Value = serde_json::from_str(&txt).unwrap();
+                if v["type"] == "permission_request" {
+                    ws.send(Message::Text(
+                        json!({
+                            "type": "permission_response",
+                            "request_id": v["request_id"],
+                            "granted": true,
+                            "remember_for_session": false
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap();
+                }
+                frames.push(txt);
+            }
+            frames
+        });
+
+        let ipc = IpcClient::start(ws_url);
+        let start = Instant::now();
+        while !ipc.is_connected() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ipc.is_connected());
+
+        let mut state = ServerState::new(true, ipc);
+        let resp = state
+            .handle_tool_call("type_text", &json!({ "text": secret }))
+            .expect("type_text ok");
+        assert!(!resp.contains(secret));
+
+        let frames = server.join().unwrap();
+        for frame in frames {
+            assert!(
+                !frame.contains(secret),
+                "secret leaked in IPC frame: {frame}"
+            );
+        }
     }
 }
