@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) & **Run 2** (`docs/RUN2-ROADMAP.md`) : terminés (`A1→A15 ✅`, `B1→B14 ✅`, Onboarding OSS livré, nom `NoNameProject` conservé).
-> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md`) : **EN COURS — Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)**. **B17 terminée côté macOS ✅** — Prochain ticket File A pour Elies : **A17 (`Windows.Media.Ocr` local)** → **A18 (menus clic droit & glissement fluide)** → **A19 (E2E Windows)**.
+> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **EN COURS — Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)**. **B17 terminée côté macOS ✅** — Prochain ticket File A pour Elies : **A17 (`Windows.Media.Ocr` local)** → **A18 (menus clic droit & glissement fluide)** → **A19 (E2E Windows)**.
 
 ---
 
