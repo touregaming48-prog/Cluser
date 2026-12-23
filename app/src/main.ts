@@ -603,6 +603,11 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
     const threadBefore = document.querySelector<HTMLDivElement>(".prompt-thread");
     if (threadBefore) threadBefore.scrollTop = threadBefore.scrollHeight;
     try {
+      const recentHistory = messages
+        .slice(0, -1)
+        .slice(-6)
+        .map((m) => ({ role: m.role, text: m.text.slice(0, 400) }));
+
       const resp = await invoke<AiPromptResponse>("send_ai_prompt", {
         request: {
           provider: model.provider,
@@ -613,6 +618,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           max_actions: usageStore.maxActionsPerPrompt,
           control_mode: controlMode,
           policies: { ...policies },
+          history: recentHistory,
           system_prompt:
             "Tu es l'agent desktop NoNameProject. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, wait_ms) sans jamais utiliser de captures d'écran.",
         },

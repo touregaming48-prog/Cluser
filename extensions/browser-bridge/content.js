@@ -240,6 +240,14 @@
           document.querySelector("#priceblock_ourprice")?.innerText ||
           "";
         summary = `${cleanText(title, 120)}${price ? ` — Prix : ${cleanText(price, 25)}` : ""}`;
+        const addBtn = document.querySelector("#add-to-cart-button, input[name='submit.add-to-cart']");
+        if (addBtn && isVisible(addBtn)) {
+          pushClickable(addBtn, "Ajouter au panier", "bouton panier");
+        }
+        const cartLink = document.querySelector("#nav-cart, a[href*='/gp/cart/view.html']");
+        if (cartLink && isVisible(cartLink)) {
+          pushClickable(cartLink, "Voir le panier", "navigation panier");
+        }
       }
     } else if (host.includes("youtube.com")) {
       kind = "youtube";

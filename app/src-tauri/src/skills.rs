@@ -13,8 +13,8 @@ const SKILLS: &[SiteSkill] = &[
         recipe: "[SKILL WIKIPÉDIA] 1) Appelle `open_search(site=\"wikipedia\", query=\"...\")`. 2) Attends 1000 ms puis appelle `browser_extract()` (si extension active) ou `get_ui_tree(filter=\"...\")` pour lire le résumé ou cliquer sur le bon article en 1 coup.",
     },
     SiteSkill {
-        keywords: &["amazon"],
-        recipe: "[SKILL AMAZON SÛR] 1) Appelle `open_search(site=\"amazon\", query=\"...\")`. 2) Attends 1200 ms puis `browser_extract()` pour lister les produits/prix et `click_element(id)` pour ouvrir une fiche. INTERDIT : paiement, achat 1-clic ou validation commande.",
+        keywords: &["amazon", "panier", "dualsense"],
+        recipe: "[SKILL AMAZON SÛR] - Chercher un produit : `open_search(site=\"amazon\", query=\"<NOM DU PRODUIT UNIQUEMENT>\")` → `wait_ms(1200)` → `browser_extract()` → `click_element(id)` sur le produit → `wait_ms(1200)` → `browser_extract()` (qui expose le bouton Ajouter au panier) ou `get_ui_tree(filter=\"Ajouter au panier\")` → `click_element(id)`. - Voir le panier : utilise `open_url(\"https://www.amazon.fr/gp/cart/view.html\")` (NE JAMAIS chercher le mot \"panier\" dans open_search !). - INTERDIT : paiement, acheter maintenant, validation commande.",
     },
     SiteSkill {
         keywords: &["youtube", "vidéo", "video", "yt"],

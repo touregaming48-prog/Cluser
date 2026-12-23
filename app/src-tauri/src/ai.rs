@@ -29,6 +29,12 @@ fn emit_debug_log(app: &AppHandle, level: &str, message: &str) {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChatHistoryEntry {
+    pub role: String,
+    pub text: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AiPromptRequest {
     pub provider: String,
@@ -42,6 +48,8 @@ pub struct AiPromptRequest {
     pub control_mode: String,
     #[serde(default)]
     pub policies: PermissionPolicies,
+    #[serde(default)]
+    pub history: Vec<ChatHistoryEntry>,
 }
 
 fn default_control_mode() -> String {
@@ -382,7 +390,7 @@ fn build_system_instruction(base_prompt: &str, user_prompt: &str, bridge_live: b
     let skills_block = match_skills_for_prompt(user_prompt);
 
     format!(
-        "{}\n\n{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour TOUTE recherche sur Wikipédia, Amazon, YouTube, Google ou GitHub, commence TOUJOURS par `open_search(site, query)` (n'invente JAMAIS une URL produit/article de mémoire !).\n2) Ne fais JAMAIS d'action dangereuse : aucun achat, paiement, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n3) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n4) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.{}",
+        "{}\n\n{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n3) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n4) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.{}",
         base_prompt,
         os_hint,
         if bridge_live {
@@ -779,10 +787,23 @@ fn call_gemini_agent_loop(
         req.policies.clone(),
     );
 
-    let mut contents: Vec<Value> = vec![json!({
+    let mut contents: Vec<Value> = req
+        .history
+        .iter()
+        .rev()
+        .take(6)
+        .rev()
+        .filter(|h| !h.text.trim().is_empty())
+        .map(|h| {
+            let role = if h.role == "assistant" { "model" } else { "user" };
+            let snippet: String = h.text.chars().take(400).collect();
+            json!({ "role": role, "parts": [{ "text": snippet }] })
+        })
+        .collect();
+    contents.push(json!({
         "role": "user",
         "parts": [{ "text": req.prompt }]
-    })];
+    }));
 
     let mut total_in: u64 = 0;
     let mut total_out: u64 = 0;
@@ -978,10 +999,23 @@ fn call_claude_agent_loop(
         req.policies.clone(),
     );
 
-    let mut messages: Vec<Value> = vec![json!({
+    let mut messages: Vec<Value> = req
+        .history
+        .iter()
+        .rev()
+        .take(6)
+        .rev()
+        .filter(|h| !h.text.trim().is_empty())
+        .map(|h| {
+            let role = if h.role == "assistant" { "assistant" } else { "user" };
+            let snippet: String = h.text.chars().take(400).collect();
+            json!({ "role": role, "content": snippet })
+        })
+        .collect();
+    messages.push(json!({
         "role": "user",
         "content": req.prompt
-    })];
+    }));
     let mut ui_tree_tool_ids: HashSet<String> = HashSet::new();
 
     let mut total_in: u64 = 0;
@@ -1185,10 +1219,15 @@ fn call_openai_agent_loop(
     );
     let auth_header = format!("Bearer {}", req.api_key.trim());
 
-    let mut messages: Vec<Value> = vec![
-        json!({ "role": "system", "content": system_instruction }),
-        json!({ "role": "user", "content": req.prompt }),
-    ];
+    let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_instruction })];
+    for h in req.history.iter().rev().take(6).rev() {
+        if !h.text.trim().is_empty() {
+            let role = if h.role == "assistant" { "assistant" } else { "user" };
+            let snippet: String = h.text.chars().take(400).collect();
+            messages.push(json!({ "role": role, "content": snippet }));
+        }
+    }
+    messages.push(json!({ "role": "user", "content": req.prompt }));
 
     let mut total_in: u64 = 0;
     let mut total_out: u64 = 0;
@@ -1408,10 +1447,15 @@ fn call_ollama_agent_loop(
         req.policies.clone(),
     );
 
-    let mut messages: Vec<Value> = vec![
-        json!({ "role": "system", "content": system_instruction }),
-        json!({ "role": "user", "content": req.prompt }),
-    ];
+    let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_instruction })];
+    for h in req.history.iter().rev().take(6).rev() {
+        if !h.text.trim().is_empty() {
+            let role = if h.role == "assistant" { "assistant" } else { "user" };
+            let snippet: String = h.text.chars().take(400).collect();
+            messages.push(json!({ "role": role, "content": snippet }));
+        }
+    }
+    messages.push(json!({ "role": "user", "content": req.prompt }));
 
     let mut total_in: u64 = 0;
     let mut total_out: u64 = 0;
