@@ -58,19 +58,42 @@
   }
 
   function getLabel(el) {
+    const imgAlt =
+      el.tagName === "IMG"
+        ? el.getAttribute("alt") || el.getAttribute("title") || ""
+        : el.querySelector?.("img[alt]")?.getAttribute("alt") || "";
     const raw =
       el.getAttribute("aria-label") ||
       el.getAttribute("placeholder") ||
       el.getAttribute("title") ||
       el.innerText ||
+      imgAlt ||
       el.value ||
       "";
     return cleanText(raw, 75);
   }
 
+  function isInteractiveImage(el) {
+    if (el.tagName !== "IMG") return true;
+    const alt = cleanText(el.getAttribute("alt") || el.getAttribute("title") || "", 60);
+    if (alt.length < 2) return false;
+    const clickableParent = el.closest(
+      "a, button, [role='button'], [role='radio'], [role='option'], li[data-defaultasin], [onclick]"
+    );
+    if (clickableParent) return true;
+    return window.getComputedStyle(el).cursor === "pointer";
+  }
+
   function shortRole(el) {
     const tag = el.tagName.toLowerCase();
     const role = (el.getAttribute("role") || "").toLowerCase();
+    if (tag === "select" || role === "combobox") return "select";
+    if (tag === "img") return "img";
+    if (tag === "input" && el.type === "checkbox") return "chk";
+    if (role === "checkbox") return "chk";
+    if ((tag === "input" && el.type === "radio") || role === "radio" || role === "option") {
+      return "radio";
+    }
     if (tag === "input" || tag === "textarea" || role === "searchbox" || role === "textbox") {
       return "input";
     }
@@ -113,34 +136,41 @@
     const selector = [
       "input:not([type='hidden'])",
       "textarea",
+      "select",
       "button",
       "[role='button']",
+      "[role='combobox']",
+      "[role='radio']",
+      "[role='option']",
+      "[role='checkbox']",
       "main a[href], article a[href], h1 a, h2 a, h3 a, a[href]",
+      "img[alt], img[title]",
     ].join(",");
 
     const mainEl = document.querySelector("main, [role='main'], #search, #content");
     const rawCandidates = Array.from(document.querySelectorAll(selector));
-    // Prioriser les éléments dans la zone principale + champs de recherche
+    // Prioriser les éléments dans la zone principale + champs de recherche + variantes
     const candidates = rawCandidates.sort((a, b) => {
-      const aPri = (mainEl && mainEl.contains(a)) || a.tagName === "INPUT" ? 0 : 1;
-      const bPri = (mainEl && mainEl.contains(b)) || b.tagName === "INPUT" ? 0 : 1;
+      const aPri = (mainEl && mainEl.contains(a)) || a.tagName === "INPUT" || a.tagName === "SELECT" ? 0 : 1;
+      const bPri = (mainEl && mainEl.contains(b)) || b.tagName === "INPUT" || b.tagName === "SELECT" ? 0 : 1;
       return aPri - bPri;
     });
 
     nodeMap = new Map();
     const nodes = [];
     const seenKeys = new Set();
-    const maxNodes = filter ? 25 : 42;
+    const maxNodes = filter ? 28 : 48;
     const vh = window.innerHeight;
     const vw = window.innerWidth;
 
     for (const el of candidates) {
       if (nodes.length >= maxNodes) break;
       if (!isVisible(el)) continue;
+      if (!isInteractiveImage(el)) continue;
 
       const label = getLabel(el);
       const role = shortRole(el);
-      if (!label && role !== "input") continue;
+      if (!label && role !== "input" && role !== "select") continue;
 
       const dedupeKey = `${role}|${label.toLowerCase()}`;
       if (label && seenKeys.has(dedupeKey)) continue;
@@ -166,6 +196,9 @@
       };
       if (role === "input" && typeof el.value === "string" && !isSensitiveInput(el)) {
         entry.value = el.value.slice(0, 80);
+      } else if (role === "select" && el.tagName === "SELECT") {
+        const selected = el.options?.[el.selectedIndex]?.text || el.value || "";
+        if (selected) entry.value = cleanText(selected, 40);
       }
       nodes.push(entry);
     }
@@ -243,6 +276,19 @@
         const addBtn = document.querySelector("#add-to-cart-button, input[name='submit.add-to-cart']");
         if (addBtn && isVisible(addBtn)) {
           pushClickable(addBtn, "Ajouter au panier", "bouton panier");
+        }
+        const swatches = Array.from(
+          document.querySelectorAll(
+            "#variation_color_name img[alt], #inline-twister-row-color_name img[alt], .swatchAvailable img[alt]"
+          )
+        ).filter((img) => isVisible(img));
+        const seenSwatches = new Set();
+        for (const img of swatches) {
+          if (seenSwatches.size >= 6) break;
+          const colorName = cleanText(img.getAttribute("alt") || "", 45);
+          if (!colorName || seenSwatches.has(colorName.toLowerCase())) continue;
+          seenSwatches.add(colorName.toLowerCase());
+          pushClickable(img, colorName, "couleur/variante");
         }
         const cartLink = document.querySelector("#nav-cart, a[href*='/gp/cart/view.html']");
         if (cartLink && isVisible(cartLink)) {
