@@ -191,7 +191,7 @@ flowchart TD
     - Empreinte RAM du binaire `noname-mcp-server`.
   - **Critère de fin :** chiffres réels, reproductibles et prêts à publier dans le `README.md`.
 
-- [ ] **A14 — Binaire Release `noname-mcp-server` & `--doctor`** (`feat/r2-a14-release-binary`)
+- [x] **A14 — Binaire Release `noname-mcp-server` & `--doctor`** (`feat/r2-a14-release-binary`)
   - Ajouter un profil Cargo `[profile.release]` optimisé (`lto = true`, `codegen-units = 1`, `strip = true`) pour un binaire léger (< 5 Mo).
   - Ajouter les sous-commandes/flags `--version` et `--doctor` (vérifie UIA/Accessibilité, port IPC `47890`, permissions OS et imprime un diagnostic clair).
   - **Critère de fin :** `cargo build --release -p noname-mcp-server` rapide, léger, `--doctor` passe sur Windows et macOS.
