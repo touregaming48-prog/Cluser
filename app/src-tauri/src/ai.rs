@@ -667,10 +667,26 @@ fn maybe_run_final_verification(
         "Vérification finale bornée (1× max) avant clôture...",
     );
 
-    let state = executor
-        .execute_tool("browser_extract", &json!({}))
-        .or_else(|_| executor.execute_tool("get_ui_tree", &json!({})))
-        .unwrap_or_else(|e| format!("(Impossible de relire l'écran : {e})"));
+    let used_browser_tool = traces.iter().any(|t| {
+        matches!(
+            t.tool.as_str(),
+            "open_search"
+                | "open_url"
+                | "browser_extract"
+                | "browser_list_tabs"
+                | "browser_switch_tab"
+                | "browser_history"
+        )
+    });
+
+    let state = if used_browser_tool {
+        executor
+            .execute_tool("browser_extract", &json!({}))
+            .or_else(|_| executor.execute_tool("get_ui_tree", &json!({})))
+    } else {
+        executor.execute_tool("get_ui_tree", &json!({}))
+    }
+    .unwrap_or_else(|e| format!("(Impossible de relire l'écran : {e})"));
     let compact_state: String = state.chars().take(1200).collect();
 
     Some(format!(

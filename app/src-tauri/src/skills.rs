@@ -25,8 +25,8 @@ const SKILLS: &[SiteSkill] = &[
         recipe: "[SKILL GITHUB] Utilise `open_search(site=\"github\", query=\"...\")` ou `open_url` direct vers `https://github.com/...`, puis `browser_extract()` pour lire les résultats/repos en 1 appel.",
     },
     SiteSkill {
-        keywords: &["notepad", "bloc-notes", "textedit", "notes", "écris", "ecris"],
-        recipe: "[SKILL ÉDITEUR] Utilise `batch_actions` : `launch_app` (TextEdit/Notes sur macOS, notepad sur Windows) → `wait_ms(400)` → `type_text` pour tout faire en 1 seul tour.",
+        keywords: &["word", "poème", "poeme", "notepad", "bloc-notes", "textedit", "notes", "écris", "ecris"],
+        recipe: "[SKILL ÉDITEUR / WORD] 1) Appelle `launch_app(name=\"Microsoft Word\")` (ou TextEdit/Notes sur macOS, notepad sur Windows) — un document vierge est créé automatiquement. 2) Attends `wait_ms(800)` puis appelle `type_text(text=\"...\")` (avec `\\n` pour les sauts de ligne) directement dans la page sans ouvrir de navigateur !",
     },
     SiteSkill {
         keywords: &["finder", "explorateur", "explorer", "fichier", "dossier"],

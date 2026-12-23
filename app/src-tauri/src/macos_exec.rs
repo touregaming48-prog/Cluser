@@ -48,6 +48,7 @@ pub struct DesktopExecutor {
     policies: PermissionPolicies,
     last_nodes: Vec<CachedNode>,
     last_tree_from_browser: bool,
+    prefer_browser_dom: bool,
     #[cfg(target_os = "windows")]
     win_adapter: noname_os_adapter::windows::WindowsAdapter,
     #[cfg(target_os = "windows")]
@@ -72,6 +73,7 @@ impl DesktopExecutor {
             policies,
             last_nodes: Vec::new(),
             last_tree_from_browser: false,
+            prefer_browser_dom: true,
             #[cfg(target_os = "windows")]
             win_adapter: noname_os_adapter::windows::WindowsAdapter::default(),
             #[cfg(target_os = "windows")]
@@ -215,9 +217,22 @@ impl DesktopExecutor {
                     .or_else(|| args.get("app_name"))
                     .and_then(Value::as_str)
                     .ok_or_else(|| "Paramètre manquant: name".to_string())?;
+                let lower = app_name.trim().to_lowercase();
+                let is_browser = lower.contains("chrome")
+                    || lower.contains("comet")
+                    || lower.contains("safari")
+                    || lower.contains("edge")
+                    || lower.contains("firefox")
+                    || lower.contains("brave")
+                    || lower.contains("arc");
+                self.prefer_browser_dom = is_browser;
+                if !is_browser {
+                    self.last_tree_from_browser = false;
+                }
                 self.launch_app(app_name)
             }
             "open_url" => {
+                self.prefer_browser_dom = true;
                 let url = args
                     .get("url")
                     .and_then(Value::as_str)
@@ -226,6 +241,7 @@ impl DesktopExecutor {
                 self.open_url(url, browser)
             }
             "open_search" => {
+                self.prefer_browser_dom = true;
                 let site = args
                     .get("site")
                     .and_then(Value::as_str)
@@ -473,9 +489,21 @@ impl DesktopExecutor {
     fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
         use std::process::Command;
 
-        self.show_cursor(420.0, 220.0, &format!("Ouverture · {app_name}"), None);
+        let normalized = match app_name.trim().to_lowercase().as_str() {
+            "word" | "ms word" | "microsoft word" => "Microsoft Word",
+            "excel" | "ms excel" | "microsoft excel" => "Microsoft Excel",
+            "powerpoint" | "ms powerpoint" | "microsoft powerpoint" => "Microsoft PowerPoint",
+            "outlook" | "microsoft outlook" => "Microsoft Outlook",
+            "onenote" | "microsoft onenote" => "Microsoft OneNote",
+            "chrome" | "google chrome" => "Google Chrome",
+            "vscode" | "vs code" | "code" => "Visual Studio Code",
+            "notepad" | "bloc-notes" => "TextEdit",
+            _ => app_name.trim(),
+        };
 
-        if app_name.eq_ignore_ascii_case("finder") {
+        self.show_cursor(420.0, 220.0, &format!("Ouverture · {normalized}"), None);
+
+        if normalized.eq_ignore_ascii_case("finder") {
             let script = r#"
                 tell application "Finder"
                     activate
@@ -493,16 +521,42 @@ impl DesktopExecutor {
             }
         } else {
             let status = Command::new("open")
-                .args(["-a", app_name])
+                .args(["-a", normalized])
                 .status()
-                .map_err(|e| format!("Impossible de lancer {app_name}: {e}"))?;
+                .map_err(|e| format!("Impossible de lancer {normalized}: {e}"))?;
             if !status.success() {
-                return Err(format!("Application introuvable sur macOS: {app_name}"));
+                return Err(format!("Application introuvable sur macOS: {normalized}"));
+            }
+            if normalized == "Microsoft Word" {
+                thread::sleep(Duration::from_millis(650));
+                let word_script = r#"
+                    tell application "Microsoft Word"
+                        activate
+                        if (count of documents) is 0 then
+                            make new document
+                        end if
+                    end tell
+                "#;
+                let _ = Command::new("osascript").args(["-e", word_script]).output();
+                thread::sleep(Duration::from_millis(350));
+            } else if normalized == "TextEdit" {
+                thread::sleep(Duration::from_millis(350));
+                let te_script = r#"
+                    tell application "TextEdit"
+                        activate
+                        if (count of documents) is 0 then
+                            make new document
+                        end if
+                    end tell
+                "#;
+                let _ = Command::new("osascript").args(["-e", te_script]).output();
             }
         }
 
         thread::sleep(Duration::from_millis(280));
-        Ok(format!("Application '{app_name}' ouverte et mise au premier plan."))
+        Ok(format!(
+            "Application '{normalized}' ouverte et mise au premier plan (document prêt)."
+        ))
     }
 
     #[cfg(target_os = "windows")]
@@ -758,8 +812,9 @@ impl DesktopExecutor {
 
     fn get_ui_tree(&mut self, filter: Option<&str>) -> Result<String, String> {
         // Niveau 1 (Adaptive App Driver, cross-platform macOS + Windows) :
-        // si l'extension navigateur est connectée, on lit le vrai DOM en ~5 ms !
-        if self.browser.is_connected() {
+        // si l'extension navigateur est connectée ET qu'on pilote le navigateur (pas Word/Finder/Notepad),
+        // on lit le vrai DOM en ~5 ms !
+        if self.prefer_browser_dom && self.browser.is_connected() {
             if let Ok(res) = self.browser.call("snapshot", json!({ "filter": filter.unwrap_or("") })) {
                 let title = res.get("title").and_then(Value::as_str).unwrap_or("Page web");
                 let url = res.get("url").and_then(Value::as_str).unwrap_or("");
@@ -1093,7 +1148,7 @@ if (procs.length === 0) {
                 let cx = b.x + b.w / 2.0;
                 let cy = b.y + b.h / 2.0;
                 self.show_cursor(cx, cy, &format!("Clic DOM · {clicked}"), Some(b));
-                thread::sleep(Duration::from_millis(160));
+                thread::sleep(Duration::from_millis(340));
                 self.pulse_click(cx, cy, double_click);
             }
             thread::sleep(Duration::from_millis(320));
@@ -1121,7 +1176,7 @@ if (procs.length === 0) {
             &format!("Clic · {}", if node.name.is_empty() { &node.role } else { &node.name }),
             Some(node.bounds.clone()),
         );
-        thread::sleep(Duration::from_millis(220));
+        thread::sleep(Duration::from_millis(360));
         if self.is_stopped() {
             return Err("Arrêt d'urgence".into());
         }
@@ -1369,6 +1424,56 @@ mod macos_cg {
     }
 
     pub fn click_at(x: f64, y: f64, double_click: bool) {
+        use std::sync::Mutex;
+        static LAST_POS: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+
+        let (start_x, start_y) = {
+            let guard = LAST_POS.lock().ok();
+            guard
+                .and_then(|g| *g)
+                .unwrap_or(((x - 90.0).max(20.0), (y + 60.0).max(20.0)))
+        };
+
+        // Glissement fluide en léger arc de Bézier pour le pointeur système macOS
+        let dx = x - start_x;
+        let dy = y - start_y;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist > 4.0 {
+            let steps: usize = ((dist / 35.0).round() as usize).clamp(8, 22);
+            let arc = (dist * 0.14).clamp(14.0, 70.0);
+            let ctrl_x = (start_x + x) * 0.5 - (dy / dist) * arc;
+            let ctrl_y = (start_y + y) * 0.5 + (dx / dist) * arc;
+
+            for i in 1..=steps {
+                let raw_t = i as f64 / steps as f64;
+                let t = if raw_t < 0.5 {
+                    4.0 * raw_t * raw_t * raw_t
+                } else {
+                    1.0 - (-2.0 * raw_t + 2.0).powi(3) / 2.0
+                };
+                let inv = 1.0 - t;
+                let px = inv * inv * start_x + 2.0 * inv * t * ctrl_x + t * t * x;
+                let py = inv * inv * start_y + 2.0 * inv * t * ctrl_y + t * t * y;
+                unsafe {
+                    let mv = CGEventCreateMouseEvent(
+                        std::ptr::null(),
+                        CG_EVENT_MOUSE_MOVED,
+                        CGPoint { x: px, y: py },
+                        CG_MOUSE_BUTTON_LEFT,
+                    );
+                    if !mv.is_null() {
+                        CGEventPost(CG_HID_EVENT_TAP, mv);
+                        CFRelease(mv);
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        if let Ok(mut g) = LAST_POS.lock() {
+            *g = Some((x, y));
+        }
+
         let pt = CGPoint { x, y };
         unsafe {
             let mv = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_MOUSE_MOVED, pt, CG_MOUSE_BUTTON_LEFT);
@@ -1376,7 +1481,7 @@ mod macos_cg {
                 CGEventPost(CG_HID_EVENT_TAP, mv);
                 CFRelease(mv);
             }
-            thread::sleep(Duration::from_millis(30));
+            thread::sleep(Duration::from_millis(25));
 
             let clicks = if double_click { 2 } else { 1 };
             for i in 1..=clicks {
@@ -1400,25 +1505,51 @@ mod macos_cg {
         }
     }
 
+    fn post_return_key() {
+        unsafe {
+            let down = CGEventCreateKeyboardEvent(std::ptr::null(), 36, true);
+            let up = CGEventCreateKeyboardEvent(std::ptr::null(), 36, false);
+            if !down.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, down);
+                CFRelease(down);
+            }
+            thread::sleep(Duration::from_millis(12));
+            if !up.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, up);
+                CFRelease(up);
+            }
+        }
+        thread::sleep(Duration::from_millis(18));
+    }
+
     pub fn type_unicode(text: &str) {
-        let utf16: Vec<u16> = text.encode_utf16().collect();
-        for chunk in utf16.chunks(16) {
-            unsafe {
-                let down = CGEventCreateKeyboardEvent(std::ptr::null(), 0, true);
-                let up = CGEventCreateKeyboardEvent(std::ptr::null(), 0, false);
-                if !down.is_null() {
-                    CGEventKeyboardSetUnicodeString(down, chunk.len(), chunk.as_ptr());
-                    CGEventPost(CG_HID_EVENT_TAP, down);
-                    CFRelease(down);
-                }
-                thread::sleep(Duration::from_millis(5));
-                if !up.is_null() {
-                    CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr());
-                    CGEventPost(CG_HID_EVENT_TAP, up);
-                    CFRelease(up);
+        let normalized = text.replace("\r\n", "\n");
+        let lines: Vec<&str> = normalized.split('\n').collect();
+        for (idx, line) in lines.iter().enumerate() {
+            if !line.is_empty() {
+                let utf16: Vec<u16> = line.encode_utf16().collect();
+                for chunk in utf16.chunks(16) {
+                    unsafe {
+                        let down = CGEventCreateKeyboardEvent(std::ptr::null(), 0, true);
+                        let up = CGEventCreateKeyboardEvent(std::ptr::null(), 0, false);
+                        if !down.is_null() {
+                            CGEventKeyboardSetUnicodeString(down, chunk.len(), chunk.as_ptr());
+                            CGEventPost(CG_HID_EVENT_TAP, down);
+                            CFRelease(down);
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                        if !up.is_null() {
+                            CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr());
+                            CGEventPost(CG_HID_EVENT_TAP, up);
+                            CFRelease(up);
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(10));
                 }
             }
-            thread::sleep(Duration::from_millis(8));
+            if idx + 1 < lines.len() {
+                post_return_key();
+            }
         }
     }
 
