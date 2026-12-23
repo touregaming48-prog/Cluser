@@ -1,4 +1,5 @@
 mod ipc;
+mod recovery;
 mod security;
 
 use ipc::{IpcClient, DEFAULT_IPC_URL, DEFAULT_PERMISSION_TIMEOUT};
@@ -8,8 +9,9 @@ use noname_os_adapter::{
 };
 use noname_protocol::{
     estimate_tokens, estimate_tokens_saved, format_compact, format_delta, stabilize_ids, Rect,
-    UiSnapshot, SCREENSHOT_BASELINE_TOKENS,
+    UiNode, UiSnapshot, SCREENSHOT_BASELINE_TOKENS,
 };
+use recovery::{format_recovery_error, reanchor_node, AnchorHistory, NodeAnchor};
 use security::{check_critical_click, check_sensitive_input_field, LoopBreaker};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -21,6 +23,7 @@ const TOOLS_CONTRACT: &str = include_str!("../../../protocol/mcp-tools.json");
 struct ServerState {
     adapter: Box<dyn OsAdapter>,
     last_snapshot: Option<UiSnapshot>,
+    anchors: AnchorHistory,
     ipc: IpcClient,
     loop_breaker: LoopBreaker,
 }
@@ -47,15 +50,114 @@ impl ServerState {
         Self {
             adapter,
             last_snapshot: None,
+            anchors: AnchorHistory::default(),
             ipc,
             loop_breaker: LoopBreaker::default(),
         }
     }
 
+    fn cache_snapshot(&mut self, snap: UiSnapshot) {
+        self.anchors.record_snapshot(&snap);
+        self.last_snapshot = Some(snap);
+    }
+
+    fn refresh_snapshot_for_recovery(
+        &mut self,
+    ) -> Result<(Option<UiSnapshot>, UiSnapshot), String> {
+        let prev = self.last_snapshot.clone();
+        let mut fresh = match &prev {
+            Some(p) if !p.window_id.is_empty() => self
+                .adapter
+                .snapshot_window(&p.window_id, 8)
+                .or_else(|_| self.adapter.snapshot_active_window(8))?,
+            _ => self.adapter.snapshot_active_window(8)?,
+        };
+        if let Some(p) = &prev {
+            if p.window_id == fresh.window_id {
+                stabilize_ids(p, &mut fresh);
+            }
+        }
+        self.cache_snapshot(fresh.clone());
+        Ok((prev, fresh))
+    }
+
+    /// Résout un `id` avec 1 tentative rapide de ré-ancrage par `(role, name)` si l'élément
+    /// est absent, désactivé ou sans dimension valide dans le snapshot en cache.
+    fn resolve_node_with_healing(
+        &mut self,
+        id: u32,
+        action: &str,
+    ) -> Result<(UiNode, Option<u32>), String> {
+        if self.last_snapshot.is_none() {
+            let snap = self.adapter.snapshot_active_window(8)?;
+            self.cache_snapshot(snap);
+        }
+        let cached = self
+            .last_snapshot
+            .as_ref()
+            .and_then(|s| s.nodes.iter().find(|n| n.id == id))
+            .cloned();
+
+        if let Some(ref node) = cached {
+            if node.enabled && node.bounds.w > 0 && node.bounds.h > 0 {
+                return Ok((node.clone(), None));
+            }
+        }
+
+        let anchor = cached
+            .as_ref()
+            .map(|n| NodeAnchor {
+                role: n.role.clone(),
+                name: n.name.clone(),
+                bounds: n.bounds,
+            })
+            .or_else(|| self.anchors.get(id).cloned());
+
+        let (prev, fresh) = self.refresh_snapshot_for_recovery()?;
+
+        if let Some(fresh_by_id) = fresh.nodes.iter().find(|n| n.id == id) {
+            let matches_anchor = match &anchor {
+                Some(a) => {
+                    fresh_by_id.role == a.role
+                        && fresh_by_id.name.trim().eq_ignore_ascii_case(a.name.trim())
+                }
+                None => true,
+            };
+            if matches_anchor
+                && fresh_by_id.enabled
+                && fresh_by_id.bounds.w > 0
+                && fresh_by_id.bounds.h > 0
+            {
+                return Ok((fresh_by_id.clone(), Some(id)));
+            }
+        }
+
+        if let Some(ref anc) = anchor {
+            if let Some(reanchored) = reanchor_node(anc, &fresh.nodes) {
+                if reanchored.enabled {
+                    return Ok((reanchored, Some(id)));
+                }
+            }
+        }
+
+        Err(format_recovery_error(
+            action,
+            id,
+            anchor.as_ref(),
+            "Élément introuvable ou inactif après rafraîchissement UI",
+            prev.as_ref(),
+            &fresh,
+        ))
+    }
+
     fn ensure_not_sensitive_target(&mut self, id: Option<u32>) -> Result<(), String> {
         let snap = match &self.last_snapshot {
             Some(s) => s.clone(),
-            None => self.adapter.snapshot_active_window(8)?,
+            None => {
+                let s = self.adapter.snapshot_active_window(8)?;
+                self.cache_snapshot(s.clone());
+                s
+            }
         };
         let target = match id {
             Some(target_id) => snap.nodes.iter().find(|n| n.id == target_id),
@@ -72,22 +174,14 @@ impl ServerState {
         Ok(())
     }
 
-    fn execute_click(
+    fn execute_click_inner(
         &mut self,
         id: u32,
         button: MouseButton,
         button_str: &str,
         double_click: bool,
-    ) -> Result<String, String> {
-        let snap = match &self.last_snapshot {
-            Some(s) => s.clone(),
-            None => self.adapter.snapshot_active_window(8)?,
-        };
-        let node = snap
-            .nodes
-            .iter()
-            .find(|n| n.id == id)
-            .ok_or_else(|| format!("Element id={id} not found in current UI tree"))?;
+    ) -> Result<(UiNode, String), String> {
+        let (node, reanchored_from) = self.resolve_node_with_healing(id, "click_element")?;
         let (cx, cy) = node.bounds.center();
 
         let label = format!("Clic : {}", node.name);
@@ -99,8 +193,94 @@ impl ServerState {
         self.ipc.check_execution_allowed()?;
         self.ipc.emit_cursor_click(cx, cy, button_str, double_click);
 
-        self.adapter.click_point(cx, cy, button, double_click)?;
-        let summary = format!("Clicked [{id}] \"{}\" at ({cx}, {cy})", node.name);
+        match self.adapter.click_point(cx, cy, button, double_click) {
+            Ok(()) => {
+                let summary = match reanchored_from {
+                    Some(old_id) => format!(
+                        "Clicked [{}] \"{}\" at ({cx}, {cy}) (re-anchored from id={old_id})",
+                        node.id, node.name
+                    ),
+                    None => format!("Clicked [{}] \"{}\" at ({cx}, {cy})", node.id, node.name),
+                };
+                Ok((node, summary))
+            }
+            Err(first_err) => {
+                let anchor = NodeAnchor {
+                    role: node.role.clone(),
+                    name: node.name.clone(),
+                    bounds: node.bounds,
+                };
+                let (prev, fresh) = self.refresh_snapshot_for_recovery()?;
+                let Some(fresh_node) = reanchor_node(&anchor, &fresh.nodes) else {
+                    return Err(format_recovery_error(
+                        "click_element",
+                        id,
+                        Some(&anchor),
+                        &first_err,
+                        prev.as_ref(),
+                        &fresh,
+                    ));
+                };
+                if !fresh_node.enabled {
+                    return Err(format_recovery_error(
+                        "click_element",
+                        id,
+                        Some(&anchor),
+                        "Élément ré-ancré désactivé",
+                        prev.as_ref(),
+                        &fresh,
+                    ));
+                }
+                if check_critical_click(&fresh_node.role, &fresh_node.name).is_some()
+                    && check_critical_click(&node.role, &node.name).is_none()
+                {
+                    return Err(format_recovery_error(
+                        "click_element",
+                        id,
+                        Some(&anchor),
+                        "Ré-ancrage annulé : la nouvelle cible est critique et nécessite une confirmation explicite",
+                        prev.as_ref(),
+                        &fresh,
+                    ));
+                }
+
+                let (nx, ny) = fresh_node.bounds.center();
+                let retry_label = format!("Clic (re-ancré) : {}", fresh_node.name);
+                self.ipc
+                    .emit_cursor_move(nx, ny, Some(fresh_node.bounds), Some(&retry_label));
+                if self.ipc.is_connected() {
+                    thread::sleep(Duration::from_millis(40));
+                }
+                self.ipc.check_execution_allowed()?;
+                self.ipc.emit_cursor_click(nx, ny, button_str, double_click);
+
+                if let Err(retry_err) = self.adapter.click_point(nx, ny, button, double_click) {
+                    return Err(format_recovery_error(
+                        "click_element",
+                        id,
+                        Some(&anchor),
+                        &retry_err,
+                        prev.as_ref(),
+                        &fresh,
+                    ));
+                }
+                let summary = format!(
+                    "Clicked [{}] \"{}\" at ({nx}, {ny}) (re-anchored from id={id})",
+                    fresh_node.id, fresh_node.name
+                );
+                Ok((fresh_node, summary))
+            }
+        }
+    }
+
+    fn execute_click(
+        &mut self,
+        id: u32,
+        button: MouseButton,
+        button_str: &str,
+        double_click: bool,
+    ) -> Result<String, String> {
+        let (_, summary) = self.execute_click_inner(id, button, button_str, double_click)?;
         Ok(summary)
     }
 
@@ -112,8 +292,19 @@ impl ServerState {
         submit: bool,
     ) -> Result<String, String> {
         let count = text.chars().count();
+        let mut reanchored_note = String::new();
         if let Some(target_id) = id {
-            let _ = self.execute_click(target_id, MouseButton::Left, "left", false)?;
+            let (clicked_node, click_summary) =
+                self.execute_click_inner(target_id, MouseButton::Left, "left", false)?;
+            if click_summary.contains("re-anchored") {
+                reanchored_note = format!(" (re-anchored id={target_id} -> {})", clicked_node.id);
+            }
+            if let Some(reason) = check_sensitive_input_field(&clicked_node.name) {
+                return Err(format!(
+                    "Saisie bloquée par sécurité ({reason}) sur le champ [{}] \"{}\". Saisis toi-même tes identifiants ou coordonnées bancaires.",
+                    clicked_node.id, clicked_node.name
+                ));
+            }
             thread::sleep(Duration::from_millis(30));
         }
         self.ipc.check_execution_allowed()?;
@@ -124,7 +315,9 @@ impl ServerState {
         self.ipc
             .emit_keyboard_activity(&format!("Saisie ({count} caractères)"));
         self.adapter.type_text(text, submit)?;
-        Ok(format!("Typed {count} chars (submit={submit})"))
+        Ok(format!(
+            "Typed {count} chars (submit={submit}){reanchored_note}"
+        ))
     }
 
     fn execute_scroll(
@@ -135,15 +328,7 @@ impl ServerState {
         amount: u32,
     ) -> Result<String, String> {
         let target = if let Some(target_id) = id {
-            let snap = match &self.last_snapshot {
-                Some(s) => s.clone(),
-                None => self.adapter.snapshot_active_window(8)?,
-            };
-            let node = snap
-                .nodes
-                .iter()
-                .find(|n| n.id == target_id)
-                .ok_or_else(|| format!("Element id={target_id} not found in current UI tree"))?;
+            let (node, _) = self.resolve_node_with_healing(target_id, "scroll_element")?;
             Some(node.bounds)
         } else {
             None
@@ -279,7 +464,7 @@ impl ServerState {
                     ),
                 };
                 self.ipc.emit_action_log("get_ui_tree", &summary, est);
-                self.last_snapshot = Some(snap);
+                self.cache_snapshot(snap);
                 Ok(format!("{rendered}\n[tokens≈{est}, saved≈{saved}]"))
             }
             "get_region_screenshot" => {
@@ -339,19 +524,11 @@ impl ServerState {
                     .unwrap_or(false);
                 let (button, button_str) = Self::parse_button(args);
 
-                let snap = match &self.last_snapshot {
-                    Some(s) => s.clone(),
-                    None => self.adapter.snapshot_active_window(8)?,
-                };
-                let node = snap
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == id)
-                    .ok_or_else(|| format!("Element id={id} not found in current UI tree"))?;
+                let (node, reanchored) = self.resolve_node_with_healing(id, "click_element")?;
                 if let Some(reason) = check_critical_click(&node.role, &node.name) {
                     let desc = format!(
-                        "⚠️ Action critique ({reason}) : cliquer sur [{id}] \"{}\"",
-                        node.name
+                        "⚠️ Action critique ({reason}) : cliquer sur [{}] \"{}\"",
+                        node.id, node.name
                     );
                     self.ipc.request_explicit_confirmation(
                         "mouse_keyboard",
@@ -360,7 +537,7 @@ impl ServerState {
                         DEFAULT_PERMISSION_TIMEOUT,
                     )?;
                 } else {
-                    let desc = format!("Cliquer sur [{id}] \"{}\"", node.name);
+                    let desc = format!("Cliquer sur [{}] \"{}\"", node.id, node.name);
                     self.ipc.request_permission(
                         "mouse_keyboard",
                         "click_element",
@@ -368,7 +545,10 @@ impl ServerState {
                         DEFAULT_PERMISSION_TIMEOUT,
                     )?;
                 }
-                let summary = self.execute_click(id, button, button_str, double_click)?;
+                let mut summary = self.execute_click(node.id, button, button_str, double_click)?;
+                if reanchored.is_some() && !summary.contains("re-anchored") {
+                    summary.push_str(&format!(" (re-anchored from id={id})"));
+                }
                 self.ipc.emit_action_log("click_element", &summary, 18);
                 Ok(summary)
             }
@@ -383,7 +563,15 @@ impl ServerState {
                     .get("clear_first")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                self.ensure_not_sensitive_target(id)?;
+                let (resolved_id, reanchored_from) = match id {
+                    Some(target_id) => {
+                        let (node, reanchored) =
+                            self.resolve_node_with_healing(target_id, "type_text")?;
+                        (Some(node.id), reanchored)
+                    }
+                    None => (None, None),
+                };
+                self.ensure_not_sensitive_target(resolved_id)?;
                 let count = text.chars().count();
                 let desc = format!("Saisir {count} caractères (submit={submit})");
                 self.ipc.request_permission(
@@ -392,7 +580,12 @@ impl ServerState {
                     &desc,
                     DEFAULT_PERMISSION_TIMEOUT,
                 )?;
-                let summary = self.execute_type_text(id, text, clear_first, submit)?;
+                let mut summary = self.execute_type_text(resolved_id, text, clear_first, submit)?;
+                if let Some(old_id) = reanchored_from {
+                    if !summary.contains("re-anchored") {
+                        summary.push_str(&format!(" (re-anchored from id={old_id})"));
+                    }
+                }
                 self.ipc.emit_action_log("type_text", &summary, 16);
                 Ok(summary)
             }
@@ -583,7 +776,7 @@ impl ServerState {
                     Some(prev) => format_delta(prev, &snap),
                     None => format_compact(&snap),
                 };
-                self.last_snapshot = Some(snap);
+                self.cache_snapshot(snap);
 
                 let body = format!(
                     "BATCH ({} ok): {}\n{diff}",
@@ -1288,6 +1481,7 @@ mod tests {
         ServerState {
             adapter: Box::new(SecurityMockAdapter { focused_id }),
             last_snapshot: None,
+            anchors: AnchorHistory::default(),
             ipc,
             loop_breaker: LoopBreaker::default(),
         }
@@ -1537,5 +1731,355 @@ mod tests {
                 &json!({ "window_id": "nonexistent-window", "diff_only": false }),
             )
             .is_err());
+    }
+
+    struct ShiftingAdapter {
+        snapshots: Vec<UiSnapshot>,
+        snap_idx: usize,
+        fail_first_click_at: Option<(i32, i32)>,
+        clicked_points: std::sync::Arc<std::sync::Mutex<Vec<(i32, i32)>>>,
+        typed_texts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl OsAdapter for ShiftingAdapter {
+        fn snapshot_active_window(&mut self, _max_depth: usize) -> Result<UiSnapshot, String> {
+            let idx = self.snap_idx.min(self.snapshots.len() - 1);
+            let snap = self.snapshots[idx].clone();
+            if self.snap_idx + 1 < self.snapshots.len() {
+                self.snap_idx += 1;
+            }
+            Ok(snap)
+        }
+
+        fn click_point(
+            &mut self,
+            x: i32,
+            y: i32,
+            _button: MouseButton,
+            _double_click: bool,
+        ) -> Result<(), String> {
+            if self.fail_first_click_at.take() == Some((x, y)) {
+                return Err("Stale coordinates after window move".into());
+            }
+            self.clicked_points.lock().unwrap().push((x, y));
+            Ok(())
+        }
+
+        fn type_text(&mut self, text: &str, _submit: bool) -> Result<(), String> {
+            self.typed_texts.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+
+        fn press_hotkey(&mut self, _keys: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn scroll(
+            &mut self,
+            _target: Option<Rect>,
+            _direction: ScrollDirection,
+            _amount: u32,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn launch_app(&mut self, _name: &str, _args: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn shifting_node(id: u32, role: noname_protocol::UiRole, name: &str, bounds: Rect) -> UiNode {
+        UiNode {
+            id,
+            role,
+            name: name.into(),
+            value: None,
+            enabled: true,
+            focused: false,
+            bounds,
+        }
+    }
+
+    #[test]
+    fn self_healing_reanchors_click_when_window_moves_and_id_shifts() {
+        let clicked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let typed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s1 = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "Éditeur".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![shifting_node(
+                2,
+                noname_protocol::UiRole::Btn,
+                "Enregistrer",
+                Rect {
+                    x: 660,
+                    y: 30,
+                    w: 100,
+                    h: 32,
+                },
+            )],
+        };
+        let s2 = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "Éditeur".into(),
+            bounds: Rect {
+                x: 200,
+                y: 100,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![shifting_node(
+                5,
+                noname_protocol::UiRole::Btn,
+                "Enregistrer",
+                Rect {
+                    x: 900,
+                    y: 200,
+                    w: 100,
+                    h: 32,
+                },
+            )],
+        };
+        let mut state = ServerState {
+            adapter: Box::new(ShiftingAdapter {
+                snapshots: vec![s1, s2],
+                snap_idx: 0,
+                fail_first_click_at: Some((710, 46)),
+                clicked_points: clicked.clone(),
+                typed_texts: typed,
+            }),
+            last_snapshot: None,
+            anchors: AnchorHistory::default(),
+            ipc: IpcClient::disabled(),
+            loop_breaker: LoopBreaker::default(),
+        };
+
+        state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .unwrap();
+        let res = state
+            .handle_tool_call("click_element", &json!({ "id": 2 }))
+            .expect("should self-heal click");
+        assert!(res.contains("re-anchored"), "got: {res}");
+        assert_eq!(*clicked.lock().unwrap(), vec![(950, 216)]);
+    }
+
+    #[test]
+    fn self_healing_reanchors_type_text_when_input_id_shifts() {
+        let clicked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let typed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s1 = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "Docs".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![shifting_node(
+                1,
+                noname_protocol::UiRole::Input,
+                "Recherche",
+                Rect {
+                    x: 100,
+                    y: 40,
+                    w: 300,
+                    h: 32,
+                },
+            )],
+        };
+        let s2 = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "Docs".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![shifting_node(
+                4,
+                noname_protocol::UiRole::Input,
+                "Recherche",
+                Rect {
+                    x: 120,
+                    y: 60,
+                    w: 300,
+                    h: 32,
+                },
+            )],
+        };
+        let mut state = ServerState {
+            adapter: Box::new(ShiftingAdapter {
+                snapshots: vec![s1, s2],
+                snap_idx: 0,
+                fail_first_click_at: Some((250, 56)),
+                clicked_points: clicked.clone(),
+                typed_texts: typed.clone(),
+            }),
+            last_snapshot: None,
+            anchors: AnchorHistory::default(),
+            ipc: IpcClient::disabled(),
+            loop_breaker: LoopBreaker::default(),
+        };
+
+        state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .unwrap();
+        let res = state
+            .handle_tool_call("type_text", &json!({ "id": 1, "text": "hello" }))
+            .expect("should self-heal type_text");
+        assert!(res.contains("re-anchored"), "got: {res}");
+        assert!(!res.contains("hello"));
+        assert_eq!(*clicked.lock().unwrap(), vec![(270, 76)]);
+        assert_eq!(*typed.lock().unwrap(), vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn self_healing_returns_structured_error_and_mini_delta_when_element_disappears() {
+        let clicked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let typed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s1 = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "App".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![shifting_node(
+                2,
+                noname_protocol::UiRole::Btn,
+                "Enregistrer",
+                Rect {
+                    x: 660,
+                    y: 30,
+                    w: 100,
+                    h: 32,
+                },
+            )],
+        };
+        let s2 = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "App".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![shifting_node(
+                9,
+                noname_protocol::UiRole::Btn,
+                "Fermer",
+                Rect {
+                    x: 10,
+                    y: 10,
+                    w: 80,
+                    h: 30,
+                },
+            )],
+        };
+        let mut state = ServerState {
+            adapter: Box::new(ShiftingAdapter {
+                snapshots: vec![s1, s2],
+                snap_idx: 0,
+                fail_first_click_at: Some((710, 46)),
+                clicked_points: clicked,
+                typed_texts: typed,
+            }),
+            last_snapshot: None,
+            anchors: AnchorHistory::default(),
+            ipc: IpcClient::disabled(),
+            loop_breaker: LoopBreaker::default(),
+        };
+
+        state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .unwrap();
+        let err = state
+            .handle_tool_call("click_element", &json!({ "id": 2 }))
+            .expect_err("must return structured recovery error");
+        assert!(err.contains("RECOVERY_FAILED"), "got: {err}");
+        assert!(err.contains("Enregistrer"), "got: {err}");
+        assert!(err.contains("Fermer"), "got: {err}");
+    }
+
+    #[test]
+    fn self_healing_never_bypasses_sensitive_field_guard() {
+        let clicked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let typed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s1 = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "Login".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![shifting_node(
+                1,
+                noname_protocol::UiRole::Input,
+                "Mot de passe",
+                Rect {
+                    x: 100,
+                    y: 40,
+                    w: 300,
+                    h: 32,
+                },
+            )],
+        };
+        let s2 = UiSnapshot {
+            window_id: "win-1".into(),
+            window_title: "Login".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![shifting_node(
+                8,
+                noname_protocol::UiRole::Input,
+                "Mot de passe",
+                Rect {
+                    x: 120,
+                    y: 80,
+                    w: 300,
+                    h: 32,
+                },
+            )],
+        };
+        let mut state = ServerState {
+            adapter: Box::new(ShiftingAdapter {
+                snapshots: vec![s1, s2],
+                snap_idx: 0,
+                fail_first_click_at: None,
+                clicked_points: clicked,
+                typed_texts: typed.clone(),
+            }),
+            last_snapshot: None,
+            anchors: AnchorHistory::default(),
+            ipc: IpcClient::disabled(),
+            loop_breaker: LoopBreaker::default(),
+        };
+
+        state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .unwrap();
+        let err = state
+            .handle_tool_call("type_text", &json!({ "id": 1, "text": "secret123" }))
+            .expect_err("sensitive field must still be blocked");
+        assert!(err.contains("Saisie bloquée par sécurité"), "got: {err}");
+        assert!(typed.lock().unwrap().is_empty());
     }
 }

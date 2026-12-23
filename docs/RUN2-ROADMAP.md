@@ -124,7 +124,7 @@ flowchart TD
   - Mesurer la réduction moyenne de tokens sur 3 apps courantes.
   - **Critère de fin :** réduction mesurée des tokens sur Explorer/Chrome/VS Code + tests unitaires verts.
 
-- [ ] **A10 — Moteur de Reprise & Self-Healing** (`feat/r2-a10-self-healing`)
+- [x] **A10 — Moteur de Reprise & Self-Healing** (`feat/r2-a10-self-healing`)
   - Si `click_element(id)` ou `type_text(id=...)` échoue parce que la fenêtre a bougé ou que le DOM/UIA a rafraîchi, tenter 1 ré-ancrage rapide par `(role, name)` avant d'échouer, et retourner un message d'erreur structuré + mini-delta pour que le LLM corrige au tour suivant sans boucler.
   - **Critère de fin :** tests unitaires de ré-ancrage réussis + zéro crash sur éléments disparus.
 

@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A10** (Elies / File A — **A7 + A8 + A9 terminées ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **SYNC R2-2 / A11 → A12** (Elies / File A — **Cycles 1 & 2 terminés : A7→A10 ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
 
 ---
 
@@ -37,7 +37,7 @@
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
 | `core/os-adapter` | Dev 1 | ✅ **Run 1 + A8 + A9 terminés** (Windows UIA, multi-fenêtres, multi-écrans DPI, **pilotes adaptatifs par app**, `SendInput`, `launch_app`, bureaux virtuels, capture zone GDI) | Prêt pour **A10** (reprise auto & self-healing) |
-| `core/mcp-server` | Dev 1 | ✅ **Run 1 + A7 + A8 terminés** (9 outils MCP + ciblage `window_id` + `list_windows` interne + garde-fous secrets/clics critiques + anti-boucle) | **SYNC R2-1** (valider exposition `list_windows` dans `protocol/mcp-tools.json`) puis **A9** |
+| `core/mcp-server` | Dev 1 | ✅ **Run 1 + A7 + A8 + A10 terminés** (9 outils MCP, `window_id`, `list_windows`, garde-fous secrets/clics critiques, anti-boucle, **reprise auto & self-healing**) | **SYNC R2-2** puis **A11** (parité macOS dans `core/os-adapter/src/macos.rs`) |
 | `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
 | CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
 
@@ -53,6 +53,14 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Elies / Dev 1 (`feat/r2-a10-self-healing`, **A10 terminée ✅ — Cycles 1 & 2 File A complets !**)
+- **Fait :**
+  - Nouveau module `core/mcp-server/src/recovery.rs` : `AnchorHistory` (mémoire des derniers `(role, name, bounds)` par `id`), `reanchor_node` (ré-ancrage par `(même rôle, même nom)` → `(rôle compatible Input/Edit/Btn/Link, même nom)` → proximité spatiale en préférant `enabled == true`), et `format_recovery_error` (`RECOVERY_FAILED` structuré + mini-delta plafonné à 25 lignes sans fuite de texte saisi).
+  - Branchement dans `core/mcp-server/src/main.rs` : résolution `resolve_node_with_healing` avant permissions/sécurité, 1 retry automatique sur `click_point` en erreur (y compris sur `type_text(id=...)` et `scroll_element(id=...)`), préservation des garde-fous **A7** (refus si la nouvelle cible ré-ancrée devient critique ou est un champ mot de passe).
+  - Tests : **65/65 passés** (`36/36` `noname-mcp-server`, `25/25` `noname-os-adapter`, `4/4` `noname-protocol`, 3 ignorés), **0 warning `clippy`**.
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/`, `app/`, `extensions/` ni `macos.rs`.
+- **Prochaine étape :** Merge PR A10 (**Cycle 2 complet : A9 + A10 + B9 + B10 ✅**), puis **SYNC R2-2** ou **A11** (`feat/r2-a11-core-macos-adapter` : parité macOS dans `core/os-adapter/src/macos.rs`).
 
 ### 2026-12-23 — Elies / Dev 1 (`feat/r2-a9-adaptive-drivers`, **A9 terminée ✅**)
 - **Fait :**
