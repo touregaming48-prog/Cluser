@@ -363,6 +363,7 @@ function saveTemplates(): void {
 let openWindows: OpenWindowDto[] = [];
 let desktopStatusOutput = "";
 let mcpBinaryInfo: McpBinaryInfo = { found: false, path: "", source: "fallback" };
+let extensionDirPath = "extensions/browser-bridge";
 let doctorOutput = "";
 let doctorRunning = false;
 let historySearchQuery = "";
@@ -1306,11 +1307,18 @@ function renderDesktopPage(): string {
         <span class="nav-badge">${runtimeInfo.ipc_connected ? dict.desktop.connectedBadge : dict.desktop.waitingBridgeBadge}</span>
       </div>
       <div class="toggle-row">
-        <div>
-          <div class="toggle-title">Extension Navigateur (Comet / Chrome DOM 5 ms)</div>
-          <div class="toggle-desc">Charge <code>extensions/browser-bridge</code> dans <code>chrome://extensions</code> pour lire et cliquer Wikipédia, Amazon, YouTube sans screenshot.</div>
+        <div style="min-width: 0;">
+          <div class="toggle-title">Extension Navigateur (Comet / Chrome / Edge · DOM 5 ms)</div>
+          <div class="toggle-desc">
+            1) Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong>.
+            2) Clique <strong>Ouvrir le dossier</strong> ci-contre puis glisse-dépose le dossier <code>browser-bridge</code> dans la page !
+          </div>
         </div>
-        <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${runtimeInfo.browser_connected ? "Connectée · DOM 5 ms" : "Non connectée"}</span>
+        <div class="actions-bar" style="flex-shrink: 0;">
+          <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${runtimeInfo.browser_connected ? "Connectée · DOM 5 ms" : "Non connectée"}</span>
+          <button id="btn-open-ext-folder" class="btn">Ouvrir le dossier</button>
+          <button id="btn-copy-ext-path" class="btn">${copiedKey === "ext-path" ? "Copié !" : "Copier chemin"}</button>
+        </div>
       </div>
     </section>
   `;
@@ -2382,6 +2390,32 @@ function bindEvents(): void {
     void refreshOpenWindows();
   });
 
+  document.querySelector("#btn-open-ext-folder")?.addEventListener("click", async () => {
+    try {
+      const opened = await invoke<string>("open_extension_folder");
+      extensionDirPath = opened;
+      showToast("Dossier browser-bridge ouvert — glisse-le dans chrome://extensions !");
+    } catch (err) {
+      showToast(String(err));
+    }
+  });
+
+  document.querySelector("#btn-copy-ext-path")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(extensionDirPath);
+      copiedKey = "ext-path";
+      render();
+      setTimeout(() => {
+        if (copiedKey === "ext-path") {
+          copiedKey = null;
+          render();
+        }
+      }, 1600);
+    } catch {
+      showToast(extensionDirPath);
+    }
+  });
+
   document.querySelector("#btn-run-doctor")?.addEventListener("click", async () => {
     doctorRunning = true;
     render();
@@ -2779,6 +2813,7 @@ async function bootstrap(): Promise<void> {
   try {
     runtimeInfo = await invoke<AppStatus>("get_app_status");
     mcpBinaryInfo = await invoke<McpBinaryInfo>("locate_mcp_binary").catch(() => mcpBinaryInfo);
+    extensionDirPath = await invoke<string>("locate_extension_dir").catch(() => extensionDirPath);
     openWindows = await invoke<OpenWindowDto[]>("list_open_windows").catch(() => []);
 
     await listen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {

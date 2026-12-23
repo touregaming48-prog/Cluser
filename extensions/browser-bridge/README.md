@@ -1,12 +1,21 @@
-# NoNameProject Browser Bridge (Extension Navigateur)
+# NoNameProject Browser Bridge (`v0.2.0`)
 
-Cette mini-extension (3 fichiers, Manifest V3) connecte **Comet, Chrome, Brave ou Edge** à l'app NoNameProject sur `ws://127.0.0.1:47891` :
-- Lecture du **DOM réel en ~5 ms** (vs ~7 000 ms en Accessibilité).
-- **~40 à 120 tokens** par page (zéro screenshot).
-- **Sécurité intégrée :** bloque automatiquement les boutons de paiement, achat immédiat ou suppression de compte.
+Extension Manifest V3 ultra-légère qui connecte **Chrome, Comet, Edge, Brave ou Arc** à ton application **NoNameProject** sur `ws://127.0.0.1:47891`.
 
-## Installation en 10 secondes (Mac & Windows)
-1. Ouvre `chrome://extensions` (ou `comet://extensions` dans Comet).
-2. Active **Mode développeur** en haut à droite.
-3. Clique sur **Charger l'extension non empaquetée** et sélectionne ce dossier (`extensions/browser-bridge`).
-4. Dans NoNameProject → **Bureau IA**, le badge **Extension Navigateur** passe instantanément au vert (**Connectée · DOM 5 ms**).
+- **Lecture DOM en ~5–30 ms** (au lieu de 3–7 s via l'accessibilité OS) — **0 capture d'écran**.
+- **Extraction structurée (`browser_extract`, ~80 tokens)** pour Wikipédia, Amazon, YouTube, GitHub, Google (y compris variantes couleur et bouton Ajouter au panier).
+- **Gestion d'onglets** (`list_tabs`, `switch_tab`, `history`) sans ouvrir d'onglets en double.
+- **Garde-fous de sécurité actifs** : bloque automatiquement les clics sur paiement, achat 1-clic, validation de commande, suppression de compte et la saisie dans les champs mots de passe / carte bancaire.
+
+## Installation en 10 secondes
+
+### Méthode la plus simple (depuis l'app NoNameProject)
+1. Ouvre l'onglet **Bureau IA** dans **NoNameProject**.
+2. Sur la ligne **Extension Navigateur**, clique **Ouvrir le dossier** (Finder ou l'Explorateur Windows s'ouvre directement sur `browser-bridge`).
+3. Dans ton navigateur, ouvre `chrome://extensions` (ou `comet://extensions` / `edge://extensions`).
+4. Active **Mode développeur** en haut à droite.
+5. **Glisse-dépose** le dossier `browser-bridge` dans la fenêtre (ou clique *Charger l'extension non empaquetée*).
+
+Le voyant passe immédiatement au vert (**`Connectée · DOM 5 ms`**) dans **Bureau IA** !
+
+> **Mise à jour après un `git pull` :** retourne sur `chrome://extensions` et clique l'icône **↻ (Recharger)** sur la carte *NoNameProject Browser Bridge*.

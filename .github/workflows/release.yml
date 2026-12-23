@@ -34,10 +34,11 @@ jobs:
       - name: Build release MCP server sidecar
         run: cargo build --release -p noname-mcp-server
 
-      - name: Stage sidecar binary into app resources
+      - name: Stage sidecar binary & extension into app resources
         shell: bash
         run: |
           mkdir -p app/src-tauri/resources
+          cp -r extensions/browser-bridge app/src-tauri/resources/browser-bridge
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp target/release/noname-mcp-server.exe app/src-tauri/resources/
           else

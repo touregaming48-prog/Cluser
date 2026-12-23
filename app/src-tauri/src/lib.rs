@@ -294,6 +294,49 @@ async fn list_open_windows() -> Result<Vec<OpenWindowDto>, String> {
     .map_err(|e| format!("Erreur lecture fenêtres : {e}"))?
 }
 
+fn resolve_extension_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let bundled = res_dir.join("browser-bridge");
+        if bundled.is_dir() {
+            return Some(bundled);
+        }
+    }
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
+        let dev_ext = repo_root.join("extensions").join("browser-bridge");
+        if dev_ext.is_dir() {
+            return Some(dev_ext);
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn locate_extension_dir(app: AppHandle) -> String {
+    resolve_extension_dir(&app)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "extensions/browser-bridge".to_string())
+}
+
+#[tauri::command]
+fn open_extension_folder(app: AppHandle) -> Result<String, String> {
+    let dir = resolve_extension_dir(&app)
+        .ok_or_else(|| "Dossier extensions/browser-bridge introuvable.".to_string())?;
+    let path_str = dir.to_string_lossy().to_string();
+
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open").arg(&dir).status();
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("explorer").arg(&dir).status();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let status = std::process::Command::new("xdg-open").arg(&dir).status();
+
+    match status {
+        Ok(_) => Ok(path_str),
+        Err(e) => Err(format!("Impossible d'ouvrir le dossier ({path_str}) : {e}")),
+    }
+}
+
 #[tauri::command]
 fn locate_mcp_binary(app: AppHandle) -> McpBinaryInfo {
     resolve_mcp_binary_info(&app)
@@ -574,7 +617,9 @@ pub fn run() {
             desktop_manage,
             list_open_windows,
             locate_mcp_binary,
-            run_mcp_doctor
+            run_mcp_doctor,
+            locate_extension_dir,
+            open_extension_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running NoNameProject Tauri application");

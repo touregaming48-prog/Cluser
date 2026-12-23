@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **DERNIÈRE LIGNE DROITE !** — `A7→A15 ✅` (File A quasi finie) & `B7→B14 ✅` (File B Cycles 1→4 complets). Reste : **choix du nom officiel** → **A16** / **B15** / **B16** + **SYNC R2-4** (`v1.0.0` Public).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **PRÊT POUR LA RELEASE `v1.0.0` !** — Nom `NoNameProject` conservé pour l'instant ; `A1→A15 ✅`, `B1→B14 ✅`, README vitrine + `CONTRIBUTING.md` + scripts `scripts/dev.sh`/`.ps1` + bouton 1-clic dossier extension livrés. Reste uniquement : publier le tag Release (`v1.0.0`) et passer le dépôt en **Public**.
 
 ---
 
@@ -54,6 +54,14 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Drissa / Dev 2 (`main`, **Onboarding Open Source, Scripts 1-Commande & Bouton Extension 1-Clic ✅**)
+- **Fait :**
+  - **Installation extension facilitée dans `Bureau IA`** (`app/src-tauri/src/lib.rs`, `app/src/main.ts`, `.github/workflows/release.yml`) : commandes `locate_extension_dir` + `open_extension_folder` (ouvre Finder / Explorateur Windows directement sur `browser-bridge` + copie chemin 1-clic pour glisser-déposer dans `chrome://extensions`, y compris depuis les installateurs Release qui embarquent désormais `resources/browser-bridge/`).
+  - **Scripts contributeurs 1-commande** : `scripts/dev.sh` (macOS) et `scripts/dev.ps1` (Windows) vérifient Rust/Node, compilent `noname-mcp-server`, lancent `--doctor`, installent `app/node_modules` et démarrent `npm run tauri dev`.
+  - **Documentation vitrine Open Source** : refonte complète de `README.md` (benchmarks réels `-97,5 %` tokens / `0,84 Mo` / `17,1 Mo` RAM, 3 parcours d'installation utilisateur / extension / dev + Ollama local), `CONTRIBUTING.md` (prérequis Win/Mac, commandes tests & PR) et `extensions/browser-bridge/README.md`.
+- **Décisions / Changements de contrat :** Décision prise de conserver le nom **`NoNameProject`** pour la V1.0 (pas de rebranding bloquant avant publication).
+- **Prochaine étape :** Tester le tag Release (`v0.2.0-rc1` ou `v1.0.0`) pour générer les installateurs `.msi`/`.exe`/`.dmg`, puis passer le dépôt en **Public** !
 
 ### 2026-12-23 — Elies / Dev 1 (`feat/r2-a15-oss-core-docs`, **A15 terminée ✅ — toutes les tâches autonomes File A bouclées !**)
 - **Fait :**
