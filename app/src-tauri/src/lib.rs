@@ -66,6 +66,106 @@ struct ScreenSize {
     height: f64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct OpenWindowDto {
+    id: String,
+    title: String,
+    is_foreground: bool,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct McpBinaryInfo {
+    found: bool,
+    path: String,
+    source: String,
+}
+
+fn position_and_show_hud(app: &AppHandle, status_text: &str) {
+    if let Some(hud) = app.get_webview_window("hud") {
+        if let Ok(Some(monitor)) = hud.primary_monitor() {
+            let pos = monitor.position();
+            let size = monitor.size();
+            let scale = monitor.scale_factor();
+            let hud_w = (360.0 * scale).round() as i32;
+            let x = pos.x + ((size.width as i32) - hud_w) / 2;
+            let y = pos.y + (18.0 * scale).round() as i32;
+            let _ = hud.set_position(PhysicalPosition::new(x, y));
+        }
+        let _ = hud.set_visible_on_all_workspaces(true);
+        let _ = hud.set_always_on_top(true);
+        let _ = hud.show();
+    }
+    let _ = app.emit_to("hud", "hud-status", status_text);
+}
+
+fn hide_hud(app: &AppHandle) {
+    if let Some(hud) = app.get_webview_window("hud") {
+        let _ = hud.hide();
+    }
+}
+
+fn resolve_mcp_binary_info(app: &AppHandle) -> McpBinaryInfo {
+    let exe_name = if cfg!(target_os = "windows") {
+        "noname-mcp-server.exe"
+    } else {
+        "noname-mcp-server"
+    };
+
+    // 1) Sidecar / ressource embarquée dans le bundle de l'installateur (Release V1)
+    if let Ok(res_dir) = app.path().resource_dir() {
+        for candidate in [res_dir.join(exe_name), res_dir.join("binaries").join(exe_name)] {
+            if candidate.is_file() {
+                return McpBinaryInfo {
+                    found: true,
+                    path: candidate.to_string_lossy().to_string(),
+                    source: "bundle".to_string(),
+                };
+            }
+        }
+    }
+
+    // 2) À côté de l'exécutable courant
+    if let Ok(cur_exe) = std::env::current_exe() {
+        if let Some(dir) = cur_exe.parent() {
+            let beside = dir.join(exe_name);
+            if beside.is_file() {
+                return McpBinaryInfo {
+                    found: true,
+                    path: beside.to_string_lossy().to_string(),
+                    source: "sidecar".to_string(),
+                };
+            }
+        }
+    }
+
+    // 3) Workspace dev local (target/release puis target/debug)
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
+        for (profile, label) in [("release", "dev-release"), ("debug", "dev-debug")] {
+            let dev_bin = repo_root.join("target").join(profile).join(exe_name);
+            if dev_bin.is_file() {
+                return McpBinaryInfo {
+                    found: true,
+                    path: dev_bin.to_string_lossy().to_string(),
+                    source: label.to_string(),
+                };
+            }
+        }
+    }
+
+    McpBinaryInfo {
+        found: false,
+        path: if cfg!(target_os = "windows") {
+            "C:\\Program Files\\NoNameProject\\noname-mcp-server.exe".to_string()
+        } else {
+            "/Applications/NoNameProject.app/Contents/Resources/noname-mcp-server".to_string()
+        },
+        source: "fallback".to_string(),
+    }
+}
+
 fn configure_overlay_window(app: &AppHandle) -> Result<ScreenSize, String> {
     let overlay = app
         .get_webview_window("overlay")
@@ -97,6 +197,7 @@ fn configure_overlay_window(app: &AppHandle) -> Result<ScreenSize, String> {
 fn execute_emergency_stop(app: &AppHandle, state: &SharedState, reason: &str) {
     state.stop_flag.store(true, Ordering::SeqCst);
     state.perm_gate.cancel_all();
+    hide_hud(app);
     let _ = app.emit_to("overlay", "ai-cursor-hide", ());
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.hide();
@@ -115,14 +216,105 @@ async fn send_ai_prompt(
     request: AiPromptRequest,
 ) -> Result<AiPromptResponse, String> {
     state.stop_flag.store(false, Ordering::SeqCst);
+    position_and_show_hud(&app, "Agent IA en cours...");
     let stop_flag = Arc::clone(&state.stop_flag);
     let browser = state.browser.clone();
     let perm_gate = state.perm_gate.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        call_provider(app, stop_flag, browser, perm_gate, request)
+    let app_for_task = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        call_provider(app_for_task, stop_flag, browser, perm_gate, request)
     })
     .await
-    .map_err(|e| format!("Erreur tâche agent: {e}"))?
+    .map_err(|e| format!("Erreur tâche agent: {e}"))?;
+    hide_hud(&app);
+    res
+}
+
+#[tauri::command]
+async fn desktop_manage(action: String, desktop_id: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use noname_os_adapter::{DesktopAction, OsAdapter};
+
+        let act = match action.trim().to_lowercase().as_str() {
+            "create" => DesktopAction::Create,
+            "list" => DesktopAction::List,
+            "switch" => DesktopAction::Switch,
+            "close" => DesktopAction::Close,
+            other => return Err(format!("Action bureau inconnue : {other}")),
+        };
+
+        #[cfg(target_os = "windows")]
+        let mut adapter = noname_os_adapter::windows::WindowsAdapter::default();
+        #[cfg(target_os = "macos")]
+        let mut adapter = noname_os_adapter::macos::MacosAdapter::default();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let mut adapter = noname_os_adapter::mock::MockAdapter::default();
+
+        adapter.manage_desktop(act, desktop_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Erreur bureau IA : {e}"))?
+}
+
+#[tauri::command]
+async fn list_open_windows() -> Result<Vec<OpenWindowDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use noname_os_adapter::OsAdapter;
+
+        #[cfg(target_os = "windows")]
+        let mut adapter = noname_os_adapter::windows::WindowsAdapter::default();
+        #[cfg(target_os = "macos")]
+        let mut adapter = noname_os_adapter::macos::MacosAdapter::default();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let mut adapter = noname_os_adapter::mock::MockAdapter::default();
+
+        let wins = adapter.list_windows()?;
+        Ok(wins
+            .into_iter()
+            .take(16)
+            .map(|w| OpenWindowDto {
+                id: w.id,
+                title: w.title,
+                is_foreground: w.is_foreground,
+                width: w.bounds.w,
+                height: w.bounds.h,
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| format!("Erreur lecture fenêtres : {e}"))?
+}
+
+#[tauri::command]
+fn locate_mcp_binary(app: AppHandle) -> McpBinaryInfo {
+    resolve_mcp_binary_info(&app)
+}
+
+#[tauri::command]
+async fn run_mcp_doctor(app: AppHandle) -> Result<String, String> {
+    let info = resolve_mcp_binary_info(&app);
+    if !info.found {
+        return Err(
+            "Binaire noname-mcp-server introuvable. Compile-le avec `cargo build --release -p noname-mcp-server` ou utilise l'installateur V1.".into(),
+        );
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = std::process::Command::new(&info.path)
+            .arg("--doctor")
+            .output()
+            .map_err(|e| format!("Impossible d'exécuter {} --doctor : {e}", info.path))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if !stdout.is_empty() {
+            Ok(stdout)
+        } else if !stderr.is_empty() {
+            Err(stderr)
+        } else {
+            Ok("Diagnostic terminé sans sortie.".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("Erreur diagnostic MCP : {e}"))?
 }
 
 #[tauri::command]
@@ -369,7 +561,11 @@ pub fn run() {
             set_overlay_visible,
             emit_cursor_move,
             emit_cursor_click,
-            run_cursor_demo
+            run_cursor_demo,
+            desktop_manage,
+            list_open_windows,
+            locate_mcp_binary,
+            run_mcp_doctor
         ])
         .run(tauri::generate_context!())
         .expect("error while running NoNameProject Tauri application");

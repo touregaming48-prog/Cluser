@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **Cycle 5 (`A15 → A16`)** (Elies / File A — **Cycles 1→4 terminés : A7→A14 ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **CYCLES 1→4 TERMINÉS DES DEUX CÔTÉS (`A7→A14 ✅` & `B7→B14 ✅`) !** Prochaine étape : **SYNC R2-4 (Test Release Candidate) + Cycle 5 final (`A15→A16` & `B15→B16` : nom officiel, docs OSS, `v1.0.0` Public)**.
 
 ---
 
@@ -38,9 +38,9 @@
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
 | `core/os-adapter` | Dev 1 | ✅ **Windows + macOS natifs (A11 + A12 terminées ✅)** (UIA/AX-JXA, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, **bureau isolé + suivi PIDs + retour auto**, capture zone) | Prêt pour **A13** (benchmarks) & test live Mac par Drissa au **SYNC R2-3** |
 | `core/mcp-server` | Dev 1 | ✅ **Cycles 1→4 terminés (A7→A14 ✅)** (9 outils MCP, sécurité, self-healing, bureau isolé, **release `0,84 Mo` LTO/strip + `--version` / `--help` / `--doctor [--json]`**) | Prêt pour **A15** (`SECURITY.md`, `docs/ADAPTER-GUIDE.md`, Clippy `-D warnings`) & sidecar **B13** |
-| `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
+| `app/` | Dev 2 | ✅ **Cycles 1→4 terminés (B7→B14 ✅)** (Multi-IA 7 providers, Mode Supervisé, Bureau IA live + HUD flottant, Templates/Recherche/Export, Sidecar + `--doctor`, curseur Bézier) | **Cycle 5** : Rebranding final **B15** & **README/Release v1.0.0** (**B16**) |
 | `benchmarks/` | Dev 1 | ✅ **Suite reproductible A13** (`bench.mjs`, `REPORT.md`, `results.json`, `run.ps1`) | Chiffres réels prêts à intégrer dans `README.md` |
-| CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
+| CI GitHub Actions | Commun | ✅ `ci.yml` (`core-rust` + `app-tauri`) + **`release.yml`** (`.msi`/`.exe`/`.dmg` + extension `.zip`) | Tag `v0.2.0-rc1` ou `v1.0.0` prêt à publier |
 
 ---
 
@@ -54,6 +54,22 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Drissa / Dev 2 (`main`, **B11 + B12 + B13 + B14 terminées ✅ — Cycles 1→4 File B complets !**)
+- **Fait :**
+  - **B11 — Panneau Bureau IA Live & Mini-Barre Flottante (`hud`)** :
+    - Nouvelle fenêtre Tauri `hud` (`app/hud.html`, `src/hud.ts`, `src/hud.css`) toujours au premier plan en haut de l'écran avec statut temps réel + boutons cliquables **Pause/Reprendre** et **Stop**, affichée automatiquement pendant l'exécution d'un prompt.
+    - Commandes Rust `desktop_manage` et `list_open_windows` branchées sur `noname-os-adapter` (Windows + macOS A11 d'Elies !) → boutons **Créer / Basculer / Lister / Fermer** et liste des fenêtres détectées en live dans **Bureau IA**.
+  - **B12 — Templates 1-Clic, Recherche Historique & Export Réglages** (`app/src/main.ts`, `styles.css`) :
+    - Modèles de prompts 1-clic (`noname_templates_v1`) avec bouton **`+ Modèle`** sur les messages + suppression individuelle.
+    - Barre de recherche temps réel dans l'historique des conversations + **Export / Import JSON** des réglages (thème, permissions, templates — **clés API jamais exportées**).
+  - **B13 — Sidecar MCP Automatique & Diagnostic `--doctor`** (`app/src-tauri/src/lib.rs`, `tauri.conf.json`, `main.ts`) :
+    - Détection automatique du binaire `noname-mcp-server(.exe)` (ressources du bundle, sidecar, `target/release`, `target/debug`), injection dynamique du vrai chemin dans les configs **Gemini CLI / Claude Code / Codex CLI / MCP JSON**, et bouton 1-clic **`Diagnostic --doctor`** dans *Paramètres → CLI*.
+  - **B14 — Pipeline GitHub Releases (`.github/workflows/release.yml`)** :
+    - Sur tag `v*.*.*` (ou `workflow_dispatch`), compile `noname-mcp-server --release`, l'embarque dans `app/src-tauri/resources/`, génère les installateurs **Windows (`.msi`/`.exe`)** et **macOS (`.dmg`)** + **`noname-browser-bridge.zip`** et crée une **Draft GitHub Release**.
+  - **Tests & Vérifications :** `64/64` tests Rust verts (`8` app + `43` mcp-server + `9` os-adapter + `4` protocol), `tsc && vite build` en 84 ms (3 bundles `main` / `overlay` / `hud`), `noname-mcp-server --doctor` validé en réel sur macOS (`Statut global : PRÊT`), 0 warning.
+- **Décisions / Changements de contrat :** Aucun fichier `core/` ou `protocol/` modifié (zéro conflit avec Elies).
+- **Prochaine étape :** **SYNC R2-4 (Test Release Candidate)** puis **Cycle 5 final** (**A15→A16** + **B15→B16**) : choisir le **nom officiel**, finaliser `SECURITY.md` / `README.md` / GIF démo et publier **`v1.0.0` Public** !
 
 ### 2026-12-23 — Elies / Dev 1 (`feat/r2-a14-release-binary`, **A14 terminée ✅ — Cycles 1→4 File A complets !**)
 - **Fait :**

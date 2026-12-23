@@ -33,6 +33,21 @@
         "shadow": false,
         "focus": false,
         "resizable": false
+      },
+      {
+        "label": "hud",
+        "title": "NoNameProject HUD",
+        "url": "hud.html",
+        "width": 360,
+        "height": 54,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "focus": false,
+        "resizable": false
       }
     ],
     "security": {
@@ -45,6 +60,9 @@
     "icon": [
       "icons/icon.png",
       "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/*"
     ]
   }
 }

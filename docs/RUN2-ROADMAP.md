@@ -163,12 +163,12 @@ flowchart TD
 
 ### File B — Drissa (`app/`)
 
-- [ ] **B11 — Panneau Bureau IA Live & Mini-Barre Flottante** (`feat/r2-b11-live-desktop-ui`)
+- [x] **B11 — Panneau Bureau IA Live & Mini-Barre Flottante** (`feat/r2-b11-live-desktop-ui`)
   - Brancher les vrais boutons **Créer / Basculer / Fermer** du panneau **Bureau IA** sur `manage_desktop` (Windows) avec statut temps réel des fenêtres actives.
   - Ajouter une **mini-barre flottante discrète** (dans l'overlay ou petite pilule *always-on-top*) affichant l'action en cours + bouton **Pause / Stop** cliquable pendant que l'IA travaille en arrière-plan.
   - **Critère de fin :** on garde le contrôle visuel et 1 clic d'arrêt même quand la fenêtre principale est réduite.
 
-- [ ] **B12 — Templates de Prompts, Recherche Historique & Export Réglages** (`feat/r2-b12-workflows-templates`)
+- [x] **B12 — Templates de Prompts, Recherche Historique & Export Réglages** (`feat/r2-b12-workflows-templates`)
   - Permettre d'épingler/enregistrer un prompt réussi en **Template 1-clic** (ex. *« Résumer un article Wikipédia »*, *« Ouvrir mon espace de travail »*).
   - Ajouter une barre de recherche dans l'historique des conversations + export/import JSON des préférences/thème/templates (en excluant toujours les clés API).
   - **Critère de fin :** l'app devient agréable au quotidien sans retaper les mêmes prompts.
@@ -198,12 +198,12 @@ flowchart TD
 
 ### File B — Drissa (`app/` + `.github/`)
 
-- [ ] **B13 — Sidecar MCP Automatique & Configuration CLI 1-Clic** (`feat/r2-b13-mcp-sidecar`)
+- [x] **B13 — Sidecar MCP Automatique & Configuration CLI 1-Clic** (`feat/r2-b13-mcp-sidecar`)
   - Configurer `noname-mcp-server` en **sidecar Tauri** (`externalBin` dans `tauri.conf.json`) pour que l'installateur embarque le serveur MCP sans demander à l'utilisateur d'installer Rust.
   - Améliorer l'onglet **Paramètres → CLI** pour pointer automatiquement vers le vrai chemin installé du sidecar (et tester la connexion en 1 clic).
   - **Critère de fin :** l'utilisateur final n'a plus jamais à compiler `core/` manuellement.
 
-- [ ] **B14 — Pipeline GitHub Releases (`.msi` / `.exe` / `.dmg` + Extension `.zip`)** (`feat/r2-b14-release-installers`)
+- [x] **B14 — Pipeline GitHub Releases (`.msi` / `.exe` / `.dmg` + Extension `.zip`)** (`feat/r2-b14-release-installers`)
   - Créer `.github/workflows/release.yml` déclenché sur tag `v*.*.*` : compile le sidecar + l'app Tauri sur `windows-latest` et `macos-latest`, pack l'extension `browser-bridge.zip` et publie un brouillon GitHub Release avec tous les artefacts prêts à télécharger.
   - **Critère de fin :** un tag test `v0.2.0-rc1` génère automatiquement les installateurs Windows et macOS en CI.
 

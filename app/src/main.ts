@@ -312,6 +312,62 @@ let policies: Record<PermissionScope, ScopePolicy> = {
   filesystem: "deny",
 };
 
+interface OpenWindowDto {
+  id: string;
+  title: string;
+  is_foreground: boolean;
+  width: number;
+  height: number;
+}
+
+interface McpBinaryInfo {
+  found: boolean;
+  path: string;
+  source: string;
+}
+
+interface PromptTemplate {
+  id: string;
+  title: string;
+  prompt: string;
+}
+
+const DEFAULT_TEMPLATES: PromptTemplate[] = [
+  { id: "tpl-wiki", title: "Résumé Wikipédia", prompt: "va sur wikipedia et cherche Alan Turing puis résume l'article" },
+  { id: "tpl-word", title: "Poème Word", prompt: "ouvre Word et écris un mini poème de 4 vers sur la nuit" },
+  { id: "tpl-yt", title: "Actu YouTube", prompt: "va sur youtube et cherche les actualités tech" },
+  { id: "tpl-amz", title: "Recherche Amazon", prompt: "va sur amazon et cherche dualsense" },
+];
+
+function loadTemplates(): PromptTemplate[] {
+  try {
+    const raw = localStorage.getItem("noname_templates_v1");
+    if (raw) {
+      const parsed = JSON.parse(raw) as PromptTemplate[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [...DEFAULT_TEMPLATES];
+}
+
+function saveTemplates(): void {
+  try {
+    localStorage.setItem("noname_templates_v1", JSON.stringify(promptTemplates));
+  } catch {
+    // ignore
+  }
+}
+
+let openWindows: OpenWindowDto[] = [];
+let desktopStatusOutput = "";
+let mcpBinaryInfo: McpBinaryInfo = { found: false, path: "", source: "fallback" };
+let doctorOutput = "";
+let doctorRunning = false;
+let historySearchQuery = "";
+let promptTemplates: PromptTemplate[] = loadTemplates();
+
 let lastCursorPos: { x: number; y: number; label: string } = { x: 0, y: 0, label: "" };
 let draftPrompt = "";
 let stepCursor = 0;
@@ -743,10 +799,12 @@ function submitPrompt(rawText: string): void {
 }
 
 function cliSnippets(): Array<{ key: string; title: string; code: string }> {
-  const binPath =
+  const defaultFallback =
     runtimeInfo.platform === "windows"
-      ? "C:\\\\NoNameProject\\\\target\\\\release\\\\noname-mcp-server.exe"
-      : "/Users/idrissa/.gemini/antigravity/scratch/NoNameProject/target/release/noname-mcp-server";
+      ? "C:\\\\Program Files\\\\NoNameProject\\\\noname-mcp-server.exe"
+      : "/Applications/NoNameProject.app/Contents/Resources/noname-mcp-server";
+  const binPath = mcpBinaryInfo.path || defaultFallback;
+  const tomlPath = binPath.replace(/\\/g, "\\\\");
 
   return [
     {
@@ -761,23 +819,57 @@ function cliSnippets(): Array<{ key: string; title: string; code: string }> {
     {
       key: "claude",
       title: "Claude Code",
-      code: `claude mcp add noname-desktop -- ${binPath}`,
+      code: `claude mcp add noname-desktop -- "${binPath}"`,
     },
     {
       key: "codex",
       title: "Codex CLI",
-      code: `[mcp_servers.noname-desktop]\ncommand = "${binPath}"\nargs = []`,
+      code: `[mcp_servers.noname-desktop]\ncommand = "${tomlPath}"\nargs = []`,
     },
     {
       key: "generic",
       title: "MCP JSON",
       code: JSON.stringify(
-        { name: "noname-desktop", transport: "stdio", command: binPath, args: ["--mock"] },
+        { name: "noname-desktop", transport: "stdio", command: binPath, args: [] },
         null,
         2
       ),
     },
   ];
+}
+
+function exportSettingsAsJson(): void {
+  const payload = JSON.stringify(
+    {
+      version: "0.2.0",
+      exported_at: new Date().toISOString(),
+      note: "Clés API volontairement exclues pour votre sécurité.",
+      locale,
+      controlMode,
+      visualTheme,
+      policies,
+      templates: promptTemplates,
+    },
+    null,
+    2
+  );
+  const blob = new Blob([payload], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `noname-settings-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast("Réglages exportés (sans clés API).");
+}
+
+async function refreshOpenWindows(): Promise<void> {
+  try {
+    openWindows = await invoke<OpenWindowDto[]>("list_open_windows");
+  } catch {
+    openWindows = [];
+  }
+  render();
 }
 
 function exportLogsAsJson(): void {
@@ -874,10 +966,13 @@ function renderPromptPage(): string {
             <div class="welcome-title">${dict.prompt.welcomeTitle}</div>
             <p class="welcome-sub">${dict.prompt.welcomeSub}</p>
             <div class="suggestions">
-              ${dict.prompt.suggestions
+              ${promptTemplates
                 .map(
-                  (s) =>
-                    `<button class="suggestion-chip" data-suggestion="${escapeHtml(s)}">${escapeHtml(s)}</button>`
+                  (tpl) => `
+                  <span class="template-chip-wrap">
+                    <button class="suggestion-chip" data-suggestion="${escapeHtml(tpl.prompt)}" title="${escapeHtml(tpl.prompt)}">${escapeHtml(tpl.title)}</button>
+                    <button class="tpl-del-btn" data-del-template="${tpl.id}" title="Supprimer ce modèle">×</button>
+                  </span>`
                 )
                 .join("")}
             </div>
@@ -907,6 +1002,11 @@ function renderPromptPage(): string {
                   <span>${msg.modelLabel ?? dict.prompt.you}</span>
                   <span>·</span>
                   <span>${formatTime(msg.timestamp)}</span>
+                  ${
+                    msg.role === "user"
+                      ? `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-pin-prompt="${escapeHtml(msg.text)}">+ Modèle</button>`
+                      : ""
+                  }
                 </div>
               </div>`
                 )
@@ -1138,17 +1238,46 @@ function renderDesktopPage(): string {
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="card-header">
         <span class="card-title">${dict.desktop.sessionTitle}</span>
-        <button id="btn-toggle-desktop-session" class="btn ${desktopSessionOpen ? "" : "btn-primary"}">
-          <span>${desktopSessionOpen ? dict.desktop.closeDesktop : dict.desktop.createDesktop}</span>
-        </button>
+        <div class="actions-bar">
+          <button id="btn-desktop-switch" class="btn">Basculer</button>
+          <button id="btn-desktop-list" class="btn">Lister</button>
+          <button id="btn-toggle-desktop-session" class="btn ${desktopSessionOpen ? "" : "btn-primary"}">
+            <span>${desktopSessionOpen ? dict.desktop.closeDesktop : dict.desktop.createDesktop}</span>
+          </button>
+        </div>
       </div>
       <div class="toggle-row">
         <div>
           <div class="toggle-title">${desktopSessionOpen ? dict.desktop.desktopCreated : dict.desktop.desktopIdle}</div>
-          <div class="toggle-desc">${dict.desktop.desktopDesc}</div>
+          <div class="toggle-desc">${desktopStatusOutput ? escapeHtml(desktopStatusOutput) : dict.desktop.desktopDesc}</div>
         </div>
         <span class="nav-badge">${desktopSessionOpen ? dict.desktop.active : dict.desktop.waiting}</span>
       </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">Fenêtres détectées (${openWindows.length})</span>
+        <button id="btn-refresh-windows" class="text-btn">Rafraîchir</button>
+      </div>
+      ${
+        openWindows.length === 0
+          ? `<div class="toggle-row"><div class="toggle-desc" style="margin-top:0;">Clique sur Rafraîchir pour lister les fenêtres ouvertes sur ton bureau.</div></div>`
+          : `<div class="windows-list">
+              ${openWindows
+                .map(
+                  (w) => `
+                <div class="toggle-row">
+                  <div style="min-width:0;">
+                    <div class="toggle-title" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(w.title || w.id)}</div>
+                    <div class="toggle-desc">${w.width}×${w.height} px · ${escapeHtml(w.id)}</div>
+                  </div>
+                  <span class="${w.is_foreground ? "badge-ok" : "nav-badge"}">${w.is_foreground ? "Active" : "Ouverte"}</span>
+                </div>`
+                )
+                .join("")}
+            </div>`
+      }
     </section>
 
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
@@ -1387,6 +1516,25 @@ function renderCliPage(): string {
         <span class="kbd">${runtimeInfo.ipc_endpoint}</span>
       </div>
       <div class="toggle-row">
+        <div style="min-width:0;">
+          <div class="toggle-title">Sidecar MCP (<code>noname-mcp-server</code>)</div>
+          <div class="toggle-desc" style="word-break:break-all;">${
+            mcpBinaryInfo.found
+              ? `Détecté (${escapeHtml(mcpBinaryInfo.source)}) : ${escapeHtml(mcpBinaryInfo.path)}`
+              : "Non détecté localement — utilise l'installateur Release ou cargo build --release -p noname-mcp-server."
+          }</div>
+        </div>
+        <div class="actions-bar">
+          <span class="${mcpBinaryInfo.found ? "badge-ok" : "nav-badge"}">${mcpBinaryInfo.found ? "Prêt" : "Absent"}</span>
+          <button id="btn-run-doctor" class="btn" ${doctorRunning ? "disabled" : ""}>${doctorRunning ? "Test..." : "Diagnostic --doctor"}</button>
+        </div>
+      </div>
+      ${
+        doctorOutput
+          ? `<pre class="code-block" style="margin: 0 16px 14px;">${escapeHtml(doctorOutput)}</pre>`
+          : ""
+      }
+      <div class="toggle-row">
         <div class="toggle-desc" style="margin-top: 0;">${dict.cli.stepHint}</div>
       </div>
     </section>
@@ -1566,6 +1714,18 @@ function renderSettingsGeneralTab(): string {
           <div class="toggle-desc">${dict.settings.onboardingDesc}</div>
         </div>
         <button id="btn-replay-onboarding" class="btn">${dict.settings.replayOnboarding}</button>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Sauvegarde des réglages & templates</div>
+          <div class="toggle-desc">Exporte ou importe ton thème, tes permissions et modèles de prompts (les clés API ne sont jamais exportées).</div>
+        </div>
+        <div class="actions-bar">
+          <button id="btn-export-settings" class="btn">Exporter JSON</button>
+          <button id="btn-import-settings" class="btn">Importer</button>
+          <input id="input-import-settings" type="file" accept="application/json" style="display:none;" />
+        </div>
       </div>
     </section>
 
@@ -2182,14 +2342,140 @@ function bindEvents(): void {
   document.querySelector("#switch-overlay")?.addEventListener("click", toggleOverlay);
   document.querySelector("#btn-hide-overlay")?.addEventListener("click", toggleOverlay);
 
-  document.querySelector("#btn-toggle-desktop-session")?.addEventListener("click", () => {
-    desktopSessionOpen = !desktopSessionOpen;
-    pushActionLog(
-      "manage_desktop",
-      desktopSessionOpen ? "create → AI Desktop #1" : "close → AI Desktop #1",
-      14
-    );
+  document.querySelector("#btn-toggle-desktop-session")?.addEventListener("click", async () => {
+    const nextAction = desktopSessionOpen ? "close" : "create";
+    try {
+      const out = await invoke<string>("desktop_manage", { action: nextAction, desktopId: null });
+      desktopSessionOpen = !desktopSessionOpen;
+      desktopStatusOutput = out;
+      pushActionLog("manage_desktop", `${nextAction} → ${out.slice(0, 60)}`, 14);
+    } catch (err) {
+      desktopStatusOutput = String(err);
+      showToast(String(err));
+    }
     render();
+  });
+
+  document.querySelector("#btn-desktop-switch")?.addEventListener("click", async () => {
+    try {
+      const out = await invoke<string>("desktop_manage", { action: "switch", desktopId: null });
+      desktopStatusOutput = out;
+      pushActionLog("manage_desktop", `switch → ${out.slice(0, 60)}`, 12);
+    } catch (err) {
+      desktopStatusOutput = String(err);
+      showToast(String(err));
+    }
+    render();
+  });
+
+  document.querySelector("#btn-desktop-list")?.addEventListener("click", async () => {
+    try {
+      const out = await invoke<string>("desktop_manage", { action: "list", desktopId: null });
+      desktopStatusOutput = out.replace(/\n/g, " · ");
+    } catch (err) {
+      desktopStatusOutput = String(err);
+    }
+    render();
+  });
+
+  document.querySelector("#btn-refresh-windows")?.addEventListener("click", () => {
+    void refreshOpenWindows();
+  });
+
+  document.querySelector("#btn-run-doctor")?.addEventListener("click", async () => {
+    doctorRunning = true;
+    render();
+    try {
+      doctorOutput = await invoke<string>("run_mcp_doctor");
+    } catch (err) {
+      doctorOutput = String(err);
+    } finally {
+      doctorRunning = false;
+      render();
+    }
+  });
+
+  document.querySelector("#btn-export-settings")?.addEventListener("click", () => {
+    exportSettingsAsJson();
+  });
+
+  const importInput = document.querySelector<HTMLInputElement>("#input-import-settings");
+  document.querySelector("#btn-import-settings")?.addEventListener("click", () => {
+    importInput?.click();
+  });
+  importInput?.addEventListener("change", async () => {
+    const file = importInput.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text()) as {
+        locale?: Locale;
+        controlMode?: ControlMode;
+        visualTheme?: VisualThemeConfig;
+        policies?: Record<PermissionScope, ScopePolicy>;
+        templates?: PromptTemplate[];
+      };
+      if (parsed.locale === "fr" || parsed.locale === "en" || parsed.locale === "zh") {
+        locale = parsed.locale;
+        localStorage.setItem("noname_lang", locale);
+      }
+      if (parsed.controlMode === "supervised" || parsed.controlMode === "autonomous") {
+        controlMode = parsed.controlMode;
+      }
+      if (parsed.visualTheme) {
+        visualTheme = { ...visualTheme, ...parsed.visualTheme };
+        saveVisualTheme(visualTheme);
+        applyVisualTheme(visualTheme);
+      }
+      if (parsed.policies) {
+        policies = { ...policies, ...parsed.policies };
+      }
+      if (Array.isArray(parsed.templates) && parsed.templates.length > 0) {
+        promptTemplates = parsed.templates;
+        saveTemplates();
+      }
+      showToast("Réglages importés avec succès.");
+      render();
+    } catch {
+      showToast("Fichier JSON de réglages invalide.");
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-pin-prompt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const promptText = (btn.dataset.pinPrompt ?? "").trim();
+      if (!promptText) return;
+      if (promptTemplates.some((tpl) => tpl.prompt === promptText)) {
+        showToast("Ce prompt est déjà dans tes modèles.");
+        return;
+      }
+      const title = promptText.length > 24 ? `${promptText.slice(0, 23)}…` : promptText;
+      promptTemplates = [{ id: `tpl-${Date.now()}`, title, prompt: promptText }, ...promptTemplates].slice(0, 12);
+      saveTemplates();
+      showToast("Enregistré dans tes modèles 1-clic !");
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-del-template]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.delTemplate;
+      promptTemplates = promptTemplates.filter((tpl) => tpl.id !== id);
+      saveTemplates();
+      render();
+    });
+  });
+
+  const histSearch = document.querySelector<HTMLInputElement>("#input-history-search");
+  histSearch?.addEventListener("input", () => {
+    const pos = histSearch.selectionStart ?? histSearch.value.length;
+    historySearchQuery = histSearch.value;
+    render();
+    const nextInput = document.querySelector<HTMLInputElement>("#input-history-search");
+    if (nextInput) {
+      nextInput.focus();
+      nextInput.setSelectionRange(pos, pos);
+    }
   });
 
   document.querySelector("#btn-run-cursor-demo")?.addEventListener("click", async () => {
@@ -2408,20 +2694,34 @@ function render(): void {
             <span class="history-label">${dict.nav.historyTitle}</span>
             <button id="btn-sidebar-new-chat" class="history-add-btn" title="${dict.nav.newThread}">+</button>
           </div>
+          ${
+            conversations.length > 1
+              ? `<input id="input-history-search" class="history-search-input" type="search" value="${escapeHtml(historySearchQuery)}" placeholder="Rechercher..." />`
+              : ""
+          }
           <div class="history-list">
-            ${
-              conversations.length === 0
-                ? `<div class="history-empty">${dict.nav.historyEmpty}</div>`
-                : conversations
-                    .map(
-                      (conv) => `
+            ${(() => {
+              const q = historySearchQuery.trim().toLowerCase();
+              const filtered = q
+                ? conversations.filter(
+                    (c) =>
+                      c.title.toLowerCase().includes(q) ||
+                      c.messages.some((m) => m.text.toLowerCase().includes(q))
+                  )
+                : conversations;
+              if (filtered.length === 0) {
+                return `<div class="history-empty">${q ? "Aucun résultat" : dict.nav.historyEmpty}</div>`;
+              }
+              return filtered
+                .map(
+                  (conv) => `
                   <button class="history-item ${activeTab === "prompt" && activeConversationId === conv.id ? "active" : ""}" data-open-conv="${conv.id}" title="${escapeHtml(conv.title)}">
                     <span class="history-title">${escapeHtml(conv.title)}</span>
                     <span class="history-del" data-del-conv="${conv.id}" role="button" aria-label="Supprimer">×</span>
                   </button>`
-                    )
-                    .join("")
-            }
+                )
+                .join("");
+            })()}
           </div>
         </div>
 
@@ -2478,6 +2778,8 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
 async function bootstrap(): Promise<void> {
   try {
     runtimeInfo = await invoke<AppStatus>("get_app_status");
+    mcpBinaryInfo = await invoke<McpBinaryInfo>("locate_mcp_binary").catch(() => mcpBinaryInfo);
+    openWindows = await invoke<OpenWindowDto[]>("list_open_windows").catch(() => []);
 
     await listen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {
       const label = event.payload.label ?? "Cursor move";

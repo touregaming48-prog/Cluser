@@ -14,6 +14,11 @@ use tauri::{AppHandle, Emitter};
 
 const PRUNED_UI_TREE_NOTE: &str = "[ancien snapshot UI nettoyé pour économiser les tokens]";
 
+fn emit_agent_status(app: &AppHandle, status: &str) {
+    let _ = app.emit_to("main", "agent-status", status);
+    let _ = app.emit_to("hud", "hud-status", status);
+}
+
 fn emit_debug_log(app: &AppHandle, level: &str, message: &str) {
     let _ = app.emit_to(
         "main",
@@ -503,7 +508,7 @@ fn execute_tool_batch(
         if call.name == "get_ui_tree" || call.name == "browser_extract" {
             has_new_tree = true;
         }
-        let _ = app.emit_to("main", "agent-status", format!("Exécution · {}", call.name));
+        emit_agent_status(app, &format!("Exécution · {}", call.name));
         emit_debug_log(
             app,
             "TOOL",
@@ -660,7 +665,7 @@ fn maybe_run_final_verification(
     *verified_once = true;
     *turn_limit = clamp_post_verification_limit(turn, *turn_limit);
 
-    let _ = app.emit_to("main", "agent-status", "Vérification finale...");
+    emit_agent_status(app, "Vérification finale...");
     emit_debug_log(
         app,
         "INFO",
@@ -910,11 +915,7 @@ fn call_gemini_agent_loop(
             break;
         }
 
-        let _ = app.emit_to(
-            "main",
-            "agent-status",
-            format!("Recherche · tour {}/{}", turn + 1, max_turns),
-        );
+        emit_agent_status(&app, &format!("Recherche · tour {}/{}", turn + 1, max_turns));
         emit_debug_log(
             &app,
             "API",
@@ -1145,11 +1146,7 @@ fn call_claude_agent_loop(
             break;
         }
 
-        let _ = app.emit_to(
-            "main",
-            "agent-status",
-            format!("Recherche · tour {}/{}", turn + 1, max_turns),
-        );
+        emit_agent_status(&app, &format!("Recherche · tour {}/{}", turn + 1, max_turns));
         emit_debug_log(
             &app,
             "API",
@@ -1382,11 +1379,7 @@ fn call_openai_agent_loop(
             break;
         }
 
-        let _ = app.emit_to(
-            "main",
-            "agent-status",
-            format!("Recherche · tour {}/{}", turn + 1, max_turns),
-        );
+        emit_agent_status(&app, &format!("Recherche · tour {}/{}", turn + 1, max_turns));
         emit_debug_log(
             &app,
             "API",
@@ -1632,11 +1625,7 @@ fn call_ollama_agent_loop(
             break;
         }
 
-        let _ = app.emit_to(
-            "main",
-            "agent-status",
-            format!("Recherche · tour {}/{}", turn + 1, max_turns),
-        );
+        emit_agent_status(&app, &format!("Recherche · tour {}/{}", turn + 1, max_turns));
         emit_debug_log(
             &app,
             "API",

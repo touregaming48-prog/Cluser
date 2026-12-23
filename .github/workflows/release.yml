@@ -1,0 +1,98 @@
+name: Release Installers
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag label (ex: v0.2.0-rc1)"
+        required: false
+        default: "v0.2.0-rc1"
+
+permissions:
+  contents: write
+
+jobs:
+  build-installers:
+    name: Build Installer (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release MCP server sidecar
+        run: cargo build --release -p noname-mcp-server
+
+      - name: Stage sidecar binary into app resources
+        shell: bash
+        run: |
+          mkdir -p app/src-tauri/resources
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/noname-mcp-server.exe app/src-tauri/resources/
+          else
+            cp target/release/noname-mcp-server app/src-tauri/resources/
+          fi
+
+      - name: Package Browser Bridge extension (.zip)
+        shell: bash
+        run: |
+          mkdir -p dist-artifacts
+          python3 -c "import shutil; shutil.make_archive('dist-artifacts/noname-browser-bridge', 'zip', 'extensions/browser-bridge')"
+
+      - name: Install frontend dependencies & build Tauri bundle
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+          npx tauri build
+
+      - name: Collect installers & sidecar
+        shell: bash
+        run: |
+          mkdir -p dist-artifacts
+          find app/src-tauri/target/release/bundle -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" \) -exec cp {} dist-artifacts/ \;
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/noname-mcp-server.exe dist-artifacts/noname-mcp-server-windows-x64.exe
+          else
+            cp target/release/noname-mcp-server dist-artifacts/noname-mcp-server-macos-arm64
+          fi
+          ls -la dist-artifacts/
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          path: dist-artifacts/*
+
+  publish-draft-release:
+    name: Publish Draft GitHub Release
+    needs: build-installers
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Create Draft Release with installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" release-files/* \
+            --draft \
+            --title "NoNameProject $TAG" \
+            --notes "Release Candidate générée automatiquement (installateurs Windows .msi/.exe, macOS .dmg, sidecar noname-mcp-server et extension browser-bridge.zip)."
