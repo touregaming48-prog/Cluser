@@ -157,7 +157,7 @@ flowchart TD
   - Porter le cœur d'exécution macOS dans `core/os-adapter/src/macos.rs` (réutilisation des appels Accessibility / CoreGraphics éprouvés dans `app/src-tauri/src/macos_exec.rs`) pour que `core/mcp-server` pilote nativement macOS en plus de Windows.
   - **Critère de fin :** `cargo test --workspace` vert sur macOS & Windows, et `core/mcp-server` fonctionne sans `--mock` sur Mac (validé par Drissa au SYNC R2-3).
 
-- [ ] **A12 — Bureau Isolé & Suivi des Fenêtres IA** (`feat/r2-a12-isolated-desktop`)
+- [x] **A12 — Bureau Isolé & Suivi des Fenêtres IA** (`feat/r2-a12-isolated-desktop`)
   - Améliorer `manage_desktop` sous Windows : suivi des fenêtres/PIDs ouverts pendant une session IA, retour automatique sur le bureau de l'utilisateur lors d'un `emergency_stop`, et nettoyage propre à la fermeture de session.
   - **Critère de fin :** l'IA peut ouvrir ses apps sur son bureau virtuel, et `Ctrl+Alt+Esc` ramène proprement l'utilisateur sur son bureau principal.
 

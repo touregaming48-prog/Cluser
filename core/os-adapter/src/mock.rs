@@ -1,6 +1,7 @@
 use crate::{
-    encode_base64, format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter,
-    RegionCapture, ScrollDirection, WindowInfo, MAX_REGION_CAPTURE_DIM,
+    encode_base64, format_desktop_list, format_desktop_session_summary, DesktopAction, DesktopInfo,
+    DesktopSessionState, MouseButton, OsAdapter, RegionCapture, ScrollDirection, TrackedApp,
+    WindowInfo, MAX_REGION_CAPTURE_DIM,
 };
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
 
@@ -10,6 +11,8 @@ pub struct MockAdapter {
     saved_banner: bool,
     desktops: Vec<DesktopInfo>,
     next_desktop_id: usize,
+    session: DesktopSessionState,
+    next_mock_pid: u32,
 }
 
 impl Default for MockAdapter {
@@ -24,6 +27,8 @@ impl Default for MockAdapter {
                 is_current: true,
             }],
             next_desktop_id: 2,
+            session: DesktopSessionState::default(),
+            next_mock_pid: 4000,
         }
     }
 }
@@ -129,7 +134,19 @@ impl OsAdapter for MockAdapter {
         Ok(())
     }
 
-    fn launch_app(&mut self, _name: &str, _args: &[String]) -> Result<(), String> {
+    fn launch_app(&mut self, name: &str, _args: &[String]) -> Result<(), String> {
+        let pid = self.next_mock_pid;
+        self.next_mock_pid += 1;
+        let current_desktop = self
+            .desktops
+            .iter()
+            .find(|d| d.is_current)
+            .map(|d| d.id.clone());
+        self.session.tracked_apps.push(TrackedApp {
+            pid,
+            name: name.trim().to_string(),
+            desktop_id: current_desktop,
+        });
         Ok(())
     }
 
@@ -158,23 +175,37 @@ impl OsAdapter for MockAdapter {
         };
 
         match action {
-            DesktopAction::List => Ok(format_desktop_list(&self.desktops)),
+            DesktopAction::List => Ok(format!(
+                "{}{}",
+                format_desktop_list(&self.desktops),
+                format_desktop_session_summary(&self.session)
+            )),
             DesktopAction::Create => {
+                if self.session.user_desktop_id.is_none() {
+                    self.session.user_desktop_id = self
+                        .desktops
+                        .iter()
+                        .find(|d| d.is_current)
+                        .map(|d| d.id.clone());
+                }
                 for d in &mut self.desktops {
                     d.is_current = false;
                 }
                 let num = self.next_desktop_id;
                 self.next_desktop_id += 1;
+                let new_id = format!("desktop-{num}");
                 self.desktops.push(DesktopInfo {
-                    id: format!("desktop-{num}"),
+                    id: new_id.clone(),
                     index: self.desktops.len(),
                     name: format!("Bureau {num}"),
                     is_current: true,
                 });
+                self.session.ai_desktop_id = Some(new_id);
                 reindex(&mut self.desktops);
                 Ok(format!(
-                    "Created dedicated desktop\n{}",
-                    format_desktop_list(&self.desktops)
+                    "Created dedicated desktop\n{}{}",
+                    format_desktop_list(&self.desktops),
+                    format_desktop_session_summary(&self.session)
                 ))
             }
             DesktopAction::Switch => {
@@ -183,10 +214,21 @@ impl OsAdapter for MockAdapter {
                 })?;
                 let idx = find_idx(&self.desktops, target)
                     .ok_or_else(|| format!("Bureau introuvable : '{target}'"))?;
+                if self.session.user_desktop_id.is_none() {
+                    self.session.user_desktop_id = self
+                        .desktops
+                        .iter()
+                        .find(|d| d.is_current)
+                        .map(|d| d.id.clone());
+                }
                 for (i, d) in self.desktops.iter_mut().enumerate() {
                     d.is_current = i == idx;
                 }
-                Ok(format_desktop_list(&self.desktops))
+                Ok(format!(
+                    "{}{}",
+                    format_desktop_list(&self.desktops),
+                    format_desktop_session_summary(&self.session)
+                ))
             }
             DesktopAction::Close => {
                 if self.desktops.len() <= 1 {
@@ -197,14 +239,22 @@ impl OsAdapter for MockAdapter {
                         .ok_or_else(|| format!("Bureau introuvable : '{target}'"))?,
                     None => self.desktops.iter().position(|d| d.is_current).unwrap_or(0),
                 };
+                let removed_id = self.desktops[idx].id.clone();
                 let was_current = self.desktops[idx].is_current;
                 self.desktops.remove(idx);
+                if self.session.ai_desktop_id.as_deref() == Some(removed_id.as_str()) {
+                    self.session.ai_desktop_id = None;
+                }
                 reindex(&mut self.desktops);
                 if was_current {
                     let fallback = idx.saturating_sub(1).min(self.desktops.len() - 1);
                     self.desktops[fallback].is_current = true;
                 }
-                Ok(format_desktop_list(&self.desktops))
+                Ok(format!(
+                    "{}{}",
+                    format_desktop_list(&self.desktops),
+                    format_desktop_session_summary(&self.session)
+                ))
             }
         }
     }
@@ -306,5 +356,59 @@ impl OsAdapter for MockAdapter {
             });
         }
         Err(format!("Fenêtre introuvable : '{trimmed}'"))
+    }
+
+    fn desktop_session_state(&self) -> DesktopSessionState {
+        self.session.clone()
+    }
+
+    fn return_to_user_desktop(&mut self) -> Result<Option<String>, String> {
+        let Some(user_id) = self.session.user_desktop_id.clone() else {
+            return Ok(None);
+        };
+        let Some(idx) = self.desktops.iter().position(|d| d.id == user_id) else {
+            return Ok(None);
+        };
+        if self.desktops[idx].is_current {
+            return Ok(None);
+        }
+        for (i, d) in self.desktops.iter_mut().enumerate() {
+            d.is_current = i == idx;
+        }
+        Ok(Some(format!(
+            "Retour automatique sur le bureau utilisateur ({user_id})"
+        )))
+    }
+
+    fn cleanup_desktop_session(&mut self, close_ai_desktop: bool) -> Result<String, String> {
+        let tracked = self.session.tracked_apps.len();
+        self.session.tracked_apps.clear();
+        let mut closed_ai = false;
+        if close_ai_desktop {
+            if let Some(ai_id) = self.session.ai_desktop_id.take() {
+                if self.desktops.len() > 1
+                    && self.session.user_desktop_id.as_deref() != Some(ai_id.as_str())
+                {
+                    if let Some(idx) = self.desktops.iter().position(|d| d.id == ai_id) {
+                        let was_current = self.desktops[idx].is_current;
+                        self.desktops.remove(idx);
+                        for (i, d) in self.desktops.iter_mut().enumerate() {
+                            d.index = i;
+                        }
+                        if was_current {
+                            let fallback = idx.saturating_sub(1).min(self.desktops.len() - 1);
+                            self.desktops[fallback].is_current = true;
+                        }
+                        closed_ai = true;
+                    }
+                }
+            }
+        }
+        let returned = self.return_to_user_desktop()?;
+        self.session.user_desktop_id = None;
+        Ok(format!(
+            "Session bureau nettoyée (tracked_cleared={tracked}, ai_desktop_closed={closed_ai}, returned={})",
+            returned.is_some()
+        ))
     }
 }

@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A12** (Elies / File A — **A7→A11 terminées ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **SYNC R2-3 / Cycle 4 (`A13 → A14`)** (Elies / File A — **Cycles 1, 2 & 3 terminés : A7→A12 ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
 
 ---
 
@@ -36,8 +36,8 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **Windows + macOS natifs (A11 terminée ✅)** (UIA/AX-JXA, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, bureaux/Spaces, capture zone) | Prêt pour **A12** (bureau isolé & suivi des fenêtres IA) + test live Mac par Drissa au **SYNC R2-3** |
-| `core/mcp-server` | Dev 1 | ✅ **Run 1 + A7 + A8 + A10 terminés** (9 outils MCP, `window_id`, `list_windows`, garde-fous secrets/clics critiques, anti-boucle, **reprise auto & self-healing**) | **SYNC R2-2** puis **A11** (parité macOS dans `core/os-adapter/src/macos.rs`) |
+| `core/os-adapter` | Dev 1 | ✅ **Windows + macOS natifs (A11 + A12 terminées ✅)** (UIA/AX-JXA, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, **bureau isolé + suivi PIDs + retour auto**, capture zone) | Prêt pour **A13** (benchmarks) & test live Mac par Drissa au **SYNC R2-3** |
+| `core/mcp-server` | Dev 1 | ✅ **Cycles 1, 2 & 3 terminés (A7→A12 ✅)** (9 outils MCP, `window_id`, `list_windows`, garde-fous, self-healing, **retour auto `emergency_stop` + nettoyage session**) | Prêt pour **A14** (binaire Release + `--doctor`) |
 | `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
 | CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
 
@@ -53,6 +53,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Elies / Dev 1 (`feat/r2-a12-isolated-desktop`, **A12 terminée ✅ — Cycle 3 File A complet !**)
+- **Fait :**
+  - **Cycle de vie de session bureau isolé (`core/os-adapter/src/lib.rs`, `mock.rs`, `windows.rs`)** : ajout de `TrackedApp`, `DesktopSessionState`, `format_desktop_session_summary`, et des 3 méthodes par défaut `desktop_session_state`, `return_to_user_desktop` et `cleanup_desktop_session` (`macos.rs` intact).
+  - **Windows natif (`core/os-adapter/src/windows.rs`)** : suivi automatique des PIDs lancés par `launch_app` (avec élagage des processus terminés via `GetExitCodeProcess`), mémorisation du bureau principal de l'utilisateur et du bureau IA créé, retour au chemin le plus court, et fermeture sûre du bureau IA uniquement s'il n'a plus d'apps actives et n'est pas le bureau utilisateur.
+  - **Retour automatique sur `emergency_stop` & nettoyage de session (`core/mcp-server/src/ipc.rs`, `main.rs`)** : drapeau `emergency_return_pending` déclenché sur `emergency_stop` (ramène l'utilisateur sur son bureau principal avec notification `action_log`, y compris pendant `wait_ms` et `batch_actions`) + `Drop for ServerState` appelant `cleanup_desktop_session(true)`.
+  - **Tests :** **71/71 passés** (`38/38` `noname-mcp-server`, `29/29` `noname-os-adapter`, `4/4` `noname-protocol`, 3 ignorés), **0 warning `clippy`**.
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/`, `app/`, `extensions/` ni `macos.rs`.
+- **Prochaine étape :** Merge PR A12 (**Cycles 1, 2 & 3 File A bouclés : A7→A12 ✅**), puis **Cycle 4** : **A13** (`feat/r2-a13-benchmarks` : suite de benchmarks dans `benchmarks/`) et **A14** (`feat/r2-a14-release-binary` : binaire Release + `--doctor`).
 
 ### 2026-12-23 — Elies / Dev 1 (`feat/r2-a11-core-macos-adapter`, **A11 terminée ✅**)
 - **Fait :**

@@ -55,6 +55,42 @@ pub fn format_desktop_list(desktops: &[DesktopInfo]) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedApp {
+    pub pid: u32,
+    pub name: String,
+    pub desktop_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DesktopSessionState {
+    pub user_desktop_id: Option<String>,
+    pub ai_desktop_id: Option<String>,
+    pub tracked_apps: Vec<TrackedApp>,
+}
+
+pub fn format_desktop_session_summary(state: &DesktopSessionState) -> String {
+    if state.ai_desktop_id.is_none() && state.tracked_apps.is_empty() {
+        return String::new();
+    }
+    let ai = state.ai_desktop_id.as_deref().unwrap_or("-");
+    let user = state.user_desktop_id.as_deref().unwrap_or("-");
+    let apps = if state.tracked_apps.is_empty() {
+        "none".to_string()
+    } else {
+        state
+            .tracked_apps
+            .iter()
+            .map(|a| format!("{}(pid={})", a.name, a.pid))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "SESSION ai_desktop={ai} user_desktop={user} tracked_apps({}): {apps}\n",
+        state.tracked_apps.len()
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo {
     pub id: String,
     pub title: String,
@@ -152,6 +188,19 @@ pub trait OsAdapter {
         let _ = (window_id, max_depth);
         Err("snapshot_window not supported on this platform yet".into())
     }
+
+    fn desktop_session_state(&self) -> DesktopSessionState {
+        DesktopSessionState::default()
+    }
+
+    fn return_to_user_desktop(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn cleanup_desktop_session(&mut self, close_ai_desktop: bool) -> Result<String, String> {
+        let _ = close_ai_desktop;
+        Ok("Session bureau déjà propre".into())
+    }
 }
 
 #[cfg(test)]
@@ -198,5 +247,33 @@ mod tests {
         assert!(out.starts_with("WINDOWS (2)\n"));
         assert!(out.contains("[hwnd-1a] \"Bloc-notes\" (100,50,800x600) *\n"));
         assert!(out.contains("[hwnd-2b] \"Navigateur\" (-1920,0,1920x1080)\n"));
+    }
+
+    #[test]
+    fn format_desktop_session_summary_renders_ai_desktop_and_tracked_apps() {
+        let empty = DesktopSessionState::default();
+        assert_eq!(format_desktop_session_summary(&empty), "");
+
+        let active = DesktopSessionState {
+            user_desktop_id: Some("desktop-1".into()),
+            ai_desktop_id: Some("desktop-2".into()),
+            tracked_apps: vec![
+                TrackedApp {
+                    pid: 4000,
+                    name: "notepad".into(),
+                    desktop_id: Some("desktop-2".into()),
+                },
+                TrackedApp {
+                    pid: 4001,
+                    name: "chrome".into(),
+                    desktop_id: Some("desktop-2".into()),
+                },
+            ],
+        };
+        let summary = format_desktop_session_summary(&active);
+        assert_eq!(
+            summary,
+            "SESSION ai_desktop=desktop-2 user_desktop=desktop-1 tracked_apps(2): notepad(pid=4000), chrome(pid=4001)\n"
+        );
     }
 }

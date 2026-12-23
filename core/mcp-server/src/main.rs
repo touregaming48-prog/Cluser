@@ -350,16 +350,26 @@ impl ServerState {
         Ok(format!("Pressed hotkey: {joined}"))
     }
 
-    fn execute_wait_ms(&self, ms: u64) -> Result<String, String> {
+    fn handle_emergency_desktop_return_if_needed(&mut self) {
+        if self.ipc.take_emergency_desktop_return_pending() {
+            if let Ok(Some(msg)) = self.adapter.return_to_user_desktop() {
+                self.ipc.emit_action_log("emergency_stop", &msg, 10);
+            }
+        }
+    }
+
+    fn execute_wait_ms(&mut self, ms: u64) -> Result<String, String> {
         let capped = ms.min(10_000);
         let step = Duration::from_millis(20);
         let mut remaining = Duration::from_millis(capped);
         while !remaining.is_zero() {
+            self.handle_emergency_desktop_return_if_needed();
             self.ipc.check_execution_allowed()?;
             let slice = remaining.min(step);
             thread::sleep(slice);
             remaining = remaining.saturating_sub(slice);
         }
+        self.handle_emergency_desktop_return_if_needed();
         self.ipc.check_execution_allowed()?;
         Ok(format!("Waited {capped}ms"))
     }
@@ -385,6 +395,7 @@ impl ServerState {
     }
 
     fn handle_tool_call(&mut self, name: &str, args: &Value) -> Result<String, String> {
+        self.handle_emergency_desktop_return_if_needed();
         self.ipc.check_execution_allowed()?;
         self.loop_breaker.record_and_check(name, args)?;
 
@@ -705,6 +716,7 @@ impl ServerState {
 
                 let mut step_logs = Vec::with_capacity(parsed.len());
                 for (tool, sub_args) in &parsed {
+                    self.handle_emergency_desktop_return_if_needed();
                     self.ipc.check_execution_allowed()?;
                     let line = match *tool {
                         "click_element" => {
@@ -861,6 +873,12 @@ impl ServerState {
                 "Tool '{other}' is declared in contract but not wired yet"
             )),
         }
+    }
+}
+
+impl Drop for ServerState {
+    fn drop(&mut self) {
+        let _ = self.adapter.cleanup_desktop_session(true);
     }
 }
 
@@ -2081,5 +2099,142 @@ mod tests {
             .expect_err("sensitive field must still be blocked");
         assert!(err.contains("Saisie bloquée par sécurité"), "got: {err}");
         assert!(typed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn isolated_desktop_tracks_launched_apps_and_cleans_up_on_session_end() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+        let created = state
+            .handle_tool_call("manage_desktop", &json!({ "action": "create" }))
+            .expect("create AI desktop");
+        assert!(created.contains("desktop-2"), "got: {created}");
+        assert!(created.contains("SESSION ai_desktop=desktop-2 user_desktop=desktop-1"));
+
+        state
+            .handle_tool_call("launch_app", &json!({ "name": "notepad" }))
+            .unwrap();
+        state
+            .handle_tool_call("launch_app", &json!({ "name": "chrome" }))
+            .unwrap();
+
+        let listed = state
+            .handle_tool_call("manage_desktop", &json!({ "action": "list" }))
+            .unwrap();
+        assert!(listed.contains("tracked_apps(2)"), "got: {listed}");
+        assert!(listed.contains("notepad(pid="));
+        assert!(listed.contains("chrome(pid="));
+
+        let cleanup = state
+            .adapter
+            .cleanup_desktop_session(true)
+            .expect("cleanup ok");
+        assert!(cleanup.contains("tracked_cleared=2"), "got: {cleanup}");
+        assert!(cleanup.contains("ai_desktop_closed=true"), "got: {cleanup}");
+
+        let after = state
+            .handle_tool_call("manage_desktop", &json!({ "action": "list" }))
+            .unwrap();
+        assert!(after.contains("DESKTOPS (1)"), "got: {after}");
+        assert!(after.contains("desktop-1) *"), "got: {after}");
+        assert!(!after.contains("SESSION"), "got: {after}");
+    }
+
+    #[test]
+    fn emergency_stop_returns_user_to_primary_desktop_automatically() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let ws_url = format!("ws://127.0.0.1:{port}");
+
+        let (sent_stop_tx, sent_stop_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept client");
+            let mut ws = accept(stream).expect("ws handshake");
+            let mut emergency_log_seen = false;
+            let mut perm_count = 0usize;
+            while !emergency_log_seen {
+                let Message::Text(txt) = ws.read().expect("read frame") else {
+                    continue;
+                };
+                let v: Value = serde_json::from_str(&txt).unwrap();
+                match v["type"].as_str().unwrap_or("") {
+                    "permission_request" => {
+                        perm_count += 1;
+                        ws.send(Message::Text(
+                            json!({
+                                "type": "permission_response",
+                                "request_id": v["request_id"],
+                                "granted": true,
+                                "remember_for_session": true
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap();
+                    }
+                    "action_log" => {
+                        let tool = v["tool"].as_str().unwrap_or("");
+                        if tool == "launch_app" && perm_count >= 2 {
+                            ws.send(Message::Text(
+                                json!({
+                                    "type": "emergency_stop",
+                                    "reason": "Ctrl+Alt+Esc test"
+                                })
+                                .to_string(),
+                            ))
+                            .unwrap();
+                            let _ = sent_stop_tx.send(());
+                        } else if tool == "emergency_stop"
+                            && v["summary"]
+                                .as_str()
+                                .unwrap_or("")
+                                .contains("bureau utilisateur (desktop-1)")
+                        {
+                            emergency_log_seen = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            emergency_log_seen
+        });
+
+        let ipc = IpcClient::start(ws_url);
+        let start = Instant::now();
+        while !ipc.is_connected() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ipc.is_connected());
+
+        let mut state = ServerState::new(true, ipc);
+        state
+            .handle_tool_call("manage_desktop", &json!({ "action": "create" }))
+            .expect("create AI desktop");
+        state
+            .handle_tool_call("launch_app", &json!({ "name": "notepad" }))
+            .expect("launch app on AI desktop");
+
+        // Attend que emergency_stop soit envoyé et traité par le worker IPC
+        sent_stop_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("server sent emergency_stop");
+        let wait_stop = Instant::now();
+        while !state.ipc.is_emergency_stopped() && wait_stop.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(state.ipc.is_emergency_stopped());
+
+        let err = state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .expect_err("must abort after emergency_stop");
+        assert!(err.contains("arrêt d'urgence"), "got: {err}");
+
+        assert!(server.join().unwrap());
+        let session_after = state
+            .adapter
+            .manage_desktop(DesktopAction::List, None)
+            .unwrap();
+        assert!(
+            session_after.contains("(desktop-1) *"),
+            "got: {session_after}"
+        );
     }
 }
