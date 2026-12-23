@@ -54,6 +54,26 @@ pub fn format_desktop_list(desktops: &[DesktopInfo]) -> String {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub id: String,
+    pub title: String,
+    pub bounds: Rect,
+    pub is_foreground: bool,
+}
+
+pub fn format_window_list(windows: &[WindowInfo]) -> String {
+    let mut out = format!("WINDOWS ({})\n", windows.len());
+    for w in windows {
+        let marker = if w.is_foreground { " *" } else { "" };
+        out.push_str(&format!(
+            "[{}] \"{}\" ({},{},{}x{}){}\n",
+            w.id, w.title, w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h, marker
+        ));
+    }
+    out
+}
+
 /// Taille maximale autorisée par côté pour une capture de zone ciblée (anti screenshot plein écran).
 pub const MAX_REGION_CAPTURE_DIM: u32 = 640;
 
@@ -123,6 +143,15 @@ pub trait OsAdapter {
         let _ = region;
         Err("capture_region not supported on this platform yet".into())
     }
+
+    fn list_windows(&mut self) -> Result<Vec<WindowInfo>, String> {
+        Err("list_windows not supported on this platform yet".into())
+    }
+
+    fn snapshot_window(&mut self, window_id: &str, max_depth: usize) -> Result<UiSnapshot, String> {
+        let _ = (window_id, max_depth);
+        Err("snapshot_window not supported on this platform yet".into())
+    }
 }
 
 #[cfg(test)]
@@ -137,5 +166,37 @@ mod tests {
         assert_eq!(encode_base64(b"foo"), "Zm9v");
         assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(encode_base64(b"BM"), "Qk0=");
+    }
+
+    #[test]
+    fn format_window_list_marks_foreground_and_negative_bounds() {
+        let windows = vec![
+            WindowInfo {
+                id: "hwnd-1a".into(),
+                title: "Bloc-notes".into(),
+                bounds: Rect {
+                    x: 100,
+                    y: 50,
+                    w: 800,
+                    h: 600,
+                },
+                is_foreground: true,
+            },
+            WindowInfo {
+                id: "hwnd-2b".into(),
+                title: "Navigateur".into(),
+                bounds: Rect {
+                    x: -1920,
+                    y: 0,
+                    w: 1920,
+                    h: 1080,
+                },
+                is_foreground: false,
+            },
+        ];
+        let out = format_window_list(&windows);
+        assert!(out.starts_with("WINDOWS (2)\n"));
+        assert!(out.contains("[hwnd-1a] \"Bloc-notes\" (100,50,800x600) *\n"));
+        assert!(out.contains("[hwnd-2b] \"Navigateur\" (-1920,0,1920x1080)\n"));
     }
 }

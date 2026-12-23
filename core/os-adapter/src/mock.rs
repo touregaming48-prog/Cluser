@@ -1,6 +1,6 @@
 use crate::{
     encode_base64, format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter,
-    RegionCapture, ScrollDirection, MAX_REGION_CAPTURE_DIM,
+    RegionCapture, ScrollDirection, WindowInfo, MAX_REGION_CAPTURE_DIM,
 };
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
 
@@ -225,5 +225,86 @@ impl OsAdapter for MockAdapter {
             height: region.h,
             base64_data: encode_base64(b"BMmock"),
         })
+    }
+
+    fn list_windows(&mut self) -> Result<Vec<WindowInfo>, String> {
+        Ok(vec![
+            WindowInfo {
+                id: "mock-notepad".into(),
+                title: "Notepad (Mock)".into(),
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 1280,
+                    h: 720,
+                },
+                is_foreground: true,
+            },
+            WindowInfo {
+                id: "mock-browser".into(),
+                title: "Docs - Mock Browser".into(),
+                bounds: Rect {
+                    x: -1280,
+                    y: 0,
+                    w: 1280,
+                    h: 720,
+                },
+                is_foreground: false,
+            },
+        ])
+    }
+
+    fn snapshot_window(&mut self, window_id: &str, max_depth: usize) -> Result<UiSnapshot, String> {
+        let trimmed = window_id.trim();
+        if trimmed.is_empty() {
+            return self.snapshot_active_window(max_depth);
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "mock-notepad" || "notepad (mock)".contains(&lower) {
+            return self.snapshot_active_window(max_depth);
+        }
+        if lower == "mock-browser" || "docs - mock browser".contains(&lower) {
+            return Ok(UiSnapshot {
+                window_id: "mock-browser".into(),
+                window_title: "Docs - Mock Browser".into(),
+                bounds: Rect {
+                    x: -1280,
+                    y: 0,
+                    w: 1280,
+                    h: 720,
+                },
+                nodes: vec![
+                    UiNode {
+                        id: 1,
+                        role: UiRole::Input,
+                        name: "Barre d'adresse".into(),
+                        value: Some("https://docs.example.com".into()),
+                        enabled: true,
+                        focused: false,
+                        bounds: Rect {
+                            x: -1240,
+                            y: 40,
+                            w: 800,
+                            h: 32,
+                        },
+                    },
+                    UiNode {
+                        id: 2,
+                        role: UiRole::Btn,
+                        name: "Rechercher".into(),
+                        value: None,
+                        enabled: true,
+                        focused: false,
+                        bounds: Rect {
+                            x: -420,
+                            y: 40,
+                            w: 100,
+                            h: 32,
+                        },
+                    },
+                ],
+            });
+        }
+        Err(format!("Fenêtre introuvable : '{trimmed}'"))
     }
 }

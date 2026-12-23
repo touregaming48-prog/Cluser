@@ -7,17 +7,18 @@
 //! - [x] A5 : gestion des bureaux virtuels Windows (`manage_desktop` : `create`, `list`, `switch`, `close`)
 //!   + point d'extension documenté pour l'écran virtuel isolé IDD (V1.1/V2).
 //! - [x] A6 : opti navigateur Web (Chrome/Edge/Firefox/Brave) + capture de zone GDI ciblée (`capture_region`).
+//! - [x] A8 : multi-fenêtres (`list_windows`, `snapshot_window`) + durcissement multi-écrans DPI (`SendInput` fallback `SetCursorPos`, clamping `capture_region`).
 
 use crate::{
     encode_base64, format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter,
-    RegionCapture, ScrollDirection, MAX_REGION_CAPTURE_DIM,
+    RegionCapture, ScrollDirection, WindowInfo, MAX_REGION_CAPTURE_DIM,
 };
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
 use std::sync::Once;
 use std::thread;
 use std::time::Duration;
-use windows::core::{BSTR, PCWSTR};
-use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HGLOBAL, RECT};
+use windows::core::{BOOL, BSTR, PCWSTR};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HGLOBAL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
@@ -38,8 +39,9 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
+    EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, SetCursorPos,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
 };
 
 /// Nombre maximal de nœuds renvoyés dans un snapshot (garde-fou tokens).
@@ -389,7 +391,113 @@ fn move_mouse_to(x: i32, y: i32) -> Result<(), String> {
         ny,
         0,
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-    )])
+    )])?;
+    // Correctif DPI hétérogène multi-écrans : `SendInput` peut décaler le curseur de plusieurs
+    // pixels lors d'un passage entre deux moniteurs avec des facteurs de zoom différents.
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_ok() && ((pt.x - x).abs() > 2 || (pt.y - y).abs() > 2) {
+        let _ = unsafe { SetCursorPos(x, y) };
+    }
+    Ok(())
+}
+
+/// Restreint une zone de capture à l'intersection avec l'écran virtuel complet
+/// (gère les moniteurs placés à gauche/en haut avec coordonnées négatives).
+pub(crate) fn clamp_region_to_virtual_screen(
+    region: Rect,
+    vx: i32,
+    vy: i32,
+    vw: i32,
+    vh: i32,
+) -> Result<Rect, String> {
+    if vw <= 0 || vh <= 0 {
+        return Err("Dimensions de l'écran virtuel invalides".into());
+    }
+    let rx1 = region.x as i64;
+    let ry1 = region.y as i64;
+    let rx2 = rx1 + region.w as i64;
+    let ry2 = ry1 + region.h as i64;
+    let vx1 = vx as i64;
+    let vy1 = vy as i64;
+    let vx2 = vx1 + vw as i64;
+    let vy2 = vy1 + vh as i64;
+
+    let ix1 = rx1.max(vx1);
+    let iy1 = ry1.max(vy1);
+    let ix2 = rx2.min(vx2);
+    let iy2 = ry2.min(vy2);
+    if ix2 <= ix1 || iy2 <= iy1 {
+        return Err("Zone de capture hors de l'écran virtuel".into());
+    }
+    Ok(Rect {
+        x: ix1 as i32,
+        y: iy1 as i32,
+        w: (ix2 - ix1) as u32,
+        h: (iy2 - iy1) as u32,
+    })
+}
+
+/// Parse un identifiant de fenêtre `"hwnd-<hex>"` ou `"0x<hex>"` en valeur `HWND` non nulle.
+pub(crate) fn parse_hwnd_id(window_id: &str) -> Option<isize> {
+    let trimmed = window_id.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let hex = lower
+        .strip_prefix("hwnd-")
+        .or_else(|| lower.strip_prefix("0x"))?;
+    if hex.is_empty() {
+        return None;
+    }
+    let val = usize::from_str_radix(hex, 16).ok()?;
+    if val == 0 {
+        return None;
+    }
+    Some(val as isize)
+}
+
+const MAX_LISTED_WINDOWS: usize = 64;
+
+struct EnumWindowsState {
+    foreground: HWND,
+    windows: Vec<WindowInfo>,
+}
+
+unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let state = &mut *(lparam.0 as *mut EnumWindowsState);
+    if state.windows.len() >= MAX_LISTED_WINDOWS {
+        return BOOL::from(true);
+    }
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return BOOL::from(true);
+    }
+    let len = GetWindowTextLengthW(hwnd);
+    if len <= 0 {
+        return BOOL::from(true);
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    let written = GetWindowTextW(hwnd, &mut buf);
+    if written <= 0 {
+        return BOOL::from(true);
+    }
+    let raw_title = String::from_utf16_lossy(&buf[..written as usize]);
+    let title = truncate_chars(&raw_title, MAX_NAME_CHARS);
+    if title.is_empty() {
+        return BOOL::from(true);
+    }
+    let mut rect = RECT::default();
+    if GetWindowRect(hwnd, &mut rect).is_err() {
+        return BOOL::from(true);
+    }
+    let bounds = rect_from_win(rect);
+    if bounds.w == 0 || bounds.h == 0 {
+        return BOOL::from(true);
+    }
+    state.windows.push(WindowInfo {
+        id: format!("hwnd-{:x}", hwnd.0 as usize),
+        title,
+        bounds,
+        is_foreground: hwnd == state.foreground,
+    });
+    BOOL::from(true)
 }
 
 /// Construit la séquence `SendInput` pour saisir du texte Unicode (indépendant AZERTY/QWERTY).
@@ -867,16 +975,12 @@ impl Walk {
     }
 }
 
-impl OsAdapter for WindowsAdapter {
-    fn snapshot_active_window(&mut self, max_depth: usize) -> Result<UiSnapshot, String> {
+impl WindowsAdapter {
+    fn snapshot_hwnd(&mut self, hwnd: HWND, max_depth: usize) -> Result<UiSnapshot, String> {
         ensure_dpi_aware();
         let automation = self.automation()?;
         let cache_req = self.cache_request()?;
         unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.0.is_null() {
-                return Err("Aucune fenêtre active (GetForegroundWindow a renvoyé NULL)".into());
-            }
             let root = automation
                 .ElementFromHandleBuildCache(hwnd, &cache_req)
                 .map_err(|e| format!("ElementFromHandleBuildCache a échoué : {e}"))?;
@@ -921,6 +1025,63 @@ impl OsAdapter for WindowsAdapter {
                 nodes,
             })
         }
+    }
+}
+
+impl OsAdapter for WindowsAdapter {
+    fn snapshot_active_window(&mut self, max_depth: usize) -> Result<UiSnapshot, String> {
+        ensure_dpi_aware();
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return Err("Aucune fenêtre active (GetForegroundWindow a renvoyé NULL)".into());
+        }
+        self.snapshot_hwnd(hwnd, max_depth)
+    }
+
+    fn list_windows(&mut self) -> Result<Vec<WindowInfo>, String> {
+        ensure_dpi_aware();
+        let mut state = EnumWindowsState {
+            foreground: unsafe { GetForegroundWindow() },
+            windows: Vec::new(),
+        };
+        let lparam = LPARAM(&mut state as *mut EnumWindowsState as isize);
+        unsafe {
+            EnumWindows(Some(enum_windows_proc), lparam)
+                .map_err(|e| format!("EnumWindows a échoué : {e}"))?;
+        }
+        Ok(state.windows)
+    }
+
+    fn snapshot_window(&mut self, window_id: &str, max_depth: usize) -> Result<UiSnapshot, String> {
+        let trimmed = window_id.trim();
+        if trimmed.is_empty() {
+            return self.snapshot_active_window(max_depth);
+        }
+        if let Some(raw) = parse_hwnd_id(trimmed) {
+            let hwnd = HWND(raw as *mut std::ffi::c_void);
+            if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                return Err(format!("Fenêtre Windows invalide ou fermée : '{trimmed}'"));
+            }
+            return self.snapshot_hwnd(hwnd, max_depth);
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let windows = self.list_windows()?;
+        let found = windows
+            .iter()
+            .find(|w| w.id.eq_ignore_ascii_case(&lower))
+            .or_else(|| {
+                windows
+                    .iter()
+                    .find(|w| w.title.to_ascii_lowercase().contains(&lower))
+            })
+            .ok_or_else(|| format!("Fenêtre introuvable : '{trimmed}'"))?;
+        let raw = parse_hwnd_id(&found.id)
+            .ok_or_else(|| format!("Identifiant HWND invalide : '{}'", found.id))?;
+        let hwnd = HWND(raw as *mut std::ffi::c_void);
+        if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            return Err(format!("Fenêtre Windows invalide ou fermée : '{trimmed}'"));
+        }
+        self.snapshot_hwnd(hwnd, max_depth)
     }
 
     fn click_point(
@@ -1088,6 +1249,16 @@ impl OsAdapter for WindowsAdapter {
             ));
         }
         ensure_dpi_aware();
+
+        let (vx, vy, vw, vh) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let region = clamp_region_to_virtual_screen(region, vx, vy, vw, vh)?;
 
         let w = region.w as i32;
         let h = region.h as i32;
@@ -1270,6 +1441,74 @@ mod tests {
             (65535, 65535)
         );
         assert_eq!(normalize_virtual_desktop(100, 100, 0, 0, 0, 0), (0, 0));
+    }
+
+    #[test]
+    fn normalize_virtual_desktop_handles_heterogeneous_negative_top_and_left_monitors() {
+        // Écran gauche 2560x1440 en (-2560, -360) + principal 1920x1080 en (0, 0)
+        let (vx, vy, vw, vh) = (-2560, -360, 4480, 1440);
+        assert_eq!(
+            normalize_virtual_desktop(-2560, -360, vx, vy, vw, vh),
+            (0, 0)
+        );
+        assert_eq!(
+            normalize_virtual_desktop(1919, 1079, vx, vy, vw, vh),
+            (65535, 65535)
+        );
+        let (ox, oy) = normalize_virtual_desktop(0, 0, vx, vy, vw, vh);
+        assert!((ox - 37457).abs() <= 1, "ox={ox}");
+        assert!((oy - 16395).abs() <= 1, "oy={oy}");
+    }
+
+    #[test]
+    fn clamp_region_to_virtual_screen_supports_negative_left_monitor_and_clips_edges() {
+        let (vx, vy, vw, vh) = (-1920, 0, 3840, 1080);
+        // Entièrement dans l'écran secondaire de gauche
+        let left = Rect {
+            x: -1000,
+            y: 100,
+            w: 300,
+            h: 200,
+        };
+        assert_eq!(
+            clamp_region_to_virtual_screen(left, vx, vy, vw, vh),
+            Ok(left)
+        );
+        // Déborde à gauche de l'écran secondaire : rognée proprement
+        let clipped = Rect {
+            x: -2020,
+            y: 50,
+            w: 300,
+            h: 100,
+        };
+        assert_eq!(
+            clamp_region_to_virtual_screen(clipped, vx, vy, vw, vh),
+            Ok(Rect {
+                x: -1920,
+                y: 50,
+                w: 200,
+                h: 100,
+            })
+        );
+        // Totalement hors des écrans : refusée
+        let outside = Rect {
+            x: -3000,
+            y: 0,
+            w: 200,
+            h: 200,
+        };
+        assert!(clamp_region_to_virtual_screen(outside, vx, vy, vw, vh).is_err());
+    }
+
+    #[test]
+    fn parse_hwnd_id_handles_hex_and_rejects_invalid() {
+        assert_eq!(parse_hwnd_id("hwnd-1a2b"), Some(0x1a2b));
+        assert_eq!(parse_hwnd_id("HWND-FF"), Some(0xff));
+        assert_eq!(parse_hwnd_id("0x1234"), Some(0x1234));
+        assert_eq!(parse_hwnd_id("hwnd-0"), None);
+        assert_eq!(parse_hwnd_id("hwnd-xyz"), None);
+        assert_eq!(parse_hwnd_id(""), None);
+        assert_eq!(parse_hwnd_id("notepad"), None);
     }
 
     #[test]

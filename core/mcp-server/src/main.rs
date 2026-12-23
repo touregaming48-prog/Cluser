@@ -3,7 +3,9 @@ mod security;
 
 use ipc::{IpcClient, DEFAULT_IPC_URL, DEFAULT_PERMISSION_TIMEOUT};
 use noname_os_adapter::mock::MockAdapter;
-use noname_os_adapter::{DesktopAction, MouseButton, OsAdapter, ScrollDirection};
+use noname_os_adapter::{
+    format_window_list, DesktopAction, MouseButton, OsAdapter, ScrollDirection,
+};
 use noname_protocol::{
     estimate_tokens, estimate_tokens_saved, format_compact, format_delta, stabilize_ids, Rect,
     UiSnapshot, SCREENSHOT_BASELINE_TOKENS,
@@ -202,20 +204,38 @@ impl ServerState {
         self.loop_breaker.record_and_check(name, args)?;
 
         match name {
+            "list_windows" => {
+                let windows = self.adapter.list_windows()?;
+                let rendered = format_window_list(&windows);
+                let est = estimate_tokens(&rendered);
+                let summary = format!("Liste de {} fenêtres visibles", windows.len());
+                self.ipc.emit_action_log("list_windows", &summary, est);
+                Ok(format!("{rendered}\n[tokens≈{est}]"))
+            }
             "get_ui_tree" => {
                 let diff_only = args
                     .get("diff_only")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 let max_depth = args.get("max_depth").and_then(Value::as_u64).unwrap_or(8) as usize;
+                let window_id = args
+                    .get("window_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let filter = args
                     .get("filter")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let mut snap = self.adapter.snapshot_active_window(max_depth)?;
+                let mut snap = match window_id {
+                    Some(wid) => self.adapter.snapshot_window(wid, max_depth)?,
+                    None => self.adapter.snapshot_active_window(max_depth)?,
+                };
                 if let Some(prev) = &self.last_snapshot {
-                    stabilize_ids(prev, &mut snap);
+                    if prev.window_id == snap.window_id {
+                        stabilize_ids(prev, &mut snap);
+                    }
                 }
                 let rendered = if let Some(q) = filter {
                     let ql = q.to_lowercase();
@@ -1485,5 +1505,37 @@ mod tests {
                 "secret leaked in IPC frame: {frame}"
             );
         }
+    }
+
+    #[test]
+    fn list_windows_and_targeted_window_id_snapshot_work() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+        let list = state
+            .handle_tool_call("list_windows", &json!({}))
+            .expect("list_windows ok");
+        assert!(list.contains("WINDOWS (2)"));
+        assert!(list.contains("[mock-notepad] \"Notepad (Mock)\" (0,0,1280x720) *"));
+        assert!(list.contains("[mock-browser] \"Docs - Mock Browser\" (-1280,0,1280x720)"));
+
+        let browser_snap = state
+            .handle_tool_call(
+                "get_ui_tree",
+                &json!({ "window_id": "mock-browser", "diff_only": false }),
+            )
+            .expect("targeted window snapshot ok");
+        assert!(browser_snap.contains("Docs - Mock Browser"));
+        assert!(browser_snap.contains("Barre d'adresse"));
+
+        let active_snap = state
+            .handle_tool_call("get_ui_tree", &json!({ "diff_only": false }))
+            .expect("active window snapshot ok");
+        assert!(active_snap.contains("Notepad (Mock)"));
+
+        assert!(state
+            .handle_tool_call(
+                "get_ui_tree",
+                &json!({ "window_id": "nonexistent-window", "diff_only": false }),
+            )
+            .is_err());
     }
 }

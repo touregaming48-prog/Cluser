@@ -90,7 +90,7 @@ flowchart TD
   - Vérifier qu'aucun secret/texte tapé n'apparaît dans les logs IPC ou stderr.
   - **Critère de fin :** tests unitaires dédiés qui valident chaque blocage + `cargo test --workspace` vert.
 
-- [ ] **A8 — Multi-Fenêtres & Multi-Écrans DPI Hétérogènes** (`feat/r2-a8-multi-window-monitor`)
+- [x] **A8 — Multi-Fenêtres & Multi-Écrans DPI Hétérogènes** (`feat/r2-a8-multi-window-monitor`)
   - Implémenter le ciblage par `window_id` dans `get_ui_tree` (déjà déclaré dans `protocol/mcp-tools.json`) + méthode `list_windows()` sur `OsAdapter` (pour lister les fenêtres visibles sans changer de fenêtre active).
   - Vérifier/corriger `SendInput` et `capture_region` sur configurations **multi-écrans** (coordonnées négatives écran de gauche + zoom DPI différent par écran).
   - **Critère de fin :** tests multi-écrans & `window_id` verts sur Windows + compilation macOS intacte.
