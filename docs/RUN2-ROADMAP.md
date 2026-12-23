@@ -119,7 +119,7 @@ flowchart TD
 
 ### File A — Elies (`core/`)
 
-- [ ] **A9 — Pilotes Adaptatifs Natifs Windows** (`feat/r2-a9-adaptive-drivers`)
+- [x] **A9 — Pilotes Adaptatifs Natifs Windows** (`feat/r2-a9-adaptive-drivers`)
   - Implémenter la détection d'application active (Navigateurs, Explorateur Windows, VS Code / Electron, Terminal, Bloc-notes/Office) dans `core/os-adapter/src/windows.rs` avec profils de filtrage adaptés (ex. prioriser barre d'adresse + onglets + zone contenu dans un navigateur, liste fichiers + chemin dans Explorer).
   - Mesurer la réduction moyenne de tokens sur 3 apps courantes.
   - **Critère de fin :** réduction mesurée des tokens sur Explorer/Chrome/VS Code + tests unitaires verts.

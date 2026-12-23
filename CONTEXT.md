@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **SYNC R2-1 / A9 → A10** (Elies / File A — **A7 + A8 terminées ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A10** (Elies / File A — **A7 + A8 + A9 terminées ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
 
 ---
 
@@ -36,7 +36,7 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **Run 1 + A8 terminés** (Windows UIA + multi-fenêtres `list_windows`/`snapshot_window`, `SendInput` DPI multi-écrans, `launch_app`, bureaux virtuels, capture zone GDI clampée) | Prêt pour **A9** (pilotes adaptatifs natifs Windows) |
+| `core/os-adapter` | Dev 1 | ✅ **Run 1 + A8 + A9 terminés** (Windows UIA, multi-fenêtres, multi-écrans DPI, **pilotes adaptatifs par app**, `SendInput`, `launch_app`, bureaux virtuels, capture zone GDI) | Prêt pour **A10** (reprise auto & self-healing) |
 | `core/mcp-server` | Dev 1 | ✅ **Run 1 + A7 + A8 terminés** (9 outils MCP + ciblage `window_id` + `list_windows` interne + garde-fous secrets/clics critiques + anti-boucle) | **SYNC R2-1** (valider exposition `list_windows` dans `protocol/mcp-tools.json`) puis **A9** |
 | `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
 | CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
@@ -53,6 +53,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Elies / Dev 1 (`feat/r2-a9-adaptive-drivers`, **A9 terminée ✅**)
+- **Fait :**
+  - **Détection native de profil (`core/os-adapter/Cargo.toml` + `windows.rs`)** : ajout de `Win32_System_Threading` (`OpenProcess` + `QueryFullProcessImageNameW` + `GetClassNameW` + titre) pour classer chaque fenêtre en **`Browser`**, **`Explorer`**, **`ElectronIde`**, **`Terminal`**, **`EditorOffice`** ou **`Generic`**.
+  - **Filtrage adaptatif par priorité (`apply_app_profile`)** : suppression des textes bruités (ponctuation, doublons de contrôles interactifs, numéros de ligne IDE), budgets adaptés par app et sélection par paliers préservant l'ordre visuel (`focused`, `Input`, `Edit`, `Tab`, `Dialog` toujours conservés).
+  - **Réduction mesurée des tokens :** Explorateur Windows `1479 → 686 tok` (**-53,6 %**), Google Chrome `830 → 423 tok` (**-49,0 %**), VS Code `1103 → 553 tok` (**-49,9 %**).
+  - **Tests :** **56/56 passés** (`27/27` `noname-mcp-server`, `25/25` `noname-os-adapter`, `4/4` `noname-protocol`, 3 ignorés), **0 warning `clippy`**, et détection live validée sur Windows 11 (`antigravity.exe` + `discord.exe` → `ElectronIde`, `Program Manager` → `Generic`).
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/`, `app/`, `extensions/` ni `macos.rs`.
+- **Prochaine étape :** Merge PR A9, puis **A10** (`feat/r2-a10-self-healing` : reprise auto & ré-ancrage par `(role, name)` pour clôturer le **Cycle 2**).
 
 ### 2026-12-23 — Elies / Dev 1 (`feat/r2-a8-multi-window-monitor`, **A8 terminée ✅**)
 - **Fait :**

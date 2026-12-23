@@ -8,17 +8,21 @@
 //!   + point d'extension documenté pour l'écran virtuel isolé IDD (V1.1/V2).
 //! - [x] A6 : opti navigateur Web (Chrome/Edge/Firefox/Brave) + capture de zone GDI ciblée (`capture_region`).
 //! - [x] A8 : multi-fenêtres (`list_windows`, `snapshot_window`) + durcissement multi-écrans DPI (`SendInput` fallback `SetCursorPos`, clamping `capture_region`).
+//! - [x] A9 : pilotes adaptatifs natifs Windows (détection processus/classe/titre + profils Navigateur, Explorateur, VS Code/Electron, Terminal, Bloc-notes/Office).
 
 use crate::{
     encode_base64, format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter,
     RegionCapture, ScrollDirection, WindowInfo, MAX_REGION_CAPTURE_DIM,
 };
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
+use std::collections::HashSet;
 use std::sync::Once;
 use std::thread;
 use std::time::Duration;
-use windows::core::{BOOL, BSTR, PCWSTR};
-use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HGLOBAL, HWND, LPARAM, POINT, RECT};
+use windows::core::{BOOL, BSTR, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, HANDLE, HGLOBAL, HWND, LPARAM, POINT, RECT,
+};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
@@ -33,15 +37,19 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Registry::{
     RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
 };
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, SetCursorPos,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
+    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, SetCursorPos, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, WHEEL_DELTA,
 };
 
 /// Nombre maximal de nœuds renvoyés dans un snapshot (garde-fou tokens).
@@ -832,7 +840,68 @@ fn list_windows_desktops() -> Vec<DesktopInfo> {
 }
 
 /// Nombre maximal de nœuds texte décoratifs conservés sur les pages web (priorité aux contrôles interactifs).
-const MAX_BROWSER_TEXT_NODES: usize = 30;
+const MAX_BROWSER_TEXT_NODES: usize = 20;
+
+/// Profil adaptatif par famille d'application Windows (optimise profondeur UIA et budget tokens).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppProfile {
+    Browser,
+    Explorer,
+    ElectronIde,
+    Terminal,
+    EditorOffice,
+    Generic,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ProfileBudget {
+    max_total: usize,
+    max_text: usize,
+    max_items: usize,
+    max_secondary_btn: usize,
+    drop_numeric_text: bool,
+}
+
+fn budget_for_profile(profile: AppProfile) -> Option<ProfileBudget> {
+    match profile {
+        AppProfile::Browser => Some(ProfileBudget {
+            max_total: 120,
+            max_text: MAX_BROWSER_TEXT_NODES,
+            max_items: 40,
+            max_secondary_btn: 80,
+            drop_numeric_text: false,
+        }),
+        AppProfile::Explorer => Some(ProfileBudget {
+            max_total: 100,
+            max_text: 10,
+            max_items: 55,
+            max_secondary_btn: 30,
+            drop_numeric_text: false,
+        }),
+        AppProfile::ElectronIde => Some(ProfileBudget {
+            max_total: 110,
+            max_text: 12,
+            max_items: 40,
+            max_secondary_btn: 45,
+            drop_numeric_text: true,
+        }),
+        AppProfile::Terminal => Some(ProfileBudget {
+            max_total: 50,
+            max_text: 15,
+            max_items: 15,
+            max_secondary_btn: 15,
+            drop_numeric_text: false,
+        }),
+        AppProfile::EditorOffice => Some(ProfileBudget {
+            max_total: 95,
+            max_text: 15,
+            max_items: 25,
+            max_secondary_btn: 45,
+            drop_numeric_text: false,
+        }),
+        AppProfile::Generic => None,
+    }
+}
 
 /// Détecte si la fenêtre active est un navigateur Web majeur.
 pub(crate) fn is_browser_window(title: &str) -> bool {
@@ -850,22 +919,279 @@ pub(crate) fn is_browser_window(title: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
-/// Compacte les nœuds d'un navigateur : conserve tous les éléments interactifs/structurels et
-/// plafonne les nœuds `Text` décoratifs pour éviter de saturer le budget tokens sur YouTube/GitHub.
-pub(crate) fn compact_browser_nodes(nodes: Vec<UiNode>) -> Vec<UiNode> {
-    let mut text_kept = 0usize;
-    let mut out = Vec::with_capacity(nodes.len());
-    for mut node in nodes {
-        if node.role == UiRole::Text {
-            if text_kept >= MAX_BROWSER_TEXT_NODES {
-                continue;
+/// Détecte la famille d'application Windows à partir du nom de processus, de la classe Win32 et du titre.
+pub(crate) fn detect_app_profile(
+    process_name: &str,
+    class_name: &str,
+    window_title: &str,
+) -> AppProfile {
+    let proc_lower = process_name.trim().to_ascii_lowercase();
+    let cls_lower = class_name.trim().to_ascii_lowercase();
+    let title_lower = window_title.trim().to_ascii_lowercase();
+
+    // 1. Explorateur Windows (prioritaire sur le bureau / shell `explorer.exe`)
+    if matches!(cls_lower.as_str(), "cabinetwclass" | "explorewclass")
+        || (proc_lower == "explorer.exe"
+            && (title_lower.contains("explorateur") || title_lower.contains("file explorer")))
+    {
+        return AppProfile::Explorer;
+    }
+
+    // 2. Navigateurs Web majeurs (avant Electron `chrome_widgetwin_1`)
+    if matches!(
+        proc_lower.as_str(),
+        "chrome.exe"
+            | "msedge.exe"
+            | "firefox.exe"
+            | "brave.exe"
+            | "opera.exe"
+            | "vivaldi.exe"
+            | "arc.exe"
+            | "comet.exe"
+    ) || is_browser_window(window_title)
+    {
+        return AppProfile::Browser;
+    }
+
+    // 3. VS Code / IDEs / Apps Electron
+    if matches!(
+        proc_lower.as_str(),
+        "code.exe"
+            | "code - insiders.exe"
+            | "cursor.exe"
+            | "windsurf.exe"
+            | "discord.exe"
+            | "slack.exe"
+            | "notion.exe"
+            | "spotify.exe"
+            | "obsidian.exe"
+    ) || title_lower.contains("visual studio code")
+        || title_lower.contains(" - cursor")
+        || title_lower.contains(" - discord")
+        || cls_lower == "chrome_widgetwin_1"
+    {
+        return AppProfile::ElectronIde;
+    }
+
+    // 4. Terminaux Windows
+    if matches!(
+        proc_lower.as_str(),
+        "windowsterminal.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "cmd.exe"
+            | "conhost.exe"
+            | "alacritty.exe"
+            | "wezterm-gui.exe"
+            | "mintty.exe"
+    ) || matches!(
+        cls_lower.as_str(),
+        "cascadia_hosting_window_class" | "consolewindowclass"
+    ) || title_lower.contains("powershell")
+        || title_lower.contains("invite de commandes")
+        || title_lower.contains("command prompt")
+        || title_lower.contains("windows terminal")
+    {
+        return AppProfile::Terminal;
+    }
+
+    // 5. Bloc-notes & suite Office
+    if matches!(
+        proc_lower.as_str(),
+        "notepad.exe"
+            | "winword.exe"
+            | "excel.exe"
+            | "powerpnt.exe"
+            | "onenote.exe"
+            | "soffice.bin"
+            | "wordpad.exe"
+    ) || matches!(
+        cls_lower.as_str(),
+        "notepad" | "opusapp" | "xlmain" | "pptframeclass"
+    ) || title_lower.contains("bloc-notes")
+        || title_lower.contains("notepad")
+        || title_lower.contains(" - word")
+        || title_lower.contains(" - excel")
+        || title_lower.contains(" - powerpoint")
+    {
+        return AppProfile::EditorOffice;
+    }
+
+    AppProfile::Generic
+}
+
+pub(crate) fn effective_depth_for_profile(profile: AppProfile, max_depth: usize) -> usize {
+    match profile {
+        AppProfile::Browser => max_depth.max(16),
+        AppProfile::ElectronIde => max_depth.max(14),
+        AppProfile::Explorer | AppProfile::EditorOffice => max_depth.max(10),
+        AppProfile::Terminal => max_depth.max(8),
+        AppProfile::Generic => max_depth.max(1),
+    }
+}
+
+fn query_window_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+fn query_window_process_name(hwnd: HWND) -> String {
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return String::new();
+    }
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return String::new();
+    };
+    let mut buf = vec![0u16; 512];
+    let mut size = buf.len() as u32;
+    let res = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+    };
+    let _ = unsafe { CloseHandle(handle) };
+    if res.is_err() || size == 0 {
+        return String::new();
+    }
+    let full = String::from_utf16_lossy(&buf[..size as usize]);
+    full.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(&full)
+        .to_ascii_lowercase()
+}
+
+fn is_punctuation_only(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.is_empty() || !trimmed.chars().any(|c| c.is_alphanumeric())
+}
+
+fn is_numeric_only(s: &str) -> bool {
+    let trimmed = s.trim();
+    !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Applique un filtrage adaptatif par priorité (préserve l'ordre initial et garantit que
+/// les contrôles clés — `focused`, `Input`, `Edit`, `Tab`, `Dialog` — ne sont jamais évincés).
+pub(crate) fn apply_app_profile(profile: AppProfile, nodes: Vec<UiNode>) -> Vec<UiNode> {
+    let Some(budget) = budget_for_profile(profile) else {
+        return nodes;
+    };
+
+    let interactive_names: HashSet<String> = nodes
+        .iter()
+        .filter(|n| n.role != UiRole::Text && !n.name.trim().is_empty())
+        .map(|n| n.name.trim().to_ascii_lowercase())
+        .collect();
+
+    // Passe 1 : élimine les textes bruités (ponctuation, doublons d'un contrôle interactif, numéros de ligne IDE).
+    let candidates: Vec<UiNode> = nodes
+        .into_iter()
+        .filter(|n| {
+            if n.role != UiRole::Text {
+                return true;
             }
-            text_kept += 1;
+            if is_punctuation_only(&n.name) {
+                return false;
+            }
+            if budget.drop_numeric_text && is_numeric_only(&n.name) {
+                return false;
+            }
+            let lower = n.name.trim().to_ascii_lowercase();
+            !interactive_names.contains(&lower)
+        })
+        .collect();
+
+    // Passe 2 : sélection par paliers de priorité sans casser l'ordre visuel.
+    let mut keep = vec![false; candidates.len()];
+    let mut kept_total = 0usize;
+    let mut kept_items = 0usize;
+    let mut kept_secondary = 0usize;
+    let mut kept_text = 0usize;
+
+    // Tier 0 : contrôles critiques (focus, saisie, éditeur, onglets, dialogues).
+    for (i, n) in candidates.iter().enumerate() {
+        if kept_total >= budget.max_total {
+            break;
         }
-        node.id = out.len() as u32 + 1;
-        out.push(node);
+        let is_tier0 = n.focused
+            || matches!(
+                n.role,
+                UiRole::Input | UiRole::Edit | UiRole::Tab | UiRole::Dialog
+            );
+        if is_tier0 {
+            keep[i] = true;
+            kept_total += 1;
+        }
+    }
+
+    // Tier 1 : éléments interactifs secondaires et listes/fichiers selon le budget du profil.
+    for (i, n) in candidates.iter().enumerate() {
+        if kept_total >= budget.max_total {
+            break;
+        }
+        if keep[i] || n.role == UiRole::Text {
+            continue;
+        }
+        match n.role {
+            UiRole::Item if kept_items < budget.max_items => {
+                keep[i] = true;
+                kept_items += 1;
+                kept_total += 1;
+            }
+            UiRole::List => {
+                keep[i] = true;
+                kept_total += 1;
+            }
+            UiRole::Btn | UiRole::Menu | UiRole::Link | UiRole::Chk | UiRole::Radio
+                if kept_secondary < budget.max_secondary_btn =>
+            {
+                keep[i] = true;
+                kept_secondary += 1;
+                kept_total += 1;
+            }
+            _ => {}
+        }
+    }
+
+    // Tier 2 : textes informatifs restants dans la limite `max_text`.
+    for (i, n) in candidates.iter().enumerate() {
+        if kept_total >= budget.max_total || kept_text >= budget.max_text {
+            break;
+        }
+        if keep[i] || n.role != UiRole::Text {
+            continue;
+        }
+        keep[i] = true;
+        kept_text += 1;
+        kept_total += 1;
+    }
+
+    let mut out = Vec::with_capacity(kept_total);
+    for (i, mut node) in candidates.into_iter().enumerate() {
+        if keep[i] {
+            node.id = out.len() as u32 + 1;
+            out.push(node);
+        }
     }
     out
+}
+
+/// Compacte les nœuds d'un navigateur : conserve tous les éléments interactifs/structurels et
+/// plafonne les nœuds `Text` décoratifs pour éviter de saturer le budget tokens sur YouTube/GitHub.
+#[cfg(test)]
+pub(crate) fn compact_browser_nodes(nodes: Vec<UiNode>) -> Vec<UiNode> {
+    apply_app_profile(AppProfile::Browser, nodes)
 }
 
 /// Emballe des pixels BGR 24-bit top-down (lignes alignées sur 4 octets) dans un fichier BMP standard.
@@ -999,12 +1325,10 @@ impl WindowsAdapter {
                     h: 0,
                 });
 
-            let browser = is_browser_window(&window_title);
-            let effective_depth = if browser {
-                max_depth.max(16)
-            } else {
-                max_depth.max(1)
-            };
+            let proc_name = query_window_process_name(hwnd);
+            let class_name = query_window_class_name(hwnd);
+            let profile = detect_app_profile(&proc_name, &class_name, &window_title);
+            let effective_depth = effective_depth_for_profile(profile, max_depth);
 
             let mut walk = Walk {
                 max_depth: effective_depth,
@@ -1012,11 +1336,7 @@ impl WindowsAdapter {
             };
             walk.visit_children(&root, 1);
 
-            let nodes = if browser {
-                compact_browser_nodes(walk.nodes)
-            } else {
-                walk.nodes
-            };
+            let nodes = apply_app_profile(profile, walk.nodes);
 
             Ok(UiSnapshot {
                 window_id: format!("hwnd-{:x}", hwnd.0 as usize),
@@ -1725,6 +2045,402 @@ mod tests {
                 h: 1080
             })
             .is_err());
+    }
+
+    #[test]
+    fn detect_app_profile_identifies_all_major_windows_apps() {
+        assert_eq!(
+            detect_app_profile("chrome.exe", "Chrome_WidgetWin_1", "GitHub - Google Chrome"),
+            AppProfile::Browser
+        );
+        assert_eq!(
+            detect_app_profile("msedge.exe", "Chrome_WidgetWin_1", "Nouvel onglet"),
+            AppProfile::Browser
+        );
+        assert_eq!(
+            detect_app_profile("custom.exe", "CustomClass", "Docs — Mozilla Firefox"),
+            AppProfile::Browser
+        );
+        assert_eq!(
+            detect_app_profile("explorer.exe", "CabinetWClass", "Téléchargements"),
+            AppProfile::Explorer
+        );
+        assert_eq!(
+            detect_app_profile("explorer.exe", "OtherClass", "Explorateur de fichiers"),
+            AppProfile::Explorer
+        );
+        assert_eq!(
+            detect_app_profile("code.exe", "Chrome_WidgetWin_1", "main.rs - NoNameProject"),
+            AppProfile::ElectronIde
+        );
+        assert_eq!(
+            detect_app_profile("discord.exe", "Chrome_WidgetWin_1", "@MEE6 - Discord"),
+            AppProfile::ElectronIde
+        );
+        assert_eq!(
+            detect_app_profile("app.exe", "Chrome_WidgetWin_1", "Mon App Electron"),
+            AppProfile::ElectronIde
+        );
+        assert_eq!(
+            detect_app_profile(
+                "WindowsTerminal.exe",
+                "CASCADIA_HOSTING_WINDOW_CLASS",
+                "PowerShell"
+            ),
+            AppProfile::Terminal
+        );
+        assert_eq!(
+            detect_app_profile("cmd.exe", "ConsoleWindowClass", "C:\\Windows\\cmd.exe"),
+            AppProfile::Terminal
+        );
+        assert_eq!(
+            detect_app_profile("notepad.exe", "Notepad", "Sans titre – Bloc-notes"),
+            AppProfile::EditorOffice
+        );
+        assert_eq!(
+            detect_app_profile("WINWORD.EXE", "OpusApp", "Rapport - Word"),
+            AppProfile::EditorOffice
+        );
+        assert_eq!(
+            detect_app_profile("custom.exe", "MyCustomWnd", "Outil inconnu"),
+            AppProfile::Generic
+        );
+    }
+
+    #[test]
+    fn apply_app_profile_strips_duplicate_text_punctuation_and_ide_line_numbers() {
+        let mut nodes = vec![
+            UiNode {
+                id: 1,
+                role: UiRole::Tab,
+                name: "main.rs".into(),
+                value: None,
+                enabled: true,
+                focused: false,
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 100,
+                    h: 28,
+                },
+            },
+            UiNode {
+                id: 2,
+                role: UiRole::Text,
+                name: "main.rs".into(), // doublon d'un contrôle interactif
+                value: None,
+                enabled: true,
+                focused: false,
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 80,
+                    h: 20,
+                },
+            },
+            UiNode {
+                id: 3,
+                role: UiRole::Text,
+                name: "|".into(), // ponctuation décorative
+                value: None,
+                enabled: true,
+                focused: false,
+                bounds: Rect {
+                    x: 100,
+                    y: 0,
+                    w: 8,
+                    h: 20,
+                },
+            },
+        ];
+        for line in 1..=50 {
+            nodes.push(UiNode {
+                id: nodes.len() as u32 + 1,
+                role: UiRole::Text,
+                name: line.to_string(),
+                value: None,
+                enabled: true,
+                focused: false,
+                bounds: Rect {
+                    x: 0,
+                    y: line * 16,
+                    w: 24,
+                    h: 16,
+                },
+            });
+        }
+        // Plus de 120 boutons secondaires avant l'éditeur principal (ne doit PAS l'évincer)
+        for i in 0..120 {
+            nodes.push(UiNode {
+                id: nodes.len() as u32 + 1,
+                role: UiRole::Btn,
+                name: format!("Action {i}"),
+                value: None,
+                enabled: true,
+                focused: false,
+                bounds: Rect {
+                    x: i * 10,
+                    y: 40,
+                    w: 24,
+                    h: 24,
+                },
+            });
+        }
+        nodes.push(UiNode {
+            id: nodes.len() as u32 + 1,
+            role: UiRole::Edit,
+            name: "Éditeur principal".into(),
+            value: Some("fn main() {}".into()),
+            enabled: true,
+            focused: true,
+            bounds: Rect {
+                x: 200,
+                y: 60,
+                w: 900,
+                h: 600,
+            },
+        });
+
+        let filtered = apply_app_profile(AppProfile::ElectronIde, nodes);
+        assert!(filtered
+            .iter()
+            .any(|n| n.role == UiRole::Tab && n.name == "main.rs"));
+        assert!(!filtered
+            .iter()
+            .any(|n| n.role == UiRole::Text && n.name == "main.rs"));
+        assert!(!filtered
+            .iter()
+            .any(|n| n.role == UiRole::Text && n.name == "|"));
+        assert!(!filtered
+            .iter()
+            .any(|n| n.role == UiRole::Text && n.name == "42"));
+        assert!(filtered
+            .iter()
+            .any(|n| n.role == UiRole::Edit && n.name == "Éditeur principal"));
+        // L'ordre visuel initial est préservé et les IDs sont renumérotés 1..=N
+        assert_eq!(filtered.first().unwrap().name, "main.rs");
+        assert_eq!(filtered.last().unwrap().name, "Éditeur principal");
+        assert_eq!(filtered.last().unwrap().id, filtered.len() as u32);
+    }
+
+    #[test]
+    fn adaptive_profiles_reduce_tokens_across_explorer_browser_and_vscode() {
+        let make_node = |id: u32, role: UiRole, name: String, focused: bool| UiNode {
+            id,
+            role,
+            name,
+            value: None,
+            enabled: true,
+            focused,
+            bounds: Rect {
+                x: (id as i32 % 10) * 80,
+                y: (id as i32 / 10) * 24,
+                w: 80,
+                h: 22,
+            },
+        };
+
+        let measure = |label: &str,
+                       profile: AppProfile,
+                       nodes: Vec<UiNode>,
+                       required: &[&str]|
+         -> (usize, usize, f64) {
+            let raw_snap = UiSnapshot {
+                window_id: "bench".into(),
+                window_title: label.into(),
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 1920,
+                    h: 1080,
+                },
+                nodes: nodes.clone(),
+            };
+            let raw_tokens =
+                noname_protocol::estimate_tokens(&noname_protocol::format_compact(&raw_snap));
+            let adapted = apply_app_profile(profile, nodes);
+            for req in required {
+                assert!(
+                    adapted.iter().any(|n| n.name == *req),
+                    "{label} missing required control '{req}'"
+                );
+            }
+            let adapted_snap = UiSnapshot {
+                window_id: "bench".into(),
+                window_title: label.into(),
+                bounds: raw_snap.bounds,
+                nodes: adapted,
+            };
+            let adapted_tokens =
+                noname_protocol::estimate_tokens(&noname_protocol::format_compact(&adapted_snap));
+            let pct = (1.0 - adapted_tokens as f64 / raw_tokens as f64) * 100.0;
+            println!("[A9] {label}: {raw_tokens} tok -> {adapted_tokens} tok (-{pct:.1}%)");
+            assert!(
+                pct >= 35.0,
+                "{label} reduction too low: {pct:.1}% ({raw_tokens} -> {adapted_tokens})"
+            );
+            (raw_tokens, adapted_tokens, pct)
+        };
+
+        // 1. Explorateur Windows : ruban + doublons + textes colonnes/statut + 90 fichiers + barre d'adresse & recherche
+        let mut explorer = vec![
+            make_node(1, UiRole::Tab, "Téléchargements".into(), false),
+            make_node(2, UiRole::Input, "Barre d'adresse".into(), false),
+            make_node(3, UiRole::Input, "Rechercher".into(), false),
+        ];
+        for i in 0..40 {
+            let name = format!("Bouton ruban {i}");
+            explorer.push(make_node(
+                explorer.len() as u32 + 1,
+                UiRole::Btn,
+                name.clone(),
+                false,
+            ));
+            explorer.push(make_node(
+                explorer.len() as u32 + 1,
+                UiRole::Text,
+                name,
+                false,
+            ));
+        }
+        for i in 0..30 {
+            explorer.push(make_node(
+                explorer.len() as u32 + 1,
+                UiRole::Text,
+                format!("Modifié le 23/12/2026 {i}"),
+                false,
+            ));
+        }
+        for i in 0..90 {
+            explorer.push(make_node(
+                explorer.len() as u32 + 1,
+                UiRole::Item,
+                format!("fichier_{i}.pdf"),
+                false,
+            ));
+        }
+        measure(
+            "Explorateur Windows",
+            AppProfile::Explorer,
+            explorer,
+            &["Téléchargements", "Barre d'adresse", "Rechercher"],
+        );
+
+        // 2. Google Chrome : onglets + barre d'adresse + 45 liens/boutons + 70 textes/séparateurs/doublons
+        let mut chrome = vec![
+            make_node(1, UiRole::Tab, "GitHub".into(), false),
+            make_node(
+                2,
+                UiRole::Input,
+                "Barre d'adresse et de recherche".into(),
+                true,
+            ),
+        ];
+        for i in 0..45 {
+            let name = format!("Lien {i}");
+            chrome.push(make_node(
+                chrome.len() as u32 + 1,
+                UiRole::Link,
+                name.clone(),
+                false,
+            ));
+            if i < 30 {
+                chrome.push(make_node(
+                    chrome.len() as u32 + 1,
+                    UiRole::Text,
+                    name,
+                    false,
+                ));
+            }
+        }
+        for i in 0..60 {
+            let txt = if i % 3 == 0 {
+                "•".into()
+            } else {
+                format!("Paragraphe décoratif {i}")
+            };
+            chrome.push(make_node(chrome.len() as u32 + 1, UiRole::Text, txt, false));
+        }
+        measure(
+            "Google Chrome",
+            AppProfile::Browser,
+            chrome,
+            &["GitHub", "Barre d'adresse et de recherche"],
+        );
+
+        // 3. VS Code : barre d'activité + 80 numéros de ligne + 70 fichiers arbre + onglets + éditeur actif
+        let mut vscode = vec![
+            make_node(1, UiRole::Tab, "windows.rs".into(), false),
+            make_node(2, UiRole::Text, "windows.rs".into(), false),
+        ];
+        for i in 1..=80 {
+            vscode.push(make_node(
+                vscode.len() as u32 + 1,
+                UiRole::Text,
+                i.to_string(),
+                false,
+            ));
+        }
+        for i in 0..50 {
+            vscode.push(make_node(
+                vscode.len() as u32 + 1,
+                UiRole::Btn,
+                format!("Icône barre {i}"),
+                false,
+            ));
+        }
+        for i in 0..70 {
+            vscode.push(make_node(
+                vscode.len() as u32 + 1,
+                UiRole::Item,
+                format!("module_{i}.rs"),
+                false,
+            ));
+        }
+        vscode.push(make_node(
+            vscode.len() as u32 + 1,
+            UiRole::Edit,
+            "Éditeur".into(),
+            true,
+        ));
+        measure(
+            "VS Code",
+            AppProfile::ElectronIde,
+            vscode,
+            &["windows.rs", "Éditeur"],
+        );
+    }
+
+    #[test]
+    #[ignore = "nécessite un bureau Windows interactif"]
+    fn live_adaptive_profile_detection_and_measurement() {
+        let mut adapter = WindowsAdapter::default();
+        let windows = adapter.list_windows().expect("list_windows");
+        println!("Detected {} visible windows:", windows.len());
+        for w in &windows {
+            if let Some(raw) = parse_hwnd_id(&w.id) {
+                let hwnd = HWND(raw as *mut std::ffi::c_void);
+                let proc_name = query_window_process_name(hwnd);
+                let class_name = query_window_class_name(hwnd);
+                let profile = detect_app_profile(&proc_name, &class_name, &w.title);
+                println!(
+                    "  [{}] proc='{proc_name}' cls='{class_name}' profile={profile:?} title='{}'",
+                    w.id, w.title
+                );
+            }
+        }
+        for w in windows.iter().take(3) {
+            if let Ok(snap) = adapter.snapshot_window(&w.id, 8) {
+                let compact = noname_protocol::format_compact(&snap);
+                let tok = noname_protocol::estimate_tokens(&compact);
+                println!(
+                    "  -> snapshot [{}] '{}' : {} nœuds (≈{tok} tok)",
+                    snap.window_id,
+                    snap.window_title,
+                    snap.nodes.len()
+                );
+            }
+        }
     }
 
     #[test]
