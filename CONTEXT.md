@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A7** (Elies / File A) et **B8** (Drissa / File B, B7 terminée ✅).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A7 → A10** (Elies / File A) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
 
 ---
 
@@ -53,6 +53,16 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Drissa / Dev 2 (`main`, **B8 + B9 + B10 + `manage_desktop` macOS + Opti/Bugfix ✅**)
+- **Fait :**
+  - **`manage_desktop` macOS (Spaces / Mission Control)** dans `app/src-tauri/src/macos_exec.rs` : `list` (compte Spaces + apps visibles), `create` (Mission Control + bouton `+`), `switch` (`Ctrl+Left`/`Right`), `close` (retour sûr sur le Space principal).
+  - **B8 — Vrai Mode Supervisé dans le Prompt intégré** (`app/src-tauri/src/permissions.rs` + `lib.rs` + `macos_exec.rs` + `app/src/main.ts`) : `PermissionGate` bloquant avec modale *Autoriser 1× / Session / Refuser*, politique `Bloquer` toujours respectée même en Autonome, déblocage immédiat (< 50 ms) et révocation session sur `Ctrl+Alt+Esc`.
+  - **B9 — Browser Bridge v2 (`extensions/browser-bridge/` v0.2.0)** : extraction structurée ultra-compacte (`browser_extract`, ~80 tok pour Wikipédia/Amazon/YouTube/GitHub/Google avec IDs cliquables), gestion multi-onglets (`browser_list_tabs`, `browser_switch_tab`), historique (`browser_history`), détection bandeau cookies, priorisation `<main>` et blocage renforcé champs CB/mot de passe/paiements.
+  - **B10 — Micro-recettes contextuelles (`app/src-tauri/src/skills.rs`)** : injection dynamique de 0 à 2 recettes courtes (< 55 tok) uniquement quand le prompt cible une app/site connu.
+  - **Optimisations & Bugfixes** : pruning multi-tours de `browser_extract` en plus de `get_ui_tree`, plafond de sortie à 3 500 caractères anti-explosion tokens, support des réponses `content` en tableau de blocs sur OpenAI/Ollama, et **7/7 tests Rust `app/`** + **20/20 tests `core/`** verts (0 warning).
+- **Décisions / Changements de contrat :** Aucun fichier `core/` ou `protocol/` modifié (zéro conflit avec File A d'Elies).
+- **Prochaine étape :** Attendre **SYNC R2-1 / R2-2** avec Elies (`A7→A10`), ou enchaîner **B11** (`feat/r2-b11-live-desktop-ui` : panneau Bureau IA live + mini-barre flottante).
 
 ### 2026-12-23 — Drissa / Dev 2 (`feat/r2-b7-multi-ai-tools` → `main`, **B7 terminée ✅**)
 - **Fait :**

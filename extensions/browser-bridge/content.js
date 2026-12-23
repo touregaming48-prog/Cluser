@@ -1,20 +1,25 @@
-// Content script NoNameProject — lecture DOM ultra-rapide (< 5 ms), clics sûrs et coordonnées écran.
+// Content script NoNameProject v2 — lecture DOM (< 5 ms), extraction structurée (~80 tok) & garde-fous sécurité.
 (() => {
   if (window.__nonameBridgeLoaded) return;
   window.__nonameBridgeLoaded = true;
 
-  // Garde-fou sécurité : bloque tout achat / paiement / suppression définitive
+  // Garde-fou sécurité : bloque tout achat / paiement / commande / suppression définitive
   const DANGEROUS_PATTERNS = [
     /passer la commande/i,
     /acheter maintenant/i,
+    /acheter en 1[- ]?clic/i,
     /buy now/i,
     /place your order/i,
     /proceed to checkout/i,
     /valider.*paiement/i,
+    /confirmer.*achat/i,
     /\bpayer\b/i,
     /supprimer.*compte/i,
     /delete.*account/i,
+    /close.*account/i,
   ];
+
+  const SENSITIVE_INPUT_PATTERN = /(password|passwd|cc-number|cc-csc|cvv|cvc|cardnumber|iban)/i;
 
   let nodeMap = new Map();
 
@@ -22,7 +27,20 @@
     return DANGEROUS_PATTERNS.some((rx) => rx.test(text || ""));
   }
 
+  function isSensitiveInput(el) {
+    if (!el) return false;
+    if (el.type === "password") return true;
+    const meta = [
+      el.getAttribute("autocomplete") || "",
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+    ].join(" ");
+    return SENSITIVE_INPUT_PATTERN.test(meta);
+  }
+
   function isVisible(el) {
+    if (!el || el.closest("[aria-hidden='true']")) return false;
     const rect = el.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) return false;
     const style = window.getComputedStyle(el);
@@ -30,6 +48,13 @@
       return false;
     }
     return true;
+  }
+
+  function cleanText(str, maxLen = 75) {
+    return String(str || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, maxLen);
   }
 
   function getLabel(el) {
@@ -40,7 +65,7 @@
       el.innerText ||
       el.value ||
       "";
-    return String(raw).replace(/\s+/g, " ").trim().slice(0, 75);
+    return cleanText(raw, 75);
   }
 
   function shortRole(el) {
@@ -67,6 +92,22 @@
     };
   }
 
+  function detectCookieBanner() {
+    const selectors = [
+      "#sp-cc-accept",
+      "#onetrust-accept-btn-handler",
+      "button[aria-label*='Accepter']",
+      "button[aria-label*='Accept all']",
+      "[id*='cookie'] button",
+      "[class*='consent'] button",
+    ];
+    for (const sel of selectors) {
+      const btn = document.querySelector(sel);
+      if (btn && isVisible(btn)) return true;
+    }
+    return false;
+  }
+
   function takeSnapshot(filterRaw) {
     const filter = (filterRaw || "").trim().toLowerCase();
     const selector = [
@@ -74,13 +115,21 @@
       "textarea",
       "button",
       "[role='button']",
-      "a[href]",
-      "h1 a, h2 a, h3 a",
+      "main a[href], article a[href], h1 a, h2 a, h3 a, a[href]",
     ].join(",");
 
-    const candidates = Array.from(document.querySelectorAll(selector));
+    const mainEl = document.querySelector("main, [role='main'], #search, #content");
+    const rawCandidates = Array.from(document.querySelectorAll(selector));
+    // Prioriser les éléments dans la zone principale + champs de recherche
+    const candidates = rawCandidates.sort((a, b) => {
+      const aPri = (mainEl && mainEl.contains(a)) || a.tagName === "INPUT" ? 0 : 1;
+      const bPri = (mainEl && mainEl.contains(b)) || b.tagName === "INPUT" ? 0 : 1;
+      return aPri - bPri;
+    });
+
     nodeMap = new Map();
     const nodes = [];
+    const seenKeys = new Set();
     const maxNodes = filter ? 25 : 42;
     const vh = window.innerHeight;
     const vw = window.innerWidth;
@@ -93,6 +142,9 @@
       const role = shortRole(el);
       if (!label && role !== "input") continue;
 
+      const dedupeKey = `${role}|${label.toLowerCase()}`;
+      if (label && seenKeys.has(dedupeKey)) continue;
+
       const rect = el.getBoundingClientRect();
       const inView = rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw;
 
@@ -102,6 +154,7 @@
         continue;
       }
 
+      seenKeys.add(dedupeKey);
       const id = nodes.length + 1;
       nodeMap.set(id, el);
 
@@ -111,7 +164,7 @@
         name: label + (inView ? "" : " (offscreen)"),
         bounds: toScreenBounds(rect),
       };
-      if (role === "input" && typeof el.value === "string" && el.type !== "password") {
+      if (role === "input" && typeof el.value === "string" && !isSensitiveInput(el)) {
         entry.value = el.value.slice(0, 80);
       }
       nodes.push(entry);
@@ -119,19 +172,131 @@
 
     return {
       url: location.href,
-      title: document.title.slice(0, 80),
+      title: cleanText(document.title, 80),
+      cookie_banner: detectCookieBanner(),
       nodes,
+    };
+  }
+
+  /// Extraction structurée ultra-compacte (~60-100 tokens) adaptée aux sites majeurs.
+  /// Peuple aussi `nodeMap` pour que l'IA puisse appeler `click_element(id)` juste après !
+  function extractStructured() {
+    const host = location.hostname.toLowerCase();
+    nodeMap = new Map();
+    const items = [];
+    let summary = "";
+    let kind = "generic";
+
+    const pushClickable = (el, title, meta = "") => {
+      if (!el || !title) return;
+      const id = items.length + 1;
+      nodeMap.set(id, el);
+      const rect = el.getBoundingClientRect();
+      items.push({
+        id,
+        title: cleanText(title, 85),
+        meta: cleanText(meta, 55),
+        bounds: toScreenBounds(rect),
+      });
+    };
+
+    if (host.includes("wikipedia.org")) {
+      kind = "wikipedia";
+      const searchLinks = Array.from(document.querySelectorAll(".mw-search-result-heading a"));
+      if (searchLinks.length > 0) {
+        for (const a of searchLinks.slice(0, 8)) {
+          const snippet = a.closest("li")?.querySelector(".searchresult")?.innerText || "";
+          pushClickable(a, a.innerText, snippet);
+        }
+      } else {
+        const heading = document.querySelector("#firstHeading")?.innerText || document.title;
+        const paras = Array.from(document.querySelectorAll("#mw-content-text .mw-parser-output > p"))
+          .map((p) => cleanText(p.innerText, 240))
+          .filter((t) => t.length > 40)
+          .slice(0, 2);
+        summary = `${cleanText(heading, 70)} — ${paras.join(" ")}`.slice(0, 480);
+        const tocLinks = Array.from(document.querySelectorAll("#mw-content-text a[href^='/wiki/']"))
+          .filter((a) => isVisible(a) && cleanText(a.innerText, 40).length > 2)
+          .slice(0, 8);
+        for (const a of tocLinks) pushClickable(a, a.innerText, "lien wiki");
+      }
+    } else if (host.includes("amazon.")) {
+      kind = "amazon";
+      const cards = Array.from(document.querySelectorAll("[data-component-type='s-search-result']"));
+      if (cards.length > 0) {
+        for (const card of cards.slice(0, 8)) {
+          const link = card.querySelector("h2 a, a.a-link-normal.s-line-clamp-2, a.a-link-normal[href*='/dp/']");
+          const title = card.querySelector("h2")?.innerText || link?.innerText || "";
+          const price = card.querySelector(".a-price .a-offscreen")?.innerText || "";
+          const rating = card.querySelector(".a-icon-alt")?.innerText || "";
+          if (link && title) {
+            pushClickable(link, title, [price, rating].filter(Boolean).join(" · "));
+          }
+        }
+      } else {
+        const title = document.querySelector("#productTitle")?.innerText || document.title;
+        const price =
+          document.querySelector(".a-price .a-offscreen")?.innerText ||
+          document.querySelector("#priceblock_ourprice")?.innerText ||
+          "";
+        summary = `${cleanText(title, 120)}${price ? ` — Prix : ${cleanText(price, 25)}` : ""}`;
+      }
+    } else if (host.includes("youtube.com")) {
+      kind = "youtube";
+      const videos = Array.from(
+        document.querySelectorAll("ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title-link")
+      );
+      for (const a of videos.slice(0, 8)) {
+        const container = a.closest("ytd-video-renderer, ytd-rich-item-renderer");
+        const channel = container?.querySelector("#channel-name, ytd-channel-name")?.innerText || "";
+        pushClickable(a, a.innerText || a.getAttribute("title"), channel);
+      }
+      if (items.length === 0) {
+        const vidTitle = document.querySelector("h1.ytd-watch-metadata, h1.title")?.innerText || document.title;
+        summary = cleanText(vidTitle, 140);
+      }
+    } else if (host.includes("github.com")) {
+      kind = "github";
+      const repos = Array.from(
+        document.querySelectorAll("[data-testid='results-list'] a[href^='/'], article h2 a, .repo-list a.v-align-middle")
+      ).filter((a) => isVisible(a) && cleanText(a.innerText, 60).length > 1);
+      for (const a of repos.slice(0, 8)) {
+        pushClickable(a, a.innerText, a.getAttribute("href") || "");
+      }
+      if (items.length === 0) {
+        const readme = document.querySelector("article.markdown-body")?.innerText || "";
+        summary = cleanText(readme, 380);
+      }
+    } else {
+      const headings = Array.from(document.querySelectorAll("main a h3, h2 a, h3 a, article a[href]"))
+        .filter((el) => isVisible(el))
+        .slice(0, 8);
+      for (const el of headings) {
+        const link = el.closest("a") || el;
+        pushClickable(link, el.innerText, "");
+      }
+      const mainText = (document.querySelector("main, article") || document.body)?.innerText || "";
+      summary = cleanText(mainText, 320);
+    }
+
+    return {
+      kind,
+      url: location.href,
+      title: cleanText(document.title, 80),
+      cookie_banner: detectCookieBanner(),
+      summary,
+      items,
     };
   }
 
   function clickNode(id) {
     const el = nodeMap.get(Number(id));
     if (!el || !document.contains(el)) {
-      throw new Error(`Élément [${id}] introuvable (rappelle browser_snapshot d'abord).`);
+      throw new Error(`Élément [${id}] introuvable (rappelle get_ui_tree ou browser_extract d'abord).`);
     }
     const label = getLabel(el);
     if (isDangerous(label)) {
-      throw new Error(`Action bloquée par sécurité (paiement/suppression) : "${label}".`);
+      throw new Error(`Action bloquée par sécurité (paiement/achat/suppression) : "${label}".`);
     }
     el.scrollIntoView({ behavior: "instant", block: "center" });
     const rect = el.getBoundingClientRect();
@@ -146,8 +311,8 @@
     if (!el || !document.contains(el)) {
       throw new Error(`Champ [${id}] introuvable.`);
     }
-    if (el.type === "password") {
-      throw new Error("Saisie bloquée sur un champ mot de passe.");
+    if (isSensitiveInput(el)) {
+      throw new Error("Saisie bloquée sur un champ sensible (mot de passe ou carte bancaire).");
     }
     el.scrollIntoView({ behavior: "instant", block: "center" });
     const bounds = toScreenBounds(el.getBoundingClientRect());
@@ -175,6 +340,8 @@
       const { action, args = {} } = msg;
       if (action === "snapshot") {
         sendResponse({ ok: true, result: takeSnapshot(args.filter) });
+      } else if (action === "extract") {
+        sendResponse({ ok: true, result: extractStructured() });
       } else if (action === "click") {
         sendResponse({ ok: true, result: clickNode(args.id) });
       } else if (action === "type") {

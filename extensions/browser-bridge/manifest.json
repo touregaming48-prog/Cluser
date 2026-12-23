@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "NoNameProject Browser Bridge",
-  "version": "0.1.0",
-  "description": "Pont DOM ultra-léger (5 ms, sans screenshots) entre Comet/Chrome et NoNameProject.",
+  "version": "0.2.0",
+  "description": "Pont DOM v2 ultra-léger (5 ms, extraction structurée ~80 tok, gestion d'onglets & garde-fous sécurité) entre Comet/Chrome/Edge et NoNameProject.",
   "permissions": ["activeTab", "tabs", "scripting"],
   "host_permissions": ["<all_urls>"],
   "background": {

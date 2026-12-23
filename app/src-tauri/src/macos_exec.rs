@@ -1,4 +1,5 @@
 use crate::browser_bridge::BrowserBridge;
+use crate::permissions::{PermissionGate, PermissionPolicies};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +43,9 @@ pub struct DesktopExecutor {
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
     browser: BrowserBridge,
+    perm_gate: PermissionGate,
+    control_mode: String,
+    policies: PermissionPolicies,
     last_nodes: Vec<CachedNode>,
     last_tree_from_browser: bool,
     #[cfg(target_os = "windows")]
@@ -51,17 +55,83 @@ pub struct DesktopExecutor {
 }
 
 impl DesktopExecutor {
-    pub fn new(app: AppHandle, stop_flag: Arc<AtomicBool>, browser: BrowserBridge) -> Self {
+    pub fn new(
+        app: AppHandle,
+        stop_flag: Arc<AtomicBool>,
+        browser: BrowserBridge,
+        perm_gate: PermissionGate,
+        control_mode: String,
+        policies: PermissionPolicies,
+    ) -> Self {
         Self {
             app,
             stop_flag,
             browser,
+            perm_gate,
+            control_mode,
+            policies,
             last_nodes: Vec::new(),
             last_tree_from_browser: false,
             #[cfg(target_os = "windows")]
             win_adapter: noname_os_adapter::windows::WindowsAdapter::default(),
             #[cfg(target_os = "windows")]
             last_win_snapshot: None,
+        }
+    }
+
+    fn describe_tool_action(name: &str, args: &Value) -> String {
+        match name {
+            "launch_app" => format!(
+                "Lancer l'application \"{}\"",
+                args.get("name").and_then(Value::as_str).unwrap_or("?")
+            ),
+            "open_url" => format!(
+                "Ouvrir l'URL {}",
+                args.get("url").and_then(Value::as_str).unwrap_or("?")
+            ),
+            "open_search" => format!(
+                "Rechercher \"{}\" sur {}",
+                args.get("query").and_then(Value::as_str).unwrap_or("?"),
+                args.get("site").and_then(Value::as_str).unwrap_or("google")
+            ),
+            "click_element" => format!(
+                "Cliquer sur l'élément [{}]",
+                args.get("id").and_then(Value::as_u64).unwrap_or(0)
+            ),
+            "type_text" => format!(
+                "Saisir {} caractères au clavier",
+                args.get("text")
+                    .and_then(Value::as_str)
+                    .map(|s| s.chars().count())
+                    .unwrap_or(0)
+            ),
+            "press_hotkey" => {
+                let keys = args
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("+")
+                    })
+                    .unwrap_or_default();
+                format!("Exécuter le raccourci {keys}")
+            }
+            "scroll" => format!(
+                "Faire défiler vers {}",
+                args.get("direction").and_then(Value::as_str).unwrap_or("down")
+            ),
+            "manage_desktop" => format!(
+                "Gérer le bureau virtuel ({})",
+                args.get("action").and_then(Value::as_str).unwrap_or("?")
+            ),
+            "browser_switch_tab" => "Changer d'onglet navigateur".to_string(),
+            "browser_history" => format!(
+                "Historique navigateur ({})",
+                args.get("direction").and_then(Value::as_str).unwrap_or("back")
+            ),
+            other => format!("Exécuter l'outil {other}"),
         }
     }
 
@@ -125,7 +195,20 @@ impl DesktopExecutor {
             return Err("Exécution interrompue par arrêt d'urgence".into());
         }
 
-        match name {
+        // B8 : Gardien de permissions bloquant (respecte Supervisé/Autonome + politiques Paramètres)
+        if name != "batch_actions" {
+            let desc = Self::describe_tool_action(name, args);
+            self.perm_gate.ensure_allowed(
+                &self.app,
+                &self.stop_flag,
+                &self.control_mode,
+                &self.policies,
+                name,
+                &desc,
+            )?;
+        }
+
+        let raw_result = match name {
             "launch_app" => {
                 let app_name = args
                     .get("name")
@@ -223,6 +306,21 @@ impl DesktopExecutor {
                 }
                 Ok(results.join(" | "))
             }
+            "browser_extract" => self.browser_extract(),
+            "browser_list_tabs" => self.browser_list_tabs(),
+            "browser_switch_tab" => {
+                let tab_id = args.get("tab_id").and_then(Value::as_u64);
+                let index = args.get("index").and_then(Value::as_u64);
+                let query = args.get("query").and_then(Value::as_str);
+                self.browser_switch_tab(tab_id, index, query)
+            }
+            "browser_history" => {
+                let direction = args
+                    .get("direction")
+                    .and_then(Value::as_str)
+                    .unwrap_or("back");
+                self.browser_history(direction)
+            }
             "manage_desktop" => {
                 let action = args
                     .get("action")
@@ -232,7 +330,143 @@ impl DesktopExecutor {
                 self.manage_desktop(action, desktop_id)
             }
             other => Err(format!("Outil inconnu: {other}")),
+        };
+
+        // Optimisation tokens : plafonner la sortie renvoyée au LLM (anti-explosion sur DOM géant)
+        raw_result.map(|s| {
+            const MAX_OUT_CHARS: usize = 3500;
+            if s.chars().count() > MAX_OUT_CHARS {
+                let truncated: String = s.chars().take(MAX_OUT_CHARS).collect();
+                format!("{truncated}\n...[tronqué pour économiser les tokens]")
+            } else {
+                s
+            }
+        })
+    }
+
+    fn browser_extract(&mut self) -> Result<String, String> {
+        if !self.browser.is_connected() {
+            return Err(
+                "Extension Browser Bridge non connectée — utilise get_ui_tree ou charge extensions/browser-bridge.".into(),
+            );
         }
+        let res = self.browser.call("extract", json!({}))?;
+        let kind = res.get("kind").and_then(Value::as_str).unwrap_or("web");
+        let title = res.get("title").and_then(Value::as_str).unwrap_or("Page web");
+        let url = res.get("url").and_then(Value::as_str).unwrap_or("");
+        let summary = res.get("summary").and_then(Value::as_str).unwrap_or("");
+        let cookie_banner = res
+            .get("cookie_banner")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let items = res
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        self.last_nodes.clear();
+        self.last_tree_from_browser = true;
+
+        let mut out = format!("EXTRACT[{kind}] \"{title}\" ({url})\n");
+        if cookie_banner {
+            out.push_str("[Note: bandeau cookies détecté]\n");
+        }
+        if !summary.is_empty() {
+            out.push_str(&format!("RÉSUMÉ: {summary}\n"));
+        }
+        for item in &items {
+            let id = item.get("id").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let it_title = item.get("title").and_then(Value::as_str).unwrap_or("");
+            let meta = item.get("meta").and_then(Value::as_str).unwrap_or("");
+            let bounds = item
+                .get("bounds")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<UiRect>(v).ok())
+                .unwrap_or(UiRect {
+                    x: 400.0,
+                    y: 300.0,
+                    w: 120.0,
+                    h: 28.0,
+                });
+            self.last_nodes.push(CachedNode {
+                id,
+                role: "link".to_string(),
+                name: it_title.to_string(),
+                value: if meta.is_empty() { None } else { Some(meta.to_string()) },
+                bounds,
+            });
+            if meta.is_empty() {
+                out.push_str(&format!("[{id}] \"{it_title}\"\n"));
+            } else {
+                out.push_str(&format!("[{id}] \"{it_title}\" ({meta})\n"));
+            }
+        }
+        if items.is_empty() && summary.is_empty() {
+            out.push_str("(Aucun résultat structuré — appelle get_ui_tree())\n");
+        }
+        Ok(out)
+    }
+
+    fn browser_list_tabs(&mut self) -> Result<String, String> {
+        if !self.browser.is_connected() {
+            return Err("Extension Browser Bridge non connectée.".into());
+        }
+        let res = self.browser.call("list_tabs", json!({}))?;
+        let tabs = res
+            .get("tabs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut out = format!("TABS ({})\n", tabs.len());
+        for t in &tabs {
+            let idx = t.get("index").and_then(Value::as_u64).unwrap_or(0);
+            let active = if t.get("active").and_then(Value::as_bool).unwrap_or(false) {
+                " *"
+            } else {
+                ""
+            };
+            let title = t.get("title").and_then(Value::as_str).unwrap_or("");
+            let url = t.get("url").and_then(Value::as_str).unwrap_or("");
+            out.push_str(&format!("[{idx}] \"{title}\" ({url}){active}\n"));
+        }
+        Ok(out)
+    }
+
+    fn browser_switch_tab(
+        &mut self,
+        tab_id: Option<u64>,
+        index: Option<u64>,
+        query: Option<&str>,
+    ) -> Result<String, String> {
+        if !self.browser.is_connected() {
+            return Err("Extension Browser Bridge non connectée.".into());
+        }
+        let res = self.browser.call(
+            "switch_tab",
+            json!({ "tab_id": tab_id, "index": index, "query": query }),
+        )?;
+        Ok(res
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Onglet activé.")
+            .to_string())
+    }
+
+    fn browser_history(&mut self, direction: &str) -> Result<String, String> {
+        if !self.browser.is_connected() {
+            return Err("Extension Browser Bridge non connectée.".into());
+        }
+        let res = self
+            .browser
+            .call("history", json!({ "direction": direction }))?;
+        thread::sleep(Duration::from_millis(450));
+        Ok(res
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Navigation historique effectuée.")
+            .to_string())
     }
 
     #[cfg(target_os = "macos")]
@@ -286,9 +520,113 @@ impl DesktopExecutor {
         self.win_adapter.manage_desktop(act, desktop_id)
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn manage_desktop(&mut self, action: &str, desktop_id: Option<&str>) -> Result<String, String> {
+        use std::process::Command;
+
+        let act = action.trim().to_lowercase();
+        self.show_cursor(420.0, 180.0, &format!("Spaces macOS · {act}"), None);
+
+        match act.as_str() {
+            "list" => {
+                let script = r#"
+                    tell application "System Events"
+                        set appNames to name of every application process whose visible is true
+                    end tell
+                    set AppleScript's text item delimiters to ", "
+                    return appNames as text
+                "#;
+                let apps_out = Command::new("osascript")
+                    .args(["-e", script])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default();
+
+                let spaces_plist = Command::new("defaults")
+                    .args(["read", "com.apple.spaces", "SpacesDisplayConfiguration"])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_default();
+                let space_count = spaces_plist.matches("ManagedSpaceID").count().max(1);
+
+                Ok(format!(
+                    "MACOS SPACES ({space_count} bureau(x) détecté(s))\nApps visibles : {apps_out}"
+                ))
+            }
+            "create" => {
+                // Ouvre Mission Control puis clique le bouton '+' (Ajouter un bureau)
+                let _ = Command::new("open")
+                    .args(["-a", "Mission Control"])
+                    .status()
+                    .map_err(|e| format!("Impossible d'ouvrir Mission Control : {e}"))?;
+                thread::sleep(Duration::from_millis(550));
+
+                let script = r#"
+                    tell application "System Events"
+                        tell process "Dock"
+                            set clickedAdd to false
+                            try
+                                repeat with g in groups of group 1
+                                    repeat with b in buttons of g
+                                        set d to (description of b) as text
+                                        if d contains "add desktop" or d contains "ajouter un bureau" or d contains "Add Desktop" then
+                                            click b
+                                            set clickedAdd to true
+                                            exit repeat
+                                        end if
+                                    end repeat
+                                    if clickedAdd then exit repeat
+                                end repeat
+                            end try
+                            return clickedAdd
+                        end tell
+                    end tell
+                "#;
+                let out = Command::new("osascript").args(["-e", script]).output();
+                let clicked = out
+                    .as_ref()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "true")
+                    .unwrap_or(false);
+
+                thread::sleep(Duration::from_millis(350));
+                // Ferme Mission Control (Esc) puis bascule sur le nouveau Space à droite
+                let _ = self.press_hotkey(&["escape".to_string()]);
+                thread::sleep(Duration::from_millis(300));
+                if clicked {
+                    let _ = self.press_hotkey(&["ctrl".to_string(), "right".to_string()]);
+                    Ok("Nouveau bureau macOS (Space) créé via Mission Control et activé.".into())
+                } else {
+                    Ok(
+                        "Mission Control ouvert (si macOS demande l'accès Accessibilité pour le Dock, clique '+' en haut à droite ou utilise switch).".into(),
+                    )
+                }
+            }
+            "switch" => {
+                let target = desktop_id.unwrap_or("next").trim().to_lowercase();
+                let dir_key = if target == "prev" || target == "left" || target == "1" {
+                    "left"
+                } else {
+                    "right"
+                };
+                self.press_hotkey(&["ctrl".to_string(), dir_key.to_string()])?;
+                thread::sleep(Duration::from_millis(400));
+                Ok(format!(
+                    "Basculement de bureau macOS (Space) vers {dir_key} effectué."
+                ))
+            }
+            "close" => {
+                // Retour sûr sur le Space principal (Ctrl+Left) sans fermer de fenêtres utilisateur
+                self.press_hotkey(&["ctrl".to_string(), "left".to_string()])?;
+                thread::sleep(Duration::from_millis(400));
+                Ok("Retour sur le bureau principal macOS effectué (fenêtres préservées).".into())
+            }
+            other => Err(format!("Action manage_desktop inconnue : {other}")),
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn manage_desktop(&mut self, _action: &str, _desktop_id: Option<&str>) -> Result<String, String> {
-        Err("manage_desktop est actuellement disponible nativement sur Windows (macOS prévu V1.1)".into())
+        Err("manage_desktop non supporté sur cet OS".into())
     }
 
     #[cfg(target_os = "windows")]

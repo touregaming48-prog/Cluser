@@ -1,0 +1,78 @@
+/// B10 — Micro-recettes (Skills) par site et application (< 55 tokens chacune).
+/// Injectées dynamiquement UNIQUEMENT quand le prompt de l'utilisateur mentionne l'app ou le site,
+/// pour réussir en 1–2 tours sans gaspiller de tokens sur les autres requêtes.
+
+struct SiteSkill {
+    keywords: &'static [&'static str],
+    recipe: &'static str,
+}
+
+const SKILLS: &[SiteSkill] = &[
+    SiteSkill {
+        keywords: &["wikipedia", "wikipédia", "wiki"],
+        recipe: "[SKILL WIKIPÉDIA] 1) Appelle `open_search(site=\"wikipedia\", query=\"...\")`. 2) Attends 1000 ms puis appelle `browser_extract()` (si extension active) ou `get_ui_tree(filter=\"...\")` pour lire le résumé ou cliquer sur le bon article en 1 coup.",
+    },
+    SiteSkill {
+        keywords: &["amazon"],
+        recipe: "[SKILL AMAZON SÛR] 1) Appelle `open_search(site=\"amazon\", query=\"...\")`. 2) Attends 1200 ms puis `browser_extract()` pour lister les produits/prix et `click_element(id)` pour ouvrir une fiche. INTERDIT : paiement, achat 1-clic ou validation commande.",
+    },
+    SiteSkill {
+        keywords: &["youtube", "vidéo", "video", "yt"],
+        recipe: "[SKILL YOUTUBE] 1) Appelle `open_search(site=\"youtube\", query=\"...\")`. 2) Attends 1200 ms puis `browser_extract()` pour obtenir les titres/chaînes des vidéos avec leurs IDs et `click_element(id)` pour lancer la bonne vidéo.",
+    },
+    SiteSkill {
+        keywords: &["github", "repo", "dépôt", "depot", "pull request"],
+        recipe: "[SKILL GITHUB] Utilise `open_search(site=\"github\", query=\"...\")` ou `open_url` direct vers `https://github.com/...`, puis `browser_extract()` pour lire les résultats/repos en 1 appel.",
+    },
+    SiteSkill {
+        keywords: &["notepad", "bloc-notes", "textedit", "notes", "écris", "ecris"],
+        recipe: "[SKILL ÉDITEUR] Utilise `batch_actions` : `launch_app` (TextEdit/Notes sur macOS, notepad sur Windows) → `wait_ms(400)` → `type_text` pour tout faire en 1 seul tour.",
+    },
+    SiteSkill {
+        keywords: &["finder", "explorateur", "explorer", "fichier", "dossier"],
+        recipe: "[SKILL FICHIERS] Ouvre Finder (macOS) ou explorer (Windows) avec `launch_app`, puis utilise `get_ui_tree(filter=\"...\")` ou les raccourcis (`command+f` / `Ctrl+F`) pour trouver un fichier sans parcourir tout l'arbre.",
+    },
+    SiteSkill {
+        keywords: &["bureau virtuel", "nouveau bureau", "desktop", "space", "espace"],
+        recipe: "[SKILL BUREAU IA] Utilise directement `manage_desktop(action=\"list\"|\"create\"|\"switch\"|\"close\")` avant de lancer tes applications.",
+    },
+];
+
+/// Retourne au plus 2 micro-recettes pertinentes pour le prompt donné (0 token si aucun match).
+pub fn match_skills_for_prompt(prompt: &str) -> String {
+    let lower = prompt.to_lowercase();
+    let mut matched: Vec<&'static str> = Vec::new();
+
+    for skill in SKILLS {
+        if skill.keywords.iter().any(|kw| lower.contains(kw)) {
+            matched.push(skill.recipe);
+            if matched.len() >= 2 {
+                break;
+            }
+        }
+    }
+
+    if matched.is_empty() {
+        return String::new();
+    }
+
+    format!("\n\nRECETTES CONTEXTUELLES :\n{}", matched.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_relevant_skills_and_caps_at_two() {
+        let wiki = match_skills_for_prompt("Va sur wikipedia et cherche Alan Turing");
+        assert!(wiki.contains("SKILL WIKIPÉDIA"));
+        assert!(!wiki.contains("SKILL AMAZON"));
+
+        let multi = match_skills_for_prompt("Cherche sur amazon, youtube et wikipedia");
+        assert_eq!(multi.matches("[SKILL ").count(), 2);
+
+        let none = match_skills_for_prompt("Quelle heure est-il ?");
+        assert!(none.is_empty());
+    }
+}

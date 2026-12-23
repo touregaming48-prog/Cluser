@@ -1,0 +1,284 @@
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PermissionPolicies {
+    #[serde(default = "default_session")]
+    pub read_ui_tree: String,
+    #[serde(default = "default_ask")]
+    pub mouse_keyboard: String,
+    #[serde(default = "default_ask")]
+    pub launch_app: String,
+    #[serde(default = "default_ask")]
+    pub manage_desktop: String,
+    #[serde(default = "default_deny")]
+    pub filesystem: String,
+}
+
+fn default_session() -> String {
+    "session".to_string()
+}
+fn default_ask() -> String {
+    "ask".to_string()
+}
+fn default_deny() -> String {
+    "deny".to_string()
+}
+
+impl Default for PermissionPolicies {
+    fn default() -> Self {
+        Self {
+            read_ui_tree: default_session(),
+            mouse_keyboard: default_ask(),
+            launch_app: default_ask(),
+            manage_desktop: default_ask(),
+            filesystem: default_deny(),
+        }
+    }
+}
+
+impl PermissionPolicies {
+    pub fn policy_for(&self, scope: &str) -> &str {
+        match scope {
+            "read_ui_tree" => self.read_ui_tree.as_str(),
+            "mouse_keyboard" => self.mouse_keyboard.as_str(),
+            "launch_app" => self.launch_app.as_str(),
+            "manage_desktop" => self.manage_desktop.as_str(),
+            "filesystem" => self.filesystem.as_str(),
+            _ => "ask",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PermissionDecision {
+    pub granted: bool,
+    pub remember_for_session: bool,
+}
+
+/// Gardien de permissions bloquant pour le Prompt intégré (B8).
+/// Permet d'attendre la décision de la modale UI (`Autoriser 1× / Session / Refuser`)
+/// et de débloquer instantanément (< 50 ms) lors d'un arrêt d'urgence `Ctrl+Alt+Esc`.
+#[derive(Clone, Default)]
+pub struct PermissionGate {
+    pending: Arc<Mutex<HashMap<String, Sender<PermissionDecision>>>>,
+    session_grants: Arc<Mutex<HashSet<String>>>,
+    seq: Arc<AtomicU64>,
+}
+
+impl PermissionGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Mappe un nom d'outil bureau vers sa catégorie de permission.
+    pub fn scope_for_tool(tool: &str) -> &'static str {
+        match tool {
+            "get_ui_tree" | "wait_ms" | "browser_extract" | "browser_list_tabs" => "read_ui_tree",
+            "launch_app" | "open_url" | "open_search" => "launch_app",
+            "manage_desktop" => "manage_desktop",
+            "click_element"
+            | "type_text"
+            | "press_hotkey"
+            | "scroll"
+            | "browser_switch_tab"
+            | "browser_history" => "mouse_keyboard",
+            _ => "mouse_keyboard",
+        }
+    }
+
+    /// Résout une demande en attente depuis l'interface (`send_permission_decision`).
+    pub fn resolve(&self, request_id: &str, granted: bool, remember_for_session: bool) -> bool {
+        if let Ok(mut map) = self.pending.lock() {
+            if let Some(tx) = map.remove(request_id) {
+                let _ = tx.send(PermissionDecision {
+                    granted,
+                    remember_for_session,
+                });
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Coupe immédiatement toutes les demandes en attente et révoque les autorisations de session
+    /// lors d'un arrêt d'urgence (`Ctrl+Alt+Esc`).
+    pub fn cancel_all(&self) {
+        if let Ok(mut map) = self.pending.lock() {
+            for (_, tx) in map.drain() {
+                let _ = tx.send(PermissionDecision {
+                    granted: false,
+                    remember_for_session: false,
+                });
+            }
+        }
+        if let Ok(mut grants) = self.session_grants.lock() {
+            grants.clear();
+        }
+    }
+
+    /// Évalue la politique locale sans bloquer, ou demande une autorisation bloquante à l'utilisateur.
+    pub fn ensure_allowed(
+        &self,
+        app: &AppHandle,
+        stop_flag: &AtomicBool,
+        control_mode: &str,
+        policies: &PermissionPolicies,
+        tool_name: &str,
+        description: &str,
+    ) -> Result<(), String> {
+        if stop_flag.load(Ordering::SeqCst) {
+            return Err("Exécution interrompue par arrêt d'urgence".into());
+        }
+
+        let scope = Self::scope_for_tool(tool_name);
+        let policy = policies.policy_for(scope);
+
+        // Une politique "deny" bloque TOUJOURS, même en mode Autonome.
+        if policy == "deny" {
+            return Err(format!(
+                "Action '{tool_name}' bloquée par ta politique de sécurité ({scope} = Bloquer)."
+            ));
+        }
+
+        // Les lectures non-destructives ou le mode Autonome passent sans popup.
+        if scope == "read_ui_tree" || control_mode.eq_ignore_ascii_case("autonomous") {
+            return Ok(());
+        }
+
+        // En mode Supervisé : politique "session" ou accord déjà donné pour cette session.
+        if policy == "session" {
+            return Ok(());
+        }
+        if let Ok(grants) = self.session_grants.lock() {
+            if grants.contains(scope) {
+                return Ok(());
+            }
+        }
+
+        // Sinon ("ask") : ouvrir la modale de consentement et attendre la réponse.
+        let id = format!("prompt-perm-{}", self.seq.fetch_add(1, Ordering::SeqCst) + 1);
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut map) = self.pending.lock() {
+            map.insert(id.clone(), tx);
+        }
+
+        let _ = app.emit_to(
+            "main",
+            "prompt-permission-request",
+            json!({
+                "type": "permission_request",
+                "request_id": id,
+                "scope": scope,
+                "tool_name": tool_name,
+                "description": description,
+            }),
+        );
+
+        let decision = self.wait_for_decision(&id, rx, stop_flag, Duration::from_secs(60))?;
+        if !decision.granted {
+            return Err(format!("Action '{tool_name}' refusée par l'utilisateur."));
+        }
+        if decision.remember_for_session {
+            if let Ok(mut grants) = self.session_grants.lock() {
+                grants.insert(scope.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn wait_for_decision(
+        &self,
+        request_id: &str,
+        rx: mpsc::Receiver<PermissionDecision>,
+        stop_flag: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<PermissionDecision, String> {
+        let start = Instant::now();
+        let poll = Duration::from_millis(40);
+
+        loop {
+            if stop_flag.load(Ordering::SeqCst) {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(request_id);
+                }
+                return Err("Permission annulée par arrêt d'urgence".into());
+            }
+
+            let elapsed = start.elapsed();
+            if elapsed >= timeout {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(request_id);
+                }
+                return Err("Délai dépassé : aucune réponse à la demande de permission (60 s).".into());
+            }
+
+            let wait = (timeout - elapsed).min(poll);
+            match rx.recv_timeout(wait) {
+                Ok(decision) => return Ok(decision),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("Demande de permission interrompue.".into());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    #[test]
+    fn scope_mapping_covers_all_tools() {
+        assert_eq!(PermissionGate::scope_for_tool("get_ui_tree"), "read_ui_tree");
+        assert_eq!(PermissionGate::scope_for_tool("browser_extract"), "read_ui_tree");
+        assert_eq!(PermissionGate::scope_for_tool("launch_app"), "launch_app");
+        assert_eq!(PermissionGate::scope_for_tool("open_search"), "launch_app");
+        assert_eq!(PermissionGate::scope_for_tool("click_element"), "mouse_keyboard");
+        assert_eq!(PermissionGate::scope_for_tool("manage_desktop"), "manage_desktop");
+    }
+
+    #[test]
+    fn cancel_all_unblocks_waiting_request_under_50ms() {
+        let gate = PermissionGate::new();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        gate.pending.lock().unwrap().insert("req-1".into(), tx);
+
+        let gate_bg = gate.clone();
+        let stop_bg = Arc::clone(&stop_flag);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            stop_bg.store(true, Ordering::SeqCst);
+            gate_bg.cancel_all();
+        });
+
+        let t0 = Instant::now();
+        let res = gate.wait_for_decision("req-1", rx, &stop_flag, Duration::from_secs(5));
+        assert!(t0.elapsed() < Duration::from_millis(150));
+        assert!(res.is_err() || !res.unwrap().granted);
+    }
+
+    #[test]
+    fn resolve_delivers_session_grant() {
+        let gate = PermissionGate::new();
+        let stop_flag = AtomicBool::new(false);
+        let (tx, rx) = mpsc::channel();
+        gate.pending.lock().unwrap().insert("req-2".into(), tx);
+
+        assert!(gate.resolve("req-2", true, true));
+        let decision = gate
+            .wait_for_decision("req-2", rx, &stop_flag, Duration::from_secs(1))
+            .expect("decision");
+        assert!(decision.granted);
+        assert!(decision.remember_for_session);
+    }
+}

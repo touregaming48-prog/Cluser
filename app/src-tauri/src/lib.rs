@@ -2,10 +2,13 @@ mod ai;
 mod browser_bridge;
 mod ipc;
 mod macos_exec;
+mod permissions;
+mod skills;
 
 use ai::{call_provider, AiPromptRequest, AiPromptResponse};
 use browser_bridge::{BrowserBridge, BROWSER_BRIDGE_ADDR};
 use ipc::{IpcBridge, IPC_ADDR};
+use permissions::PermissionGate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +22,7 @@ struct SharedState {
     stop_flag: Arc<AtomicBool>,
     ipc: IpcBridge,
     browser: BrowserBridge,
+    perm_gate: PermissionGate,
 }
 
 #[derive(Serialize)]
@@ -92,6 +96,7 @@ fn configure_overlay_window(app: &AppHandle) -> Result<ScreenSize, String> {
 
 fn execute_emergency_stop(app: &AppHandle, state: &SharedState, reason: &str) {
     state.stop_flag.store(true, Ordering::SeqCst);
+    state.perm_gate.cancel_all();
     let _ = app.emit_to("overlay", "ai-cursor-hide", ());
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.hide();
@@ -112,9 +117,12 @@ async fn send_ai_prompt(
     state.stop_flag.store(false, Ordering::SeqCst);
     let stop_flag = Arc::clone(&state.stop_flag);
     let browser = state.browser.clone();
-    tauri::async_runtime::spawn_blocking(move || call_provider(app, stop_flag, browser, request))
-        .await
-        .map_err(|e| format!("Erreur tâche agent: {e}"))?
+    let perm_gate = state.perm_gate.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        call_provider(app, stop_flag, browser, perm_gate, request)
+    })
+    .await
+    .map_err(|e| format!("Erreur tâche agent: {e}"))?
 }
 
 #[tauri::command]
@@ -152,13 +160,16 @@ fn send_permission_decision(
     granted: bool,
     remember_for_session: bool,
 ) -> Result<bool, String> {
-    let sent = state.ipc.send_command(&json!({
+    let resolved_local = state
+        .perm_gate
+        .resolve(&request_id, granted, remember_for_session);
+    let sent_ipc = state.ipc.send_command(&json!({
         "type": "permission_response",
         "request_id": request_id,
         "granted": granted,
         "remember_for_session": remember_for_session
     }));
-    Ok(sent)
+    Ok(resolved_local || sent_ipc)
 }
 
 #[tauri::command]
@@ -343,6 +354,7 @@ pub fn run() {
                 stop_flag: Arc::new(AtomicBool::new(false)),
                 ipc,
                 browser,
+                perm_gate: PermissionGate::new(),
             });
             let _ = configure_overlay_window(&app.handle());
             let _ = app.global_shortcut().register(emergency_shortcut);

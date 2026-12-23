@@ -1,4 +1,4 @@
-// Service Worker Manifest V3 — maintient la connexion WebSocket vers NoNameProject (ws://127.0.0.1:47891)
+// Service Worker Manifest V3 — NoNameProject Browser Bridge v2 (ws://127.0.0.1:47891)
 const WS_URL = "ws://127.0.0.1:47891";
 let ws = null;
 let reconnectTimer = null;
@@ -44,6 +44,54 @@ async function handleCommand(cmd) {
       }
     }
 
+    if (action === "list_tabs") {
+      const tabs = await chrome.tabs.query({ lastFocusedWindow: true });
+      const items = tabs.slice(0, 20).map((t, idx) => ({
+        id: t.id,
+        index: idx + 1,
+        active: Boolean(t.active),
+        title: (t.title || "").slice(0, 70),
+        url: (t.url || "").slice(0, 120),
+      }));
+      return { req_id, ok: true, result: { tabs: items } };
+    }
+
+    if (action === "switch_tab") {
+      const tabs = await chrome.tabs.query({ lastFocusedWindow: true });
+      let target = null;
+      if (typeof args.tab_id === "number") {
+        target = tabs.find((t) => t.id === args.tab_id);
+      } else if (typeof args.index === "number" && args.index >= 1) {
+        target = tabs[args.index - 1] || null;
+      } else if (typeof args.query === "string" && args.query.trim()) {
+        const q = args.query.trim().toLowerCase();
+        target = tabs.find(
+          (t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q)
+        );
+      }
+      if (!target || !target.id) {
+        throw new Error("Aucun onglet correspondant trouvé.");
+      }
+      await chrome.tabs.update(target.id, { active: true });
+      return {
+        req_id,
+        ok: true,
+        result: { message: `Onglet actif : "${(target.title || "").slice(0, 60)}" (${target.url || ""})` },
+      };
+    }
+
+    if (action === "history") {
+      const tab = await getActiveTab();
+      if (!tab || !tab.id) throw new Error("Aucun onglet actif.");
+      const dir = String(args.direction || "back").toLowerCase();
+      if (dir === "forward") {
+        await chrome.tabs.goForward(tab.id);
+        return { req_id, ok: true, result: { message: "Page suivante chargée." } };
+      }
+      await chrome.tabs.goBack(tab.id);
+      return { req_id, ok: true, result: { message: "Page précédente chargée." } };
+    }
+
     const tab = await getActiveTab();
     if (!tab || !tab.id) {
       throw new Error("Aucun onglet navigateur actif détecté.");
@@ -68,7 +116,7 @@ function connect() {
   }
 
   ws.onopen = () => {
-    ws.send(JSON.stringify({ type: "hello", browser: navigator.userAgent }));
+    ws.send(JSON.stringify({ type: "hello", version: "0.2.0", browser: navigator.userAgent }));
   };
 
   ws.onmessage = async (event) => {

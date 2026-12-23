@@ -1,5 +1,7 @@
 use crate::browser_bridge::BrowserBridge;
 use crate::macos_exec::DesktopExecutor;
+use crate::permissions::{PermissionGate, PermissionPolicies};
+use crate::skills::match_skills_for_prompt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -36,6 +38,14 @@ pub struct AiPromptRequest {
     pub prompt: String,
     pub system_prompt: String,
     pub max_actions: Option<usize>,
+    #[serde(default = "default_control_mode")]
+    pub control_mode: String,
+    #[serde(default)]
+    pub policies: PermissionPolicies,
+}
+
+fn default_control_mode() -> String {
+    "supervised".to_string()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -245,14 +255,53 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "manage_desktop",
-            description: "Crée, liste, bascule ou ferme un bureau virtuel dédié de l'IA (disponible nativement sur Windows).",
+            description: "Crée, liste, bascule ou ferme un bureau virtuel dédié de l'IA (Windows Bureaux virtuels et macOS Spaces).",
             schema: json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "description": "Un parmi: create, list, switch, close." },
-                    "desktop_id": { "type": "string", "description": "ID du bureau cible (optionnel pour create/list)." }
+                    "desktop_id": { "type": "string", "description": "ID du bureau cible (ou prev/next sur macOS)." }
                 },
                 "required": ["action"]
+            }),
+        },
+        CanonicalTool {
+            name: "browser_extract",
+            description: "Extrait en 5 ms et ~80 tokens les résultats structurés ou le résumé de la page web active (Wikipédia, Amazon, YouTube, GitHub, Google) avec IDs cliquables pour click_element(id). À privilégier après open_search si l'extension Browser Bridge est connectée.",
+            schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        CanonicalTool {
+            name: "browser_list_tabs",
+            description: "Liste les onglets ouverts du navigateur (jusqu'à 20) pour éviter d'en ouvrir en double.",
+            schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        CanonicalTool {
+            name: "browser_switch_tab",
+            description: "Bascule sur un onglet existant du navigateur par son index (1-based), tab_id ou mot-clé query.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "index": { "type": "integer", "description": "Position de l'onglet (1, 2, 3...)." },
+                    "tab_id": { "type": "integer", "description": "ID Chrome de l'onglet." },
+                    "query": { "type": "string", "description": "Mot-clé dans le titre ou l'URL de l'onglet." }
+                }
+            }),
+        },
+        CanonicalTool {
+            name: "browser_history",
+            description: "Revient à la page précédente (\"back\") ou suivante (\"forward\") dans l'onglet actif.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "direction": { "type": "string", "description": "\"back\" ou \"forward\"." }
+                },
+                "required": ["direction"]
             }),
         },
     ]
@@ -324,23 +373,41 @@ fn openai_tool_declarations() -> Value {
     Value::Array(decls)
 }
 
-fn build_system_instruction(base_prompt: &str, bridge_live: bool) -> String {
+fn build_system_instruction(base_prompt: &str, user_prompt: &str, bridge_live: bool) -> String {
     let os_hint = if cfg!(target_os = "windows") {
         "OS actuel : Windows (raccourcis avec Ctrl, apps natives : notepad, calc, explorer, msedge, chrome, bureau virtuel via manage_desktop)."
     } else {
-        "OS actuel : macOS (raccourcis avec command, apps natives : Finder, TextEdit, Notes, Safari, Calculator)."
+        "OS actuel : macOS (raccourcis avec command, apps natives : Finder, TextEdit, Notes, Safari, Calculator, Spaces via manage_desktop)."
     };
+    let skills_block = match_skills_for_prompt(user_prompt);
 
     format!(
-        "{}\n\n{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour TOUTE recherche sur Wikipédia, Amazon, YouTube, Google ou GitHub, commence TOUJOURS par `open_search(site, query)` (n'invente JAMAIS une URL produit/article de mémoire !).\n2) Ne fais JAMAIS d'action dangereuse : aucun achat, paiement, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n3) Après `open_search`, attends 1200 ms puis appelle `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir un article Wikipédia, une vidéo ou un produit.\n4) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.",
+        "{}\n\n{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour TOUTE recherche sur Wikipédia, Amazon, YouTube, Google ou GitHub, commence TOUJOURS par `open_search(site, query)` (n'invente JAMAIS une URL produit/article de mémoire !).\n2) Ne fais JAMAIS d'action dangereuse : aucun achat, paiement, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n3) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n4) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.{}",
         base_prompt,
         os_hint,
         if bridge_live {
-            "CONNECTÉE (DOM 5 ms actif — utilise get_ui_tree + click_element)"
+            "CONNECTÉE (DOM 5 ms actif — utilise browser_extract / get_ui_tree + click_element)"
         } else {
             "NON CONNECTÉE (privilégie open_search sans boucler sur get_ui_tree)"
-        }
+        },
+        skills_block
     )
+}
+
+fn extract_message_text(msg: &Value) -> String {
+    match msg.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|b| {
+                b.get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| b.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
 }
 
 fn parse_tool_arguments(raw: Option<&Value>) -> Value {
@@ -425,7 +492,7 @@ fn execute_tool_batch(
     let mut results = Vec::with_capacity(calls.len());
 
     for call in calls {
-        if call.name == "get_ui_tree" {
+        if call.name == "get_ui_tree" || call.name == "browser_extract" {
             has_new_tree = true;
         }
         let _ = app.emit_to("main", "agent-status", format!("Exécution · {}", call.name));
@@ -577,7 +644,8 @@ fn prune_old_ui_trees_gemini(contents: &mut [Value]) {
         if let Some(parts) = turn.get_mut("parts").and_then(Value::as_array_mut) {
             for part in parts.iter_mut() {
                 if let Some(fr) = part.get_mut("functionResponse") {
-                    if fr.get("name").and_then(Value::as_str) == Some("get_ui_tree") {
+                    let fname = fr.get("name").and_then(Value::as_str);
+                    if fname == Some("get_ui_tree") || fname == Some("browser_extract") {
                         if let Some(resp) = fr.get_mut("response") {
                             *resp = json!({
                                 "ok": true,
@@ -626,7 +694,7 @@ fn prune_old_ui_trees_openai(messages: &mut [Value]) {
             .get("name")
             .or_else(|| msg.get("tool_name"))
             .and_then(Value::as_str);
-        if tool_name == Some("get_ui_tree") {
+        if tool_name == Some("get_ui_tree") || tool_name == Some("browser_extract") {
             msg["content"] = Value::String(PRUNED_UI_TREE_NOTE.to_string());
         }
     }
@@ -636,15 +704,17 @@ pub fn call_provider(
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
     browser: BrowserBridge,
+    perm_gate: PermissionGate,
     req: AiPromptRequest,
 ) -> Result<AiPromptResponse, String> {
     match req.provider.as_str() {
-        "gemini" => call_gemini_agent_loop(app, stop_flag, browser, req),
-        "claude" => call_claude_agent_loop(app, stop_flag, browser, req),
+        "gemini" => call_gemini_agent_loop(app, stop_flag, browser, perm_gate, req),
+        "claude" => call_claude_agent_loop(app, stop_flag, browser, perm_gate, req),
         "openai" => call_openai_agent_loop(
             app,
             stop_flag,
             browser,
+            perm_gate,
             req,
             "https://api.openai.com/v1/chat/completions",
             "OpenAI",
@@ -653,6 +723,7 @@ pub fn call_provider(
             app,
             stop_flag,
             browser,
+            perm_gate,
             req,
             "https://api.deepseek.com/chat/completions",
             "DeepSeek",
@@ -661,6 +732,7 @@ pub fn call_provider(
             app,
             stop_flag,
             browser,
+            perm_gate,
             req,
             "https://api.mistral.ai/v1/chat/completions",
             "Mistral",
@@ -669,11 +741,12 @@ pub fn call_provider(
             app,
             stop_flag,
             browser,
+            perm_gate,
             req,
             "https://openrouter.ai/api/v1/chat/completions",
             "OpenRouter",
         ),
-        "ollama" => call_ollama_agent_loop(app, stop_flag, browser, req),
+        "ollama" => call_ollama_agent_loop(app, stop_flag, browser, perm_gate, req),
         other => Err(format!("Unsupported provider: {other}")),
     }
 }
@@ -682,6 +755,7 @@ fn call_gemini_agent_loop(
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
     browser: BrowserBridge,
+    perm_gate: PermissionGate,
     req: AiPromptRequest,
 ) -> Result<AiPromptResponse, String> {
     if req.api_key.trim().is_empty() {
@@ -695,8 +769,15 @@ fn call_gemini_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = gemini_tool_declarations();
     let bridge_live = browser.is_connected();
-    let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
-    let system_instruction = build_system_instruction(&req.system_prompt, bridge_live);
+    let system_instruction = build_system_instruction(&req.system_prompt, &req.prompt, bridge_live);
+    let mut executor = DesktopExecutor::new(
+        app.clone(),
+        stop_flag,
+        browser,
+        perm_gate,
+        req.control_mode.clone(),
+        req.policies.clone(),
+    );
 
     let mut contents: Vec<Value> = vec![json!({
         "role": "user",
@@ -876,6 +957,7 @@ fn call_claude_agent_loop(
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
     browser: BrowserBridge,
+    perm_gate: PermissionGate,
     req: AiPromptRequest,
 ) -> Result<AiPromptResponse, String> {
     if req.api_key.trim().is_empty() {
@@ -886,8 +968,15 @@ fn call_claude_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = claude_tool_declarations();
     let bridge_live = browser.is_connected();
-    let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
-    let system_instruction = build_system_instruction(&req.system_prompt, bridge_live);
+    let system_instruction = build_system_instruction(&req.system_prompt, &req.prompt, bridge_live);
+    let mut executor = DesktopExecutor::new(
+        app.clone(),
+        stop_flag,
+        browser,
+        perm_gate,
+        req.control_mode.clone(),
+        req.policies.clone(),
+    );
 
     let mut messages: Vec<Value> = vec![json!({
         "role": "user",
@@ -1041,7 +1130,7 @@ fn call_claude_agent_loop(
 
         let mut tool_result_blocks: Vec<Value> = Vec::with_capacity(results.len());
         for r in results {
-            if r.name == "get_ui_tree" {
+            if r.name == "get_ui_tree" || r.name == "browser_extract" {
                 ui_tree_tool_ids.insert(r.id.clone());
             }
             tool_result_blocks.push(json!({
@@ -1067,6 +1156,7 @@ fn call_openai_agent_loop(
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
     browser: BrowserBridge,
+    perm_gate: PermissionGate,
     req: AiPromptRequest,
     default_url: &str,
     provider_label: &str,
@@ -1084,8 +1174,15 @@ fn call_openai_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = openai_tool_declarations();
     let bridge_live = browser.is_connected();
-    let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
-    let system_instruction = build_system_instruction(&req.system_prompt, bridge_live);
+    let system_instruction = build_system_instruction(&req.system_prompt, &req.prompt, bridge_live);
+    let mut executor = DesktopExecutor::new(
+        app.clone(),
+        stop_flag,
+        browser,
+        perm_gate,
+        req.control_mode.clone(),
+        req.policies.clone(),
+    );
     let auth_header = format!("Bearer {}", req.api_key.trim());
 
     let mut messages: Vec<Value> = vec![
@@ -1239,11 +1336,7 @@ fn call_openai_agent_loop(
             }
         }
 
-        let assistant_text = assistant_msg
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let assistant_text = extract_message_text(&assistant_msg);
 
         messages.push(assistant_msg);
 
@@ -1293,6 +1386,7 @@ fn call_ollama_agent_loop(
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
     browser: BrowserBridge,
+    perm_gate: PermissionGate,
     req: AiPromptRequest,
 ) -> Result<AiPromptResponse, String> {
     let base = req
@@ -1304,8 +1398,15 @@ fn call_ollama_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = openai_tool_declarations();
     let bridge_live = browser.is_connected();
-    let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
-    let system_instruction = build_system_instruction(&req.system_prompt, bridge_live);
+    let system_instruction = build_system_instruction(&req.system_prompt, &req.prompt, bridge_live);
+    let mut executor = DesktopExecutor::new(
+        app.clone(),
+        stop_flag,
+        browser,
+        perm_gate,
+        req.control_mode.clone(),
+        req.policies.clone(),
+    );
 
     let mut messages: Vec<Value> = vec![
         json!({ "role": "system", "content": system_instruction }),
@@ -1442,11 +1543,7 @@ fn call_ollama_agent_loop(
             }
         }
 
-        let assistant_text = assistant_msg
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let assistant_text = extract_message_text(&assistant_msg);
 
         messages.push(assistant_msg);
 
@@ -1494,7 +1591,7 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 11);
+        assert_eq!(count, 15);
 
         let gemini = gemini_tool_declarations();
         let g_decls = gemini[0]["functionDeclarations"].as_array().unwrap();

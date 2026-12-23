@@ -611,8 +611,10 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           base_url: model.provider === "ollama" ? apiKeys.ollama : null,
           prompt: text,
           max_actions: usageStore.maxActionsPerPrompt,
+          control_mode: controlMode,
+          policies: { ...policies },
           system_prompt:
-            "Tu es l'agent desktop NoNameProject. Exécute directement la demande de l'utilisateur avec tes outils (launch_app, get_ui_tree, click_element, type_text, press_hotkey, wait_ms) sans jamais utiliser de captures d'écran.",
+            "Tu es l'agent desktop NoNameProject. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, wait_ms) sans jamais utiliser de captures d'écran.",
         },
       });
       recordUsage(model, resp.input_tokens, resp.output_tokens, resp.api_calls);
@@ -2521,6 +2523,11 @@ async function bootstrap(): Promise<void> {
 
     await listen<boolean>("browser-bridge-connection", (event) => {
       runtimeInfo.browser_connected = event.payload;
+      render();
+    });
+
+    await listen<PermissionReqEvent>("prompt-permission-request", (event) => {
+      pendingPermission = event.payload;
       render();
     });
 

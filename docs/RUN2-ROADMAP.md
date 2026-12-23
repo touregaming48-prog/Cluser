@@ -102,7 +102,7 @@ flowchart TD
   - Partager le même moteur de traces, comptage réel des tokens/appels API, pruning des anciens arbres UI et coupe-circuit anti-boucle pour tous les providers.
   - **Critère de fin :** le même prompt bureau fonctionne avec au moins 2 providers différents (ex. Gemini + OpenAI/Claude/Ollama).
 
-- [ ] **B8 — Vrai Mode Supervisé dans le Prompt Intégré** (`feat/r2-b8-supervised-prompt`)
+- [x] **B8 — Vrai Mode Supervisé dans le Prompt Intégré** (`feat/r2-b8-supervised-prompt`)
   - Relier le switch **`Supervisé / Autonome`** et les politiques de l'onglet **Paramètres → Permissions** directement à `DesktopExecutor` (`app/src-tauri/src/macos_exec.rs`).
   - En mode **Supervisé**, chaque action sensible (`launch_app`, `click_element`, `type_text`, `press_hotkey`, `manage_desktop`) ouvre la modale de consentement (*Autoriser 1× / Session / Refuser*) et bloque proprement jusqu'à la réponse de l'utilisateur (ou débloque immédiatement sur `Ctrl+Alt+Esc`).
   - **Critère de fin :** en Supervisé, impossible que le Prompt clique sans ton accord ; en Autonome, exécution fluide sous garde-fous.
@@ -130,7 +130,7 @@ flowchart TD
 
 ### File B — Drissa (`app/` + `extensions/`)
 
-- [ ] **B9 — Browser Bridge v2 (DOM JSON Ultra-Compact & Onglets)** (`feat/r2-b9-browser-bridge-v2`)
+- [x] **B9 — Browser Bridge v2 (DOM JSON Ultra-Compact & Onglets)** (`feat/r2-b9-browser-bridge-v2`)
   - Améliorer `extensions/browser-bridge/` (`background.js` + `content.js`) :
     - Extraction structurée légère des résultats (titres + liens + prix/extraits en ~80 tokens) pour Wikipédia, Amazon, YouTube, GitHub, Google.
     - Commandes `list_tabs`, `switch_tab` et `back`/`forward` sans ouvrir d'onglets en double.
@@ -138,7 +138,7 @@ flowchart TD
   - Tester sur Comet/Chrome (Mac) et documenter la compatibilité Edge/Chrome (Windows).
   - **Critère de fin :** recherche + ouverture du bon article Wikipédia/produit Amazon en **2 tours max** (< 400 tokens).
 
-- [ ] **B10 — Recettes / Skills par Site & App** (`feat/r2-b10-app-skills`)
+- [x] **B10 — Recettes / Skills par Site & App** (`feat/r2-b10-app-skills`)
   - Créer un dossier `app/src-tauri/skills/` (ou profils intégrés) contenant des micro-guides compacts (< 60 tokens chacun) injectés uniquement quand l'utilisateur mentionne ou ouvre une app connue (Wikipédia, YouTube, GitHub, Amazon recherche sûre, Finder/Explorer, Notes/Bloc-notes).
   - **Critère de fin :** l'IA ne tâtonne plus sur les apps courantes et réussit du 1er coup.
 
