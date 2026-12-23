@@ -2,10 +2,10 @@
 
 > **Donnez à n'importe quelle IA (CLI MCP ou modèle local Ollama / Gemini / Claude / OpenAI) son propre bureau, un curseur visible fluide en arc et un contrôle rapide du PC — sans captures d'écran en boucle.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-slate.svg)](#installation-rapide)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2563eb.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-334155.svg)](#installation-rapide)
 [![Protocol](https://img.shields.io/badge/Protocol-MCP-0d9488.svg)](protocol/mcp-tools.json)
-[![Tokens Saved](https://img.shields.io/badge/Tokens%20Saved-−97.5%25%20(40.5×)-16a34a.svg)](benchmarks/REPORT.md)
+[![Tokens Saved](https://img.shields.io/badge/Tokens%20Saved-97.5%25%20(40.5x)-16a34a.svg)](benchmarks/REPORT.md)
 
 ---
 
