@@ -184,7 +184,7 @@ flowchart TD
 
 ### File A — Elies (`core/` + `benchmarks/`)
 
-- [ ] **A13 — Suite de Benchmarks Reproductibles** (`feat/r2-a13-benchmarks`)
+- [x] **A13 — Suite de Benchmarks Reproductibles** (`feat/r2-a13-benchmarks`)
   - Créer `benchmarks/` (script + rapport Markdown auto-généré) comparant sur 5 scénarios standards :
     - Latence (ms) : Arbre UI + Delta vs capture d'écran.
     - Tokens consommés : Arbre UI + Delta + Browser Bridge vs vision plein écran (~1 500 tok/frame).
