@@ -153,7 +153,7 @@ flowchart TD
 
 ### File A — Elies (`core/`)
 
-- [ ] **A11 — Implémentation macOS dans `core/os-adapter/src/macos.rs`** (`feat/r2-a11-core-macos-adapter`)
+- [x] **A11 — Implémentation macOS dans `core/os-adapter/src/macos.rs`** (`feat/r2-a11-core-macos-adapter`)
   - Porter le cœur d'exécution macOS dans `core/os-adapter/src/macos.rs` (réutilisation des appels Accessibility / CoreGraphics éprouvés dans `app/src-tauri/src/macos_exec.rs`) pour que `core/mcp-server` pilote nativement macOS en plus de Windows.
   - **Critère de fin :** `cargo test --workspace` vert sur macOS & Windows, et `core/mcp-server` fonctionne sans `--mock` sur Mac (validé par Drissa au SYNC R2-3).
 
