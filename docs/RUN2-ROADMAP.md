@@ -85,7 +85,7 @@ flowchart TD
 
 ### File A — Elies (`core/`)
 
-- [ ] **A7 — Durcissement Sécurité & Garde-fous Core** (`feat/r2-a7-security-hardening`)
+- [x] **A7 — Durcissement Sécurité & Garde-fous Core** (`feat/r2-a7-security-hardening`)
   - Ajouter côté `core/mcp-server` un filtre de sécurité défensif : refuser automatiquement les saisies dans les champs mot de passe/CB non autorisés, bloquer les clics critiques (paiement/validation commande/suppression définitive) sans confirmation explicite, et ajouter un coupe-circuit anti-boucle (ex. > 3 appels identiques consécutifs → erreur explicite guidant le LLM).
   - Vérifier qu'aucun secret/texte tapé n'apparaît dans les logs IPC ou stderr.
   - **Critère de fin :** tests unitaires dédiés qui valident chaque blocage + `cargo test --workspace` vert.

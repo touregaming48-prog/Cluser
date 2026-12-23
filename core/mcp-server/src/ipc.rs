@@ -141,22 +141,50 @@ impl IpcClient {
         timeout: Duration,
     ) -> Result<(), String> {
         self.check_execution_allowed()?;
-
         if !self.require_permissions {
             return Ok(());
         }
+        self.send_permission_prompt(scope, tool_name, description, timeout, true)
+    }
 
+    /// Confirmation interactive fraîche obligatoire pour une action critique (paiement, suppression…) :
+    /// ignore toute autorisation de session et refuse même en mode `--no-ipc`.
+    pub fn request_explicit_confirmation(
+        &self,
+        scope: &str,
+        tool_name: &str,
+        description: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        self.check_execution_allowed()?;
+        if !self.require_permissions {
+            return Err(format!(
+                "Action critique '{tool_name}' bloquée sans confirmation utilisateur interactive (désactivée en mode --no-ipc)."
+            ));
+        }
+        self.send_permission_prompt(scope, tool_name, description, timeout, false)
+    }
+
+    fn send_permission_prompt(
+        &self,
+        scope: &str,
+        tool_name: &str,
+        description: &str,
+        timeout: Duration,
+        allow_session_cache: bool,
+    ) -> Result<(), String> {
         if !self.is_connected() {
             return Err(format!(
                 "Application NoNameProject non connectée ({DEFAULT_IPC_URL}) : impossible de valider la permission '{scope}' pour '{tool_name}'. Ouvre l'app desktop ou passe --no-ipc."
             ));
         }
 
-        if self
-            .session_grants
-            .lock()
-            .map(|g| g.contains(scope))
-            .unwrap_or(false)
+        if allow_session_cache
+            && self
+                .session_grants
+                .lock()
+                .map(|g| g.contains(scope))
+                .unwrap_or(false)
         {
             return Ok(());
         }
@@ -193,7 +221,7 @@ impl IpcClient {
             Ok(decision) => {
                 self.check_execution_allowed()?;
                 if decision.granted {
-                    if decision.remember_for_session {
+                    if allow_session_cache && decision.remember_for_session {
                         if let Ok(mut grants) = self.session_grants.lock() {
                             grants.insert(scope.to_string());
                         }
