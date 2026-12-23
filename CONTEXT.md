@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **SYNC R2-3 / Cycle 4 (`A13 → A14`)** (Elies / File A — **Cycles 1, 2 & 3 terminés : A7→A12 ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A14** (Elies / File A — **A7→A13 terminées ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
 
 ---
 
@@ -39,6 +39,7 @@
 | `core/os-adapter` | Dev 1 | ✅ **Windows + macOS natifs (A11 + A12 terminées ✅)** (UIA/AX-JXA, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, **bureau isolé + suivi PIDs + retour auto**, capture zone) | Prêt pour **A13** (benchmarks) & test live Mac par Drissa au **SYNC R2-3** |
 | `core/mcp-server` | Dev 1 | ✅ **Cycles 1, 2 & 3 terminés (A7→A12 ✅)** (9 outils MCP, `window_id`, `list_windows`, garde-fous, self-healing, **retour auto `emergency_stop` + nettoyage session**) | Prêt pour **A14** (binaire Release + `--doctor`) |
 | `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
+| `benchmarks/` | Dev 1 | ✅ **Suite reproductible A13** (`bench.mjs`, `REPORT.md`, `results.json`, `run.ps1`) | Chiffres réels prêts à intégrer dans `README.md` |
 | CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
 
 ---
@@ -53,6 +54,16 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Elies / Dev 1 (`feat/r2-a13-benchmarks`, **A13 terminée ✅**)
+- **Fait :**
+  - Création de la suite de benchmarks reproductibles sans dépendance externe dans `benchmarks/` (`bench.mjs`, `run.ps1`, `README.md`) + rapport auto-généré **`benchmarks/REPORT.md`** et données brutes **`benchmarks/results.json`**.
+  - **Chiffres réels mesurés sur Windows 11 (binaire release `0.93 Mo`) :**
+    - **5 scénarios standards :** **`593 tok`** vs `24 000 tok` screenshots (**−97,5 %**, **40,5× moins de tokens**), latence totale médiane **`12,97 ms`**.
+    - **Mesures natives live (sans `--mock`) :** `list_windows` **`0,68 ms`** (`91 tok`), `get_ui_tree` cold **`98,98 ms`** / warm **`59,47 ms`** / delta **`56,14 ms`** (`14 tok`), `get_region_screenshot` 64×64 **`7,75 ms`** (`16,1 Ko`).
+    - **Empreinte RAM :** **`7,6 Mo`** (`--mock`) · **`17,11 Mo`** (natif live, objectif `< 20 Mo` ✅).
+- **Décisions / Changements de contrat :** Aucun changement dans `core/`, `app/`, `extensions/` ni `protocol/`.
+- **Prochaine étape :** Merge PR A13, puis **A14** (`feat/r2-a14-release-binary` : profil `[profile.release]` LTO/strip + `--version` + `--doctor` pour clôturer le **Cycle 4**).
 
 ### 2026-12-23 — Elies / Dev 1 (`feat/r2-a12-isolated-desktop`, **A12 terminée ✅ — Cycle 3 File A complet !**)
 - **Fait :**

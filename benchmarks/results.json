@@ -1,0 +1,126 @@
+{
+  "env": {
+    "timestamp": "2026-12-23T11:56:37.433Z",
+    "platform": "win32",
+    "release": "10.0.26300",
+    "arch": "x64",
+    "cpuModel": "11th Gen Intel(R) Core(TM) i7-11370H @ 3.30GHz",
+    "cpuCores": 8,
+    "nodeVersion": "v26.15.1",
+    "rustcVersion": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "iterations": 5,
+    "binarySizeBytes": 979968,
+    "binarySizeMb": 0.93
+  },
+  "mock": {
+    "initMedianMs": 7.36,
+    "mockRamMb": 7.6,
+    "scenarios": [
+      {
+        "id": "S1",
+        "name": "Bloc-notes : 5 actions groupées (`batch_actions` + delta)",
+        "frames": 5,
+        "tokens": 93,
+        "baselineTokens": 7500,
+        "tokenReductionPct": 98.8,
+        "medianLatencyMs": 11.25,
+        "baselineLatencyMs": 2250,
+        "speedupVsScreenshot": 200,
+        "errors": 0,
+        "note": "Inclut 10 ms de wait_ms réel"
+      },
+      {
+        "id": "S2",
+        "name": "Navigation Web filtrée (`filter` + delta)",
+        "frames": 2,
+        "tokens": 41,
+        "baselineTokens": 3000,
+        "tokenReductionPct": 98.6,
+        "medianLatencyMs": 0.32,
+        "baselineLatencyMs": 900,
+        "speedupVsScreenshot": 2812.5,
+        "errors": 0,
+        "note": "Ref Browser Bridge v2 : ~80 tok / ~5 ms"
+      },
+      {
+        "id": "S3",
+        "name": "Multi-Fenêtres & Multi-Écrans (`list_windows` + `window_id`)",
+        "frames": 2,
+        "tokens": 60,
+        "baselineTokens": 3000,
+        "tokenReductionPct": 98,
+        "medianLatencyMs": 0.43,
+        "baselineLatencyMs": 900,
+        "speedupVsScreenshot": 2093,
+        "errors": 0,
+        "note": "Fenêtre arrière-plan à x=-1280 sans vol de focus"
+      },
+      {
+        "id": "S4",
+        "name": "Bureau IA Isolé (`manage_desktop` + suivi PIDs)",
+        "frames": 4,
+        "tokens": 116,
+        "baselineTokens": 6000,
+        "tokenReductionPct": 98.1,
+        "medianLatencyMs": 0.61,
+        "baselineLatencyMs": 1800,
+        "speedupVsScreenshot": 2950.8,
+        "errors": 0,
+        "note": "Cycle create → launch → list → close"
+      },
+      {
+        "id": "S5",
+        "name": "Fallback Zone Ciblée & Delta (`get_region_screenshot`)",
+        "frames": 3,
+        "tokens": 283,
+        "baselineTokens": 4500,
+        "tokenReductionPct": 93.7,
+        "medianLatencyMs": 0.36,
+        "baselineLatencyMs": 1350,
+        "speedupVsScreenshot": 3750,
+        "errors": 0,
+        "note": "Zone bornée (≤640×640, ~250 tok fallback)"
+      }
+    ]
+  },
+  "live": {
+    "ok": true,
+    "initMs": 8.49,
+    "liveRamMb": 17.11,
+    "listWindows": {
+      "ok": true,
+      "windowCount": 7,
+      "latencyMs": 0.68,
+      "tokens": 91
+    },
+    "getUiTreeCold": {
+      "ok": true,
+      "latencyMs": 98.98,
+      "tokens": 727
+    },
+    "getUiTreeWarm": {
+      "ok": true,
+      "latencyMs": 59.47,
+      "tokens": 727
+    },
+    "getUiTreeDelta": {
+      "ok": true,
+      "latencyMs": 56.14,
+      "tokens": 14
+    },
+    "getRegionScreenshot64": {
+      "ok": true,
+      "latencyMs": 7.75,
+      "payloadKb": 16.11,
+      "fallbackTokens": 250
+    }
+  },
+  "totals": {
+    "frames": 16,
+    "tokens": 593,
+    "baselineTokens": 24000,
+    "tokenReductionPct": 97.5,
+    "tokenMultiplier": 40.5,
+    "totalMedianLatencyMs": 12.97
+  }
+}
