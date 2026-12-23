@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A7** (Elies / File A) et **B7** (Drissa / File B).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A7** (Elies / File A) et **B8** (Drissa / File B, B7 terminée ✅).
 
 ---
 
@@ -53,6 +53,14 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Drissa / Dev 2 (`feat/r2-b7-multi-ai-tools` → `main`, **B7 terminée ✅**)
+- **Fait :**
+  - Refonte de `app/src-tauri/src/ai.rs` avec un registre canonique unique des 11 outils bureau (`launch_app`, `open_search`, `open_url`, `get_ui_tree`, `scroll`, `click_element`, `type_text`, `press_hotkey`, `wait_ms`, `batch_actions`, `manage_desktop`) converti automatiquement pour chaque API.
+  - Boucle d'agent multi-tours complète (exécution bureau, traces temps réel, anti-boucle, pruning des anciens `get_ui_tree`, comptage exact tokens + appels API, retry 429/503) désormais active sur **les 7 providers** : **Google Gemini**, **Anthropic Claude** (`tool_use`/`tool_result`), **OpenAI / Codex**, **DeepSeek**, **Mistral**, **OpenRouter** et **Ollama local** (avec bascule automatique en texte seul si un modèle local/OpenRouter ne supporte pas `tools`).
+  - Ajout de 3 tests unitaires Rust dans `app/src-tauri/src/ai.rs` (`3/3` passés, 0 warning).
+- **Décisions / Changements de contrat :** Aucun fichier `core/` ou `protocol/` touché (zéro conflit avec File A).
+- **Prochaine étape :** **B8** (`feat/r2-b8-supervised-prompt` : brancher le vrai mode Supervisé + modale de consentement dans le Prompt intégré).
 
 ### 2026-12-23 — Drissa / Dev 2 (`main`, Lancement du Run 2 — `docs/RUN2-ROADMAP.md`)
 - **Fait :**
