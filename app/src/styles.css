@@ -1900,3 +1900,105 @@ body,
   max-height: 220px;
   overflow-y: auto;
 }
+
+/* Settings -> Extensions hub */
+.ext-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 18px;
+  border-top: 1px solid var(--border);
+}
+
+.ext-row-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.ext-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ext-cat {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.ext-keywords {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ext-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.ext-del-btn {
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+}
+
+.ext-del-btn:hover {
+  color: #ef4444;
+}
+
+.ext-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+
+.ext-form-grid {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 12px;
+}
+
+.ext-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.ext-textarea {
+  width: 100%;
+  min-height: 82px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+  user-select: text;
+  transition: border-color 0.14s ease;
+}
+
+.ext-textarea:focus {
+  border-color: var(--border-strong);
+}
+
+.ext-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}

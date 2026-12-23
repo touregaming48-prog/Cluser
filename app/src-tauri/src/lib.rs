@@ -338,6 +338,45 @@ fn open_extension_folder(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn list_app_extensions() -> Vec<skills::AppExtension> {
+    skills::list_all_extensions()
+}
+
+#[tauri::command]
+fn create_app_extension(
+    name: String,
+    category: String,
+    keywords: String,
+    instructions: String,
+) -> Result<skills::AppExtension, String> {
+    skills::create_user_extension(&name, &category, &keywords, &instructions)
+}
+
+#[tauri::command]
+fn delete_app_extension(id: String) -> Result<(), String> {
+    skills::delete_user_extension(&id)
+}
+
+#[tauri::command]
+fn open_skills_folder() -> Result<String, String> {
+    let dir = skills::resolve_user_skills_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path_str = dir.to_string_lossy().to_string();
+
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open").arg(&dir).status();
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("explorer").arg(&dir).status();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let status = std::process::Command::new("xdg-open").arg(&dir).status();
+
+    match status {
+        Ok(_) => Ok(path_str),
+        Err(e) => Err(format!("Impossible d'ouvrir le dossier skills ({path_str}) : {e}")),
+    }
+}
+
+#[tauri::command]
 fn locate_mcp_binary(app: AppHandle) -> McpBinaryInfo {
     resolve_mcp_binary_info(&app)
 }
@@ -619,7 +658,11 @@ pub fn run() {
             locate_mcp_binary,
             run_mcp_doctor,
             locate_extension_dir,
-            open_extension_folder
+            open_extension_folder,
+            list_app_extensions,
+            create_app_extension,
+            delete_app_extension,
+            open_skills_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running NoNameProject Tauri application");

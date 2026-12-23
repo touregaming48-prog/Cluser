@@ -55,6 +55,8 @@ pub struct AiPromptRequest {
     pub policies: PermissionPolicies,
     #[serde(default)]
     pub history: Vec<ChatHistoryEntry>,
+    #[serde(default)]
+    pub disabled_extensions: Vec<String>,
 }
 
 fn default_control_mode() -> String {
@@ -403,13 +405,18 @@ fn openai_tool_declarations() -> Value {
     Value::Array(decls)
 }
 
-fn build_system_instruction(base_prompt: &str, user_prompt: &str, bridge_live: bool) -> String {
+fn build_system_instruction(
+    base_prompt: &str,
+    user_prompt: &str,
+    bridge_live: bool,
+    disabled_extensions: &[String],
+) -> String {
     let os_hint = if cfg!(target_os = "windows") {
         "OS actuel : Windows (raccourcis Ctrl ; respecte TOUJOURS l'application exacte demandée par l'utilisateur : Word/winword, notepad, calc, explorer, msedge, chrome ; bureau virtuel via manage_desktop)."
     } else {
         "OS actuel : macOS (raccourcis command ; respecte TOUJOURS l'application exacte demandée par l'utilisateur — ex. Word => \"Microsoft Word\", ne la remplace JAMAIS par TextEdit ! Autres apps : Finder, TextEdit, Notes, Safari, Calculator ; Spaces via manage_desktop)."
     };
-    let skills_block = match_skills_for_prompt(user_prompt);
+    let skills_block = match_skills_for_prompt(user_prompt, disabled_extensions);
 
     format!(
         "{}\n\n{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n4) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n5) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.{}",
@@ -878,7 +885,12 @@ fn call_gemini_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = gemini_tool_declarations();
     let bridge_live = browser.is_connected();
-    let system_instruction = build_system_instruction(&req.system_prompt, &req.prompt, bridge_live);
+    let system_instruction = build_system_instruction(
+        &req.system_prompt,
+        &req.prompt,
+        bridge_live,
+        &req.disabled_extensions,
+    );
     let mut executor = DesktopExecutor::new(
         app.clone(),
         stop_flag,
@@ -1108,7 +1120,12 @@ fn call_claude_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = claude_tool_declarations();
     let bridge_live = browser.is_connected();
-    let system_instruction = build_system_instruction(&req.system_prompt, &req.prompt, bridge_live);
+    let system_instruction = build_system_instruction(
+        &req.system_prompt,
+        &req.prompt,
+        bridge_live,
+        &req.disabled_extensions,
+    );
     let mut executor = DesktopExecutor::new(
         app.clone(),
         stop_flag,
@@ -1345,7 +1362,12 @@ fn call_openai_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = openai_tool_declarations();
     let bridge_live = browser.is_connected();
-    let system_instruction = build_system_instruction(&req.system_prompt, &req.prompt, bridge_live);
+    let system_instruction = build_system_instruction(
+        &req.system_prompt,
+        &req.prompt,
+        bridge_live,
+        &req.disabled_extensions,
+    );
     let mut executor = DesktopExecutor::new(
         app.clone(),
         stop_flag,
@@ -1592,7 +1614,12 @@ fn call_ollama_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = openai_tool_declarations();
     let bridge_live = browser.is_connected();
-    let system_instruction = build_system_instruction(&req.system_prompt, &req.prompt, bridge_live);
+    let system_instruction = build_system_instruction(
+        &req.system_prompt,
+        &req.prompt,
+        bridge_live,
+        &req.disabled_extensions,
+    );
     let mut executor = DesktopExecutor::new(
         app.clone(),
         stop_flag,

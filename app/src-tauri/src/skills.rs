@@ -1,63 +1,327 @@
-/// B10 — Micro-recettes (Skills) par site et application (< 55 tokens chacune).
-/// Injectées dynamiquement UNIQUEMENT quand le prompt de l'utilisateur mentionne l'app ou le site,
-/// pour réussir en 1–2 tours sans gaspiller de tokens sur les autres requêtes.
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-struct SiteSkill {
+/// Extension de compatibilité applicative (intégrée par famille ou fichier `skills/*.md`).
+/// Coût = 0 token tant que les mots-clés ne matchent pas le prompt (max 2 injectées par prompt).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppExtension {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub keywords: Vec<String>,
+    pub recipe: String,
+    pub source: String, // "builtin" | "community" | "user"
+    pub file_path: Option<String>,
+}
+
+struct BuiltinExtension {
+    id: &'static str,
+    name: &'static str,
+    category: &'static str,
+    description: &'static str,
     keywords: &'static [&'static str],
     recipe: &'static str,
 }
 
-const SKILLS: &[SiteSkill] = &[
-    SiteSkill {
-        keywords: &["wikipedia", "wikipédia", "wiki"],
-        recipe: "[SKILL WIKIPÉDIA] 1) Appelle `open_search(site=\"wikipedia\", query=\"...\")`. 2) Attends 1000 ms puis appelle `browser_extract()` (si extension active) ou `get_ui_tree(filter=\"...\")` pour lire le résumé ou cliquer sur le bon article en 1 coup.",
+const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
+    BuiltinExtension {
+        id: "media",
+        name: "Vidéo & Streaming",
+        category: "Web & Média",
+        description: "YouTube, Twitch, Vimeo & lecteurs HTML5 : minutage exact (2:34), play/pause, vitesse, volume via browser_media.",
+        keywords: &["youtube", "vidéo", "video", "yt", "twitch", "vimeo", "avance", "recule", "pause", "minutage", "vitesse"],
+        recipe: "[EXT VIDÉO / STREAMING] - Si une vidéo est DÉJÀ ouverte et qu'on demande d'avancer/reculer/aller à un minutage (ex: 2:34 = 154 s), pause, play, vitesse ou son : NE RAPPELLE PAS `open_search` ! Appelle directement `browser_media(action=\"seek\", seconds=154)` (ou `delta_seconds`, `pause`, `play`, `speed`, `volume`). - Pour chercher une NOUVELLE vidéo : `open_search(site=\"youtube\", query=\"...\")` → `wait_ms(1200)` → `browser_extract()` → `click_element(id)`.",
     },
-    SiteSkill {
-        keywords: &["amazon", "panier", "dualsense"],
-        recipe: "[SKILL AMAZON SÛR] - Chercher un produit : `open_search(site=\"amazon\", query=\"<NOM DU PRODUIT>\")` → `wait_ms(1200)` → `browser_extract()` → `click_element(id)` sur le produit → `wait_ms(1200)` → `browser_extract()`. IMPORTANT : avant de cliquer sur Ajouter au panier, vérifie la `Couleur sélectionnée` ; si l'utilisateur a demandé une couleur précise (ex: blanche, noire, violette), clique d'abord sur la bonne pastille `couleur/variante`, attends 900 ms, puis clique `Ajouter au panier`. - Voir le panier : `open_url(\"https://www.amazon.fr/gp/cart/view.html\")`. - INTERDIT : paiement, acheter maintenant, validation commande.",
+    BuiltinExtension {
+        id: "ecommerce",
+        name: "E-commerce Sûr",
+        category: "Web & Shopping",
+        description: "Amazon & boutiques : sélection couleur/variante, ajout panier, accès panier direct et blocage strict des paiements.",
+        keywords: &["amazon", "panier", "dualsense", "produit", "boutique", "acheter"],
+        recipe: "[EXT E-COMMERCE SÛR] - Chercher un produit : `open_search(site=\"amazon\", query=\"<NOM DU PRODUIT>\")` → `wait_ms(1200)` → `browser_extract()` → `click_element(id)` sur le produit → `wait_ms(1200)` → `browser_extract()`. Avant de cliquer sur Ajouter au panier, vérifie `Couleur sélectionnée` et clique d'abord sur la bonne pastille `couleur/variante` si une couleur est demandée. - Voir le panier : `open_url(\"https://www.amazon.fr/gp/cart/view.html\")`. - INTERDIT : paiement, acheter maintenant, validation commande.",
     },
-    SiteSkill {
-        keywords: &["youtube", "vidéo", "video", "yt", "avance", "recule", "pause", "minutage"],
-        recipe: "[SKILL YOUTUBE / VIDÉO] - Si une vidéo est DÉJÀ ouverte et qu'on demande d'avancer/reculer/aller à un minutage (ex: 2:34 = 154 s), pause, play, vitesse ou son : NE RAPPELLE PAS `open_search` ! Appelle directement `browser_media(action=\"seek\", seconds=154)` (ou `delta_seconds`, `pause`, `play`, `speed`). - Pour chercher une NOUVELLE vidéo : `open_search(site=\"youtube\", query=\"...\")` → `wait_ms(1200)` → `browser_extract()` → `click_element(id)`.",
+    BuiltinExtension {
+        id: "messaging",
+        name: "Messagerie & Chat",
+        category: "Communication",
+        description: "Discord, Slack, WhatsApp, Teams : recherche d'amis via OCR local / AX et raccourci Quick Switcher (Cmd/Ctrl+K).",
+        keywords: &["discord", "slack", "whatsapp", "teams", "message à", "message a", "envoie un message"],
+        recipe: "[EXT MESSAGERIE] 1) `launch_app(name=\"<App>\")` (ex: Discord, Slack, WhatsApp) → `wait_ms(600)`. 2) Appelle `get_ui_tree(filter=\"<nom>\")` (l'OCR local/AX repère le contact avec ses coordonnées exactes) → `click_element(id)` — ou sur Discord/Slack utilise `press_hotkey(keys=[\"command\", \"k\"])` (Ctrl+K sur Windows) → `type_text(\"<nom>\", submit=true)`. 3) Attends 500 ms puis `type_text(text=\"<message>\", submit=true)`.",
     },
-    SiteSkill {
-        keywords: &["github", "repo", "dépôt", "depot", "pull request"],
-        recipe: "[SKILL GITHUB] Utilise `open_search(site=\"github\", query=\"...\")` ou `open_url` direct vers `https://github.com/...`, puis `browser_extract()` pour lire les résultats/repos en 1 appel.",
+    BuiltinExtension {
+        id: "office",
+        name: "Bureautique & Rédaction",
+        category: "Productivité",
+        description: "Microsoft Word, TextEdit, Notes, Bloc-notes : respecte l'app exacte, document vierge auto et sauts de ligne.",
+        keywords: &["word", "docx", "notepad", "bloc-notes", "textedit", "notes", "poème", "poeme"],
+        recipe: "[EXT BUREAUTIQUE] Respecte TOUJOURS l'application exacte demandée (si Word => `launch_app(name=\"Microsoft Word\")`, JAMAIS TextEdit à la place !). Un document vierge est créé automatiquement ; attends `wait_ms(800)` puis appelle `type_text(text=\"...\")` avec `\\n` pour les sauts de ligne.",
     },
-    SiteSkill {
-        keywords: &["word", "docx"],
-        recipe: "[SKILL MICROSOFT WORD] L'utilisateur demande Microsoft Word : appelle OBLIGATOIREMENT `launch_app(name=\"Microsoft Word\")` (NE JAMAIS ouvrir TextEdit à la place !). Un document vierge s'ouvre automatiquement ; attends `wait_ms(900)` puis appelle `type_text(text=\"...\")` (avec `\\n` pour les sauts de ligne).",
+    BuiltinExtension {
+        id: "research",
+        name: "Recherche & Code",
+        category: "Web & Dev",
+        description: "Wikipédia, GitHub & Google : recherche vérifiée sans 404 et extraction structurée ultra-compacte (~80 tok).",
+        keywords: &["wikipedia", "wikipédia", "wiki", "github", "repo", "dépôt", "depot", "pull request"],
+        recipe: "[EXT RECHERCHE & CODE] Utilise `open_search(site=\"wikipedia\"|\"github\"|\"google\", query=\"...\")` → `wait_ms(1000)` → `browser_extract()` pour lire directement le résumé ou les résultats cliquables en ~80 tokens.",
     },
-    SiteSkill {
-        keywords: &["notepad", "bloc-notes", "textedit", "notes"],
-        recipe: "[SKILL ÉDITEUR] Ouvre l'application exactement demandée par l'utilisateur (`TextEdit`, `Notes` sur macOS, `notepad` sur Windows), attends `wait_ms(500)` puis appelle `type_text(text=\"...\")`.",
-    },
-    SiteSkill {
-        keywords: &["calculator", "calculatrice", "calcule", "calcul"],
-        recipe: "[SKILL CALCULATRICE] Sur macOS Calculator, N'UTILISE NI `type_text` NI `press_hotkey`. 1) `launch_app(name=\"Calculator\")` → `wait_ms(400)` → `get_ui_tree()` (qui retourne tous les vrais boutons : \"Tout effacer\", \"0\"..\"9\", \"Ajouter\", \"Soustraire\", \"Multiplier\", \"Diviser\", \"Égale\" + la valeur affichée dans val=\"...\"). 2) Clique explicitement sur chaque bouton par son ID exact via `batch_actions` (`click_element(id)`). 3) Relis `get_ui_tree()` pour vérifier la vraie valeur affichée.",
-    },
-    SiteSkill {
-        keywords: &["discord"],
-        recipe: "[SKILL DISCORD] 1) `launch_app(name=\"Discord\")` → `wait_ms(600)`. 2) Appelle `get_ui_tree(filter=\"<nom de l'ami>\")` (l'OCR local M5 repère l'ami directement avec ses coordonnées exactes !) → `click_element(id)` sur l'ami (ou sinon `press_hotkey(keys=[\"command\", \"k\"])` → `type_text(\"<nom>\", submit=true)`). 3) Attends 500 ms puis `type_text(text=\"<message>\", submit=true)`.",
-    },
-    SiteSkill {
-        keywords: &["finder", "explorateur", "explorer", "fichier", "dossier"],
-        recipe: "[SKILL FICHIERS] Ouvre Finder (macOS) ou explorer (Windows) avec `launch_app`, puis utilise `get_ui_tree(filter=\"...\")` ou les raccourcis (`command+f` / `Ctrl+F`) pour trouver un fichier sans parcourir tout l'arbre.",
-    },
-    SiteSkill {
-        keywords: &["bureau virtuel", "nouveau bureau", "desktop", "space", "espace"],
-        recipe: "[SKILL BUREAU IA] Utilise directement `manage_desktop(action=\"list\"|\"create\"|\"switch\"|\"close\")` avant de lancer tes applications.",
+    BuiltinExtension {
+        id: "system",
+        name: "Système & Utilitaires",
+        category: "OS Natif",
+        description: "Calculatrice (clics explicites sur boutons), Finder / Explorateur et Bureaux virtuels / Spaces.",
+        keywords: &["calculator", "calculatrice", "calcule", "calcul", "finder", "explorateur", "explorer", "fichier", "dossier", "bureau virtuel", "nouveau bureau", "desktop", "space"],
+        recipe: "[EXT SYSTÈME] - Calculatrice : N'UTILISE NI `type_text` NI `press_hotkey` ; appelle `launch_app(name=\"Calculator\")` → `get_ui_tree()` et clique les vrais boutons (`Tout effacer`, chiffres, `Ajouter`, `Égale`) via `batch_actions`. - Fichiers : `launch_app` Finder/explorer + `get_ui_tree(filter=\"...\")`. - Bureau IA : `manage_desktop(action=\"list\"|\"create\"|\"switch\"|\"close\")`.",
     },
 ];
 
-/// Retourne au plus 2 micro-recettes pertinentes pour le prompt donné (0 token si aucun match).
-pub fn match_skills_for_prompt(prompt: &str) -> String {
-    let lower = prompt.to_lowercase();
-    let mut matched: Vec<&'static str> = Vec::new();
+pub fn resolve_repo_skills_dir() -> Option<PathBuf> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
+        let dir = repo_root.join("skills");
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
+    None
+}
 
-    for skill in SKILLS {
-        if skill.keywords.iter().any(|kw| lower.contains(kw)) {
-            matched.push(skill.recipe);
+pub fn resolve_user_skills_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        return PathBuf::from(home).join(".nonameproject").join("skills");
+    }
+    std::env::temp_dir().join("nonameproject-skills")
+}
+
+/// Parse un fichier Markdown d'extension (`skills/*.md`) avec frontmatter léger `--- ... ---`.
+pub fn parse_extension_markdown(content: &str, fallback_id: &str, source: &str, path: Option<String>) -> Option<AppExtension> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut id = fallback_id.to_string();
+    let mut name = fallback_id.to_string();
+    let mut category = "Communauté".to_string();
+    let mut description = String::new();
+    let mut keywords: Vec<String> = Vec::new();
+    let body: String;
+
+    if let Some(rest) = trimmed.strip_prefix("---") {
+        if let Some(end_idx) = rest.find("\n---") {
+            let header = &rest[..end_idx];
+            body = rest[end_idx + 4..].trim().to_string();
+            for line in header.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    let key = k.trim().to_lowercase();
+                    let val = v.trim().trim_matches('"').to_string();
+                    match key.as_str() {
+                        "id" if !val.is_empty() => id = val,
+                        "name" if !val.is_empty() => name = val,
+                        "category" if !val.is_empty() => category = val,
+                        "description" => description = val,
+                        "keywords" => {
+                            keywords = val
+                                .split(',')
+                                .map(|s| s.trim().to_lowercase())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else {
+            body = trimmed.to_string();
+        }
+    } else {
+        body = trimmed.to_string();
+    }
+
+    if body.is_empty() {
+        return None;
+    }
+    if keywords.is_empty() {
+        keywords.push(name.to_lowercase());
+    }
+    if description.is_empty() {
+        description = body.lines().next().unwrap_or("").chars().take(110).collect();
+    }
+
+    let recipe = format!(
+        "[EXT {}] {}",
+        name.to_uppercase(),
+        body.replace('\n', " ").chars().take(420).collect::<String>()
+    );
+
+    Some(AppExtension {
+        id,
+        name,
+        category,
+        description,
+        keywords,
+        recipe,
+        source: source.to_string(),
+        file_path: path,
+    })
+}
+
+fn load_extensions_from_dir(dir: &Path, source: &str) -> Vec<AppExtension> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()) == Some("md")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| !n.eq_ignore_ascii_case("README.md"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    paths.sort();
+
+    for path in paths {
+        let fallback_id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("custom")
+            .to_lowercase();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Some(ext) = parse_extension_markdown(
+                &raw,
+                &fallback_id,
+                source,
+                Some(path.to_string_lossy().to_string()),
+            ) {
+                out.push(ext);
+            }
+        }
+    }
+    out
+}
+
+/// Liste toutes les extensions disponibles : intégrées + `skills/*.md` du repo + `~/.nonameproject/skills/*.md`.
+pub fn list_all_extensions() -> Vec<AppExtension> {
+    let mut all: Vec<AppExtension> = BUILTIN_EXTENSIONS
+        .iter()
+        .map(|b| AppExtension {
+            id: b.id.to_string(),
+            name: b.name.to_string(),
+            category: b.category.to_string(),
+            description: b.description.to_string(),
+            keywords: b.keywords.iter().map(|s| s.to_string()).collect(),
+            recipe: b.recipe.to_string(),
+            source: "builtin".to_string(),
+            file_path: None,
+        })
+        .collect();
+
+    let mut seen_ids: HashSet<String> = all.iter().map(|e| e.id.clone()).collect();
+
+    if let Some(repo_dir) = resolve_repo_skills_dir() {
+        for ext in load_extensions_from_dir(&repo_dir, "community") {
+            if seen_ids.insert(ext.id.clone()) {
+                all.push(ext);
+            }
+        }
+    }
+
+    let user_dir = resolve_user_skills_dir();
+    for ext in load_extensions_from_dir(&user_dir, "user") {
+        if seen_ids.insert(ext.id.clone()) {
+            all.push(ext);
+        }
+    }
+
+    all
+}
+
+/// Crée et sauvegarde une nouvelle extension personnalisée en `.md` dans `~/.nonameproject/skills/`.
+pub fn create_user_extension(
+    name: &str,
+    category: &str,
+    keywords_csv: &str,
+    instructions: &str,
+) -> Result<AppExtension, String> {
+    let clean_name = name.trim();
+    let clean_instr = instructions.trim();
+    if clean_name.is_empty() || clean_instr.is_empty() {
+        return Err("Le nom et les instructions sont obligatoires.".into());
+    }
+
+    let slug: String = clean_name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let id = if slug.is_empty() {
+        format!("ext-{}", std::time::SystemTime::now().elapsed().map(|d| d.as_secs()).unwrap_or(1))
+    } else {
+        slug
+    };
+
+    let dir = resolve_user_skills_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Impossible de créer le dossier skills : {e}"))?;
+    let file_path = dir.join(format!("{id}.md"));
+
+    let clean_cat = if category.trim().is_empty() {
+        "Personnalisée"
+    } else {
+        category.trim()
+    };
+    let clean_kw = if keywords_csv.trim().is_empty() {
+        clean_name.to_lowercase()
+    } else {
+        keywords_csv.trim().to_string()
+    };
+
+    let md = format!(
+        "---\nid: {id}\nname: {clean_name}\ncategory: {clean_cat}\ndescription: Compatibilité {clean_name} ({clean_kw})\nkeywords: {clean_kw}\n---\n{clean_instr}\n"
+    );
+
+    fs::write(&file_path, &md).map_err(|e| format!("Erreur d'écriture : {e}"))?;
+    parse_extension_markdown(&md, &id, "user", Some(file_path.to_string_lossy().to_string()))
+        .ok_or_else(|| "Extension créée invalide.".into())
+}
+
+/// Supprime une extension personnalisée créée par l'utilisateur (`~/.nonameproject/skills/<id>.md`).
+pub fn delete_user_extension(id: &str) -> Result<(), String> {
+    let safe_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if safe_id.is_empty() {
+        return Err("ID d'extension invalide.".into());
+    }
+    let path = resolve_user_skills_dir().join(format!("{safe_id}.md"));
+    if path.is_file() {
+        fs::remove_file(&path).map_err(|e| format!("Impossible de supprimer : {e}"))?;
+        Ok(())
+    } else {
+        Err("Seules les extensions personnalisées utilisateur peuvent être supprimées.".into())
+    }
+}
+
+/// Retourne au plus 2 extensions actives qui matchent le prompt (0 token si aucun match).
+pub fn match_skills_for_prompt(prompt: &str, disabled_ids: &[String]) -> String {
+    let lower = prompt.to_lowercase();
+    let disabled: HashSet<&str> = disabled_ids.iter().map(String::as_str).collect();
+    let mut matched: Vec<String> = Vec::new();
+
+    for ext in list_all_extensions() {
+        if disabled.contains(ext.id.as_str()) {
+            continue;
+        }
+        if ext.keywords.iter().any(|kw| !kw.is_empty() && lower.contains(kw)) {
+            matched.push(ext.recipe);
             if matched.len() >= 2 {
                 break;
             }
@@ -68,7 +332,7 @@ pub fn match_skills_for_prompt(prompt: &str) -> String {
         return String::new();
     }
 
-    format!("\n\nRECETTES CONTEXTUELLES :\n{}", matched.join("\n"))
+    format!("\n\nEXTENSIONS APPLICATIVES ACTIVES :\n{}", matched.join("\n"))
 }
 
 #[cfg(test)]
@@ -76,15 +340,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_relevant_skills_and_caps_at_two() {
-        let wiki = match_skills_for_prompt("Va sur wikipedia et cherche Alan Turing");
-        assert!(wiki.contains("SKILL WIKIPÉDIA"));
-        assert!(!wiki.contains("SKILL AMAZON"));
+    fn matches_relevant_skills_and_respects_disabled_list() {
+        let wiki = match_skills_for_prompt("Va sur wikipedia et cherche Alan Turing", &[]);
+        assert!(wiki.contains("RECHERCHE & CODE"));
+        assert!(!wiki.contains("E-COMMERCE"));
 
-        let multi = match_skills_for_prompt("Cherche sur amazon, youtube et wikipedia");
-        assert_eq!(multi.matches("[SKILL ").count(), 2);
+        let disabled = vec!["research".to_string()];
+        let muted = match_skills_for_prompt("Va sur wikipedia et cherche Alan Turing", &disabled);
+        assert!(muted.is_empty());
 
-        let none = match_skills_for_prompt("Quelle heure est-il ?");
+        let multi = match_skills_for_prompt("Cherche sur amazon, youtube et wikipedia", &[]);
+        assert_eq!(multi.matches("[EXT ").count(), 2);
+
+        let none = match_skills_for_prompt("Quelle heure est-il ?", &[]);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn parses_markdown_extension_frontmatter() {
+        let md = "---\nid: spotify\nname: Spotify\ncategory: Musique\nkeywords: spotify, musique\n---\nOuvre Spotify et utilise Espace pour play/pause.";
+        let ext = parse_extension_markdown(md, "spotify", "community", None).expect("parsed");
+        assert_eq!(ext.id, "spotify");
+        assert_eq!(ext.name, "Spotify");
+        assert_eq!(ext.keywords, vec!["spotify", "musique"]);
+        assert!(ext.recipe.contains("[EXT SPOTIFY]"));
     }
 }

@@ -159,6 +159,7 @@ export interface Dictionary {
     tabs: {
       general: string;
       models: string;
+      extensions: string;
       permissions: string;
       usage: string;
       cli: string;
@@ -442,6 +443,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       tabs: {
         general: "Général",
         models: "Modèles & API",
+        extensions: "Extensions",
         permissions: "Permissions",
         usage: "Usage & Limites",
         cli: "CLI",
@@ -720,6 +722,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       tabs: {
         general: "General",
         models: "Models & API",
+        extensions: "Extensions",
         permissions: "Permissions",
         usage: "Usage & Limits",
         cli: "CLI",
@@ -997,6 +1000,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       tabs: {
         general: "通用",
         models: "模型与密钥",
+        extensions: "扩展",
         permissions: "权限",
         usage: "用量与限额",
         cli: "CLI",

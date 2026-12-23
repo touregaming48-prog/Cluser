@@ -23,7 +23,7 @@ type ActionLogEvent = Extract<CoreToAppEvent, { type: "action_log" }>;
 type PermissionReqEvent = Extract<CoreToAppEvent, { type: "permission_request" }>;
 type AgentState = "ready" | "paused" | "stopped";
 type TabId = "prompt" | "activity" | "desktop" | "settings";
-type SettingsSubTab = "general" | "models" | "permissions" | "usage" | "cli";
+type SettingsSubTab = "general" | "models" | "extensions" | "permissions" | "usage" | "cli";
 type ControlMode = "supervised" | "autonomous";
 type ScopePolicy = "ask" | "session" | "deny";
 type ProviderId = "gemini" | "claude" | "openai" | "deepseek" | "mistral" | "openrouter" | "ollama";
@@ -332,6 +332,40 @@ interface PromptTemplate {
   prompt: string;
 }
 
+interface AppExtension {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  keywords: string[];
+  recipe: string;
+  source: "builtin" | "community" | "user" | string;
+  file_path: string | null;
+}
+
+function loadDisabledExtensions(): Set<string> {
+  try {
+    const raw = localStorage.getItem("noname_disabled_extensions_v1");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter((x): x is string => typeof x === "string"));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return new Set();
+}
+
+function saveDisabledExtensions(): void {
+  try {
+    localStorage.setItem("noname_disabled_extensions_v1", JSON.stringify(Array.from(disabledExtensions)));
+  } catch {
+    // ignore
+  }
+}
+
 const DEFAULT_TEMPLATES: PromptTemplate[] = [
   { id: "tpl-wiki", title: "Résumé Wikipédia", prompt: "va sur wikipedia et cherche Alan Turing puis résume l'article" },
   { id: "tpl-word", title: "Poème Word", prompt: "ouvre Word et écris un mini poème de 4 vers sur la nuit" },
@@ -364,6 +398,13 @@ let openWindows: OpenWindowDto[] = [];
 let desktopStatusOutput = "";
 let mcpBinaryInfo: McpBinaryInfo = { found: false, path: "", source: "fallback" };
 let extensionDirPath = "extensions/browser-bridge";
+let appExtensions: AppExtension[] = [];
+let disabledExtensions: Set<string> = loadDisabledExtensions();
+let extDraftName = "";
+let extDraftCategory = "Productivité";
+let extDraftKeywords = "";
+let extDraftInstructions = "";
+let extCreating = false;
 let doctorOutput = "";
 let doctorRunning = false;
 let historySearchQuery = "";
@@ -676,6 +717,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           control_mode: controlMode,
           policies: { ...policies },
           history: recentHistory,
+          disabled_extensions: Array.from(disabledExtensions),
           system_prompt:
             "Tu es l'agent desktop NoNameProject. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, wait_ms) sans jamais utiliser de captures d'écran.",
         },
@@ -1808,11 +1850,158 @@ function renderSettingsModelsTab(): string {
   `;
 }
 
+function renderSettingsExtensionsTab(): string {
+  const activeCount = appExtensions.filter((e) => !disabledExtensions.has(e.id)).length;
+  const sourceBadge = (source: string): string => {
+    if (source === "user") return `<span class="badge-ok">Perso</span>`;
+    if (source === "community") return `<span class="nav-badge">Communauté</span>`;
+    return `<span class="nav-badge">Intégrée</span>`;
+  };
+
+  return `
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">Extension Navigateur (Browser Bridge)</span>
+        <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${
+          runtimeInfo.browser_connected ? "Connectée · DOM 5 ms" : "Non connectée"
+        }</span>
+      </div>
+      <div class="toggle-row">
+        <div style="min-width: 0;">
+          <div class="toggle-title">Lecture DOM instantanée (Chrome, Comet, Edge, Brave)</div>
+          <div class="toggle-desc">
+            Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>), active <strong>Mode développeur</strong>,
+            clique sur <strong>Ouvrir le dossier</strong> puis glisse-dépose <code>browser-bridge</code> dans la page.
+          </div>
+        </div>
+        <div class="actions-bar" style="flex-shrink: 0;">
+          <button id="btn-open-ext-folder" class="btn btn-primary">Ouvrir le dossier</button>
+          <button id="btn-copy-ext-path" class="btn">${copiedKey === "ext-path" ? "Copié !" : "Copier chemin"}</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">Compatibilités d'applications (${activeCount}/${appExtensions.length} actives)</span>
+        <div class="actions-bar">
+          <button id="btn-open-skills-folder" class="btn">Dossier skills/</button>
+          <button id="btn-refresh-exts" class="text-btn">Rafraîchir</button>
+        </div>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-desc" style="margin-top: 0;">
+          Chaque pack ajoute des raccourcis et bonnes pratiques pour une app ou une famille d'apps (0 token consommé tant que ton prompt ne la mentionne pas, 2 packs max injectés).
+          Tu peux aussi déposer des fichiers <code>.md</code> dans <code>~/.nonameproject/skills/</code>.
+        </div>
+      </div>
+      ${
+        appExtensions.length === 0
+          ? `<div class="toggle-row"><div class="toggle-desc" style="margin-top:0;">Aucune extension chargée. Clique sur Rafraîchir.</div></div>`
+          : appExtensions
+              .map((ext) => {
+                const enabled = !disabledExtensions.has(ext.id);
+                const kwPreview = ext.keywords.slice(0, 6).join(", ");
+                return `
+                  <div class="ext-row">
+                    <div class="ext-row-main">
+                      <div class="ext-row-head">
+                        <span class="toggle-title">${escapeHtml(ext.name)}</span>
+                        ${sourceBadge(ext.source)}
+                        <span class="ext-cat">${escapeHtml(ext.category)}</span>
+                      </div>
+                      <div class="toggle-desc">${escapeHtml(ext.description)}</div>
+                      ${
+                        kwPreview
+                          ? `<div class="ext-keywords">Déclencheurs : <code>${escapeHtml(kwPreview)}${
+                              ext.keywords.length > 6 ? "…" : ""
+                            }</code></div>`
+                          : ""
+                      }
+                    </div>
+                    <div class="ext-row-actions">
+                      ${
+                        ext.source === "user"
+                          ? `<button class="text-btn ext-del-btn" data-del-ext="${escapeHtml(ext.id)}" title="Supprimer le fichier .md">Supprimer</button>`
+                          : ""
+                      }
+                      <button
+                        class="switch ${enabled ? "on" : ""}"
+                        data-toggle-ext="${escapeHtml(ext.id)}"
+                        aria-label="Activer ${escapeHtml(ext.name)}"
+                      ></button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")
+      }
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">Créer une compatibilité d'application (.md)</span>
+        <span class="nav-badge">~/.nonameproject/skills/</span>
+      </div>
+      <div class="ext-form">
+        <div class="ext-form-grid">
+          <label class="ext-field">
+            <span>Nom de l'application</span>
+            <input
+              id="ext-new-name"
+              class="field-input"
+              type="text"
+              value="${escapeHtml(extDraftName)}"
+              placeholder="ex: Figma, Obsidian, Linear, VS Code..."
+            />
+          </label>
+          <label class="ext-field">
+            <span>Catégorie</span>
+            <input
+              id="ext-new-category"
+              class="field-input"
+              type="text"
+              value="${escapeHtml(extDraftCategory)}"
+              placeholder="Productivité, Design, Communication..."
+            />
+          </label>
+        </div>
+        <label class="ext-field">
+          <span>Mots-clés déclencheurs (séparés par des virgules)</span>
+          <input
+            id="ext-new-keywords"
+            class="field-input"
+            type="text"
+            value="${escapeHtml(extDraftKeywords)}"
+            placeholder="ex: figma, maquette, frame, composant"
+          />
+        </label>
+        <label class="ext-field">
+          <span>Instructions & raccourcis pour l'IA (2 à 5 lignes courtes recommandées)</span>
+          <textarea
+            id="ext-new-instructions"
+            class="ext-textarea"
+            rows="4"
+            placeholder="Ex: 1) launch_app(&quot;Figma&quot;). 2) Utilise Cmd+K (Quick Actions) pour naviguer sans chercher dans les menus. 3) Appelle get_ui_tree(filter=...) avant de cliquer."
+          >${escapeHtml(extDraftInstructions)}</textarea>
+        </label>
+        <div class="ext-form-footer">
+          <span class="toggle-desc" style="margin-top: 0;">Sauvegardée en fichier <code>.md</code> léger (~1 Ko), active immédiatement.</span>
+          <button id="btn-create-ext" class="btn btn-primary" ${extCreating ? "disabled" : ""}>
+            ${extCreating ? "Création..." : "Ajouter cette compatibilité"}
+          </button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
 function renderSettingsPage(): string {
   const dict = t();
   const subtabs: Array<{ id: SettingsSubTab; label: string }> = [
     { id: "general", label: dict.settings.tabs.general },
     { id: "models", label: dict.settings.tabs.models },
+    { id: "extensions", label: dict.settings.tabs.extensions },
     { id: "permissions", label: dict.settings.tabs.permissions },
     { id: "usage", label: dict.settings.tabs.usage },
     { id: "cli", label: dict.settings.tabs.cli },
@@ -1821,6 +2010,7 @@ function renderSettingsPage(): string {
   let subContent = "";
   if (settingsSubTab === "general") subContent = renderSettingsGeneralTab();
   else if (settingsSubTab === "models") subContent = renderSettingsModelsTab();
+  else if (settingsSubTab === "extensions") subContent = renderSettingsExtensionsTab();
   else if (settingsSubTab === "permissions") subContent = renderPermissionsPage();
   else if (settingsSubTab === "usage") subContent = renderUsagePage();
   else subContent = renderCliPage();
@@ -2416,6 +2606,99 @@ function bindEvents(): void {
     }
   });
 
+  // App compatibility extensions (Settings -> Extensions)
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle-ext]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.toggleExt;
+      if (!id) return;
+      if (disabledExtensions.has(id)) {
+        disabledExtensions.delete(id);
+      } else {
+        disabledExtensions.add(id);
+      }
+      saveDisabledExtensions();
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-del-ext]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.delExt;
+      if (!id) return;
+      try {
+        await invoke("delete_app_extension", { id });
+        disabledExtensions.delete(id);
+        saveDisabledExtensions();
+        appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => appExtensions);
+        showToast("Extension supprimée.");
+        render();
+      } catch (err) {
+        showToast(String(err));
+      }
+    });
+  });
+
+  document.querySelector("#btn-open-skills-folder")?.addEventListener("click", async () => {
+    try {
+      const dir = await invoke<string>("open_skills_folder");
+      showToast(`Dossier skills ouvert : ${dir}`);
+    } catch (err) {
+      showToast(String(err));
+    }
+  });
+
+  document.querySelector("#btn-refresh-exts")?.addEventListener("click", async () => {
+    try {
+      appExtensions = await invoke<AppExtension[]>("list_app_extensions");
+      showToast(`${appExtensions.length} compatibilités détectées.`);
+      render();
+    } catch (err) {
+      showToast(String(err));
+    }
+  });
+
+  document.querySelector<HTMLInputElement>("#ext-new-name")?.addEventListener("input", (e) => {
+    extDraftName = (e.target as HTMLInputElement).value;
+  });
+  document.querySelector<HTMLInputElement>("#ext-new-category")?.addEventListener("input", (e) => {
+    extDraftCategory = (e.target as HTMLInputElement).value;
+  });
+  document.querySelector<HTMLInputElement>("#ext-new-keywords")?.addEventListener("input", (e) => {
+    extDraftKeywords = (e.target as HTMLInputElement).value;
+  });
+  document.querySelector<HTMLTextAreaElement>("#ext-new-instructions")?.addEventListener("input", (e) => {
+    extDraftInstructions = (e.target as HTMLTextAreaElement).value;
+  });
+
+  document.querySelector("#btn-create-ext")?.addEventListener("click", async () => {
+    const name = extDraftName.trim();
+    const instructions = extDraftInstructions.trim();
+    if (!name || !instructions) {
+      showToast("Renseigne au moins le nom de l'application et ses instructions.");
+      return;
+    }
+    extCreating = true;
+    render();
+    try {
+      await invoke<AppExtension>("create_app_extension", {
+        name,
+        category: extDraftCategory.trim() || "Personnalisée",
+        keywords: extDraftKeywords.trim(),
+        instructions,
+      });
+      extDraftName = "";
+      extDraftKeywords = "";
+      extDraftInstructions = "";
+      appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => appExtensions);
+      showToast(`Compatibilité « ${name} » ajoutée !`);
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      extCreating = false;
+      render();
+    }
+  });
+
   document.querySelector("#btn-run-doctor")?.addEventListener("click", async () => {
     doctorRunning = true;
     render();
@@ -2814,6 +3097,7 @@ async function bootstrap(): Promise<void> {
     runtimeInfo = await invoke<AppStatus>("get_app_status");
     mcpBinaryInfo = await invoke<McpBinaryInfo>("locate_mcp_binary").catch(() => mcpBinaryInfo);
     extensionDirPath = await invoke<string>("locate_extension_dir").catch(() => extensionDirPath);
+    appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => []);
     openWindows = await invoke<OpenWindowDto[]>("list_open_windows").catch(() => []);
 
     await listen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {
