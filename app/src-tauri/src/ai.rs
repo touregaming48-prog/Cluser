@@ -383,9 +383,9 @@ fn openai_tool_declarations() -> Value {
 
 fn build_system_instruction(base_prompt: &str, user_prompt: &str, bridge_live: bool) -> String {
     let os_hint = if cfg!(target_os = "windows") {
-        "OS actuel : Windows (raccourcis avec Ctrl, apps natives : notepad, calc, explorer, msedge, chrome, bureau virtuel via manage_desktop)."
+        "OS actuel : Windows (raccourcis Ctrl ; respecte TOUJOURS l'application exacte demandée par l'utilisateur : Word/winword, notepad, calc, explorer, msedge, chrome ; bureau virtuel via manage_desktop)."
     } else {
-        "OS actuel : macOS (raccourcis avec command, apps natives : Finder, TextEdit, Notes, Safari, Calculator, Spaces via manage_desktop)."
+        "OS actuel : macOS (raccourcis command ; respecte TOUJOURS l'application exacte demandée par l'utilisateur — ex. Word => \"Microsoft Word\", ne la remplace JAMAIS par TextEdit ! Autres apps : Finder, TextEdit, Notes, Safari, Calculator ; Spaces via manage_desktop)."
     };
     let skills_block = match_skills_for_prompt(user_prompt);
 

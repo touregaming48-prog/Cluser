@@ -25,8 +25,12 @@ const SKILLS: &[SiteSkill] = &[
         recipe: "[SKILL GITHUB] Utilise `open_search(site=\"github\", query=\"...\")` ou `open_url` direct vers `https://github.com/...`, puis `browser_extract()` pour lire les résultats/repos en 1 appel.",
     },
     SiteSkill {
-        keywords: &["word", "poème", "poeme", "notepad", "bloc-notes", "textedit", "notes", "écris", "ecris"],
-        recipe: "[SKILL ÉDITEUR / WORD] 1) Appelle `launch_app(name=\"Microsoft Word\")` (ou TextEdit/Notes sur macOS, notepad sur Windows) — un document vierge est créé automatiquement. 2) Attends `wait_ms(800)` puis appelle `type_text(text=\"...\")` (avec `\\n` pour les sauts de ligne) directement dans la page sans ouvrir de navigateur !",
+        keywords: &["word", "docx"],
+        recipe: "[SKILL MICROSOFT WORD] L'utilisateur demande Microsoft Word : appelle OBLIGATOIREMENT `launch_app(name=\"Microsoft Word\")` (NE JAMAIS ouvrir TextEdit à la place !). Un document vierge s'ouvre automatiquement ; attends `wait_ms(900)` puis appelle `type_text(text=\"...\")` (avec `\\n` pour les sauts de ligne).",
+    },
+    SiteSkill {
+        keywords: &["notepad", "bloc-notes", "textedit", "notes"],
+        recipe: "[SKILL ÉDITEUR] Ouvre l'application exactement demandée par l'utilisateur (`TextEdit`, `Notes` sur macOS, `notepad` sur Windows), attends `wait_ms(500)` puis appelle `type_text(text=\"...\")`.",
     },
     SiteSkill {
         keywords: &["finder", "explorateur", "explorer", "fichier", "dossier"],
