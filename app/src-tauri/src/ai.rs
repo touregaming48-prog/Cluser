@@ -319,6 +319,21 @@ fn canonical_tools() -> Vec<CanonicalTool> {
                 "required": ["direction"]
             }),
         },
+        CanonicalTool {
+            name: "browser_media",
+            description: "Pilote directement le lecteur vidéo actif (YouTube, Twitch, HTML5) à la seconde près sans recharger la page : avancer/reculer à un minutage exact (ex: 2:34 => action=\"seek\", seconds=154), avancer de +30s (delta_seconds=30), play, pause, toggle, speed (rate=1.5), mute, unmute, volume (0..1), status.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "Un parmi: seek, play, pause, toggle, speed, mute, unmute, volume, status." },
+                    "seconds": { "type": "number", "description": "Position absolue en secondes pour action=\"seek\" (ex: 2:34 = 154, 1:05 = 65)." },
+                    "delta_seconds": { "type": "number", "description": "Décalage relatif en secondes pour action=\"seek\" (ex: +30 ou -15)." },
+                    "rate": { "type": "number", "description": "Vitesse de lecture (ex: 1.5, 2.0) pour action=\"speed\"." },
+                    "volume": { "type": "number", "description": "Volume entre 0.0 et 1.0 pour action=\"volume\"." }
+                },
+                "required": ["action"]
+            }),
+        },
     ]
 }
 
@@ -637,6 +652,7 @@ fn has_mutating_trace(traces: &[ExecutedTrace]) -> bool {
                 | "launch_app"
                 | "manage_desktop"
                 | "batch_actions"
+                | "browser_media"
         )
     })
 }
@@ -683,6 +699,7 @@ fn maybe_run_final_verification(
                 | "browser_list_tabs"
                 | "browser_switch_tab"
                 | "browser_history"
+                | "browser_media"
         )
     });
 
@@ -1791,7 +1808,7 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 15);
+        assert_eq!(count, 16);
 
         let gemini = gemini_tool_declarations();
         let g_decls = gemini[0]["functionDeclarations"].as_array().unwrap();

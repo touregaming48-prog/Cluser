@@ -340,6 +340,7 @@ impl DesktopExecutor {
                     .unwrap_or("back");
                 self.browser_history(direction)
             }
+            "browser_media" => self.browser_media(args),
             "manage_desktop" => {
                 let action = args
                     .get("action")
@@ -471,6 +472,30 @@ impl DesktopExecutor {
             .and_then(Value::as_str)
             .unwrap_or("Onglet activé.")
             .to_string())
+    }
+
+    fn browser_media(&mut self, args: &Value) -> Result<String, String> {
+        if !self.browser.is_connected() {
+            return Err("Extension Browser Bridge non connectée.".into());
+        }
+        let res = self.browser.call("media", args.clone())?;
+        let msg = res
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Action média effectuée.")
+            .to_string();
+        if let Some(b) = res
+            .get("bounds")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<UiRect>(v).ok())
+        {
+            let cx = b.x + b.w / 2.0;
+            let cy = b.y + b.h / 2.0;
+            self.show_cursor(cx, cy, &format!("Vidéo · {msg}"), Some(b));
+            thread::sleep(Duration::from_millis(320));
+            self.pulse_click(cx, cy, false);
+        }
+        Ok(msg)
     }
 
     fn browser_history(&mut self, direction: &str) -> Result<String, String> {

@@ -17,8 +17,8 @@ const SKILLS: &[SiteSkill] = &[
         recipe: "[SKILL AMAZON SÛR] - Chercher un produit : `open_search(site=\"amazon\", query=\"<NOM DU PRODUIT>\")` → `wait_ms(1200)` → `browser_extract()` → `click_element(id)` sur le produit → `wait_ms(1200)` → `browser_extract()`. IMPORTANT : avant de cliquer sur Ajouter au panier, vérifie la `Couleur sélectionnée` ; si l'utilisateur a demandé une couleur précise (ex: blanche, noire, violette), clique d'abord sur la bonne pastille `couleur/variante`, attends 900 ms, puis clique `Ajouter au panier`. - Voir le panier : `open_url(\"https://www.amazon.fr/gp/cart/view.html\")`. - INTERDIT : paiement, acheter maintenant, validation commande.",
     },
     SiteSkill {
-        keywords: &["youtube", "vidéo", "video", "yt"],
-        recipe: "[SKILL YOUTUBE] 1) Appelle `open_search(site=\"youtube\", query=\"...\")`. 2) Attends 1200 ms puis `browser_extract()` pour obtenir les titres/chaînes des vidéos avec leurs IDs et `click_element(id)` pour lancer la bonne vidéo.",
+        keywords: &["youtube", "vidéo", "video", "yt", "avance", "recule", "pause", "minutage"],
+        recipe: "[SKILL YOUTUBE / VIDÉO] - Si une vidéo est DÉJÀ ouverte et qu'on demande d'avancer/reculer/aller à un minutage (ex: 2:34 = 154 s), pause, play, vitesse ou son : NE RAPPELLE PAS `open_search` ! Appelle directement `browser_media(action=\"seek\", seconds=154)` (ou `delta_seconds`, `pause`, `play`, `speed`). - Pour chercher une NOUVELLE vidéo : `open_search(site=\"youtube\", query=\"...\")` → `wait_ms(1200)` → `browser_extract()` → `click_element(id)`.",
     },
     SiteSkill {
         keywords: &["github", "repo", "dépôt", "depot", "pull request"],

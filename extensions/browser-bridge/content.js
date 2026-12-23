@@ -319,7 +319,12 @@
       }
       if (items.length === 0) {
         const vidTitle = document.querySelector("h1.ytd-watch-metadata, h1.title")?.innerText || document.title;
-        summary = cleanText(vidTitle, 140);
+        const vid = document.querySelector("video");
+        let mediaInfo = "";
+        if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+          mediaInfo = ` — Lecture : ${formatTimestamp(vid.currentTime)} / ${formatTimestamp(vid.duration)} (${vid.paused ? "en pause" : "en lecture"}, x${vid.playbackRate})`;
+        }
+        summary = `${cleanText(vidTitle, 140)}${mediaInfo}`;
       }
     } else if (host.includes("github.com")) {
       kind = "github";
@@ -401,6 +406,80 @@
     return { typed: text, submit: Boolean(submit), bounds };
   }
 
+  function formatTimestamp(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+  }
+
+  function controlMedia(args) {
+    const video = document.querySelector("video");
+    if (!video) {
+      throw new Error("Aucun lecteur vidéo actif sur cette page.");
+    }
+    const action = String(args.action || "status").toLowerCase();
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+
+    if (action === "seek") {
+      let target = typeof args.seconds === "number" ? args.seconds : null;
+      if (target === null && typeof args.delta_seconds === "number") {
+        target = (video.currentTime || 0) + args.delta_seconds;
+      }
+      if (target === null) {
+        throw new Error("Paramètre 'seconds' ou 'delta_seconds' requis pour seek.");
+      }
+      if (duration > 0) target = Math.max(0, Math.min(duration - 0.5, target));
+      else target = Math.max(0, target);
+      video.currentTime = target;
+      if (video.paused && args.autoplay !== false) {
+        video.play?.().catch?.(() => {});
+      }
+    } else if (action === "play") {
+      video.play?.().catch?.(() => {});
+    } else if (action === "pause") {
+      video.pause?.();
+    } else if (action === "toggle") {
+      if (video.paused) video.play?.().catch?.(() => {});
+      else video.pause?.();
+    } else if (action === "speed") {
+      const rate = Math.max(0.25, Math.min(4.0, Number(args.rate || 1)));
+      video.playbackRate = rate;
+    } else if (action === "mute") {
+      video.muted = true;
+    } else if (action === "unmute") {
+      video.muted = false;
+    } else if (action === "volume") {
+      video.muted = false;
+      video.volume = Math.max(0, Math.min(1, Number(args.volume ?? 0.8)));
+    }
+
+    // Calcule la position écran sur la barre de progression pour y glisser le curseur IA
+    let bounds = toScreenBounds(video.getBoundingClientRect());
+    const bar = document.querySelector(".ytp-progress-bar, [role='slider'][aria-label*='Curseur'], [role='slider']");
+    if (bar && isVisible(bar) && duration > 0) {
+      const br = bar.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (video.currentTime || 0) / duration));
+      const px = br.left + br.width * ratio;
+      bounds = toScreenBounds({ left: px - 8, top: br.top - 4, width: 16, height: Math.max(12, br.height + 8) });
+    }
+
+    const currStr = formatTimestamp(video.currentTime);
+    const durStr = duration > 0 ? formatTimestamp(duration) : "?";
+    return {
+      action,
+      current_seconds: Math.round(video.currentTime || 0),
+      duration_seconds: Math.round(duration),
+      paused: Boolean(video.paused),
+      rate: video.playbackRate,
+      muted: Boolean(video.muted),
+      message: `Vidéo à ${currStr} / ${durStr} (${video.paused ? "en pause" : "en lecture"}, x${video.playbackRate})`,
+      bounds,
+    };
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     try {
       const { action, args = {} } = msg;
@@ -408,6 +487,8 @@
         sendResponse({ ok: true, result: takeSnapshot(args.filter) });
       } else if (action === "extract") {
         sendResponse({ ok: true, result: extractStructured() });
+      } else if (action === "media") {
+        sendResponse({ ok: true, result: controlMedia(args) });
       } else if (action === "click") {
         sendResponse({ ok: true, result: clickNode(args.id) });
       } else if (action === "type") {

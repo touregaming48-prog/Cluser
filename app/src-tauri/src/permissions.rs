@@ -88,7 +88,8 @@ impl PermissionGate {
             | "press_hotkey"
             | "scroll"
             | "browser_switch_tab"
-            | "browser_history" => "mouse_keyboard",
+            | "browser_history"
+            | "browser_media" => "mouse_keyboard",
             _ => "mouse_keyboard",
         }
     }
