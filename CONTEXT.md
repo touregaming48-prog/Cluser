@@ -1,6 +1,9 @@
 # CONTEXT.md — Mémoire & Historique commun du projet
 
-> **Pour les développeurs et leurs IA :** lisez ce fichier en début de session pour avoir tout le contexte à jour, puis ajoutez une entrée courte dans **Historique des sessions** à la fin de chaque fonctionnalité / PR.
+> **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
+>
+> - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A7** (Elies / File A) et **B7** (Drissa / File B).
 
 ---
 
@@ -50,6 +53,13 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Drissa / Dev 2 (`main`, Lancement du Run 2 — `docs/RUN2-ROADMAP.md`)
+- **Fait :**
+  - Clôture officielle du **Run 1** (`docs/ROADMAP-V1.md` marqué terminé ✅).
+  - Création du plan complet **Run 2** (`docs/RUN2-ROADMAP.md`) : **5 Cycles, 20 tâches** en 2 files parallèles sans conflits (`A7→A16` pour Elies sur `core/` + `benchmarks/`, `B7→B16` pour Drissa sur `app/` + `extensions/`) et **4 points de SYNC** jusqu'à la **Release V1.0 Open Source**.
+  - Référencement automatique de `docs/RUN2-ROADMAP.md` dans `AGENTS.md`, `CLAUDE.md` et `CONTEXT.md` pour que les IA des deux devs chargent automatiquement le Run 2 dès le `git pull`.
+- **Prochaine étape :** **Cycle 1 du Run 2** — Elies démarre **A7** (`feat/r2-a7-security-hardening`) et Drissa démarre **B7** (`feat/r2-b7-multi-ai-tools`).
 
 ### 2026-12-23 — Drissa / Dev 2 (`main`, SYNC Windows/macOS V1 + `icon.ico` + `mcp-tools.json` + Browser Bridge)
 - **Fait :**

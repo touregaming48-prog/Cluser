@@ -1,7 +1,9 @@
-# Roadmap V1 — Organisation en 2 files parallèles
+# Run 1 — Roadmap V1 Initiale (TERMINÉ ✅)
 
-Ce document est le **plan de route complet jusqu'à la V1 Open Source (Windows prioritaire)**.  
-Il est conçu pour que vous avanciez **en parallèle sans jamais vous bloquer ni créer de conflits Git**, avec **3 points de synchro / merge** bien précis.
+> **Statut : Run 1 terminé le 2026-12-22/23** (A1→A6 + B1→B6 base + SYNC 1 + CI 5/5 verte).  
+> ➡️ **Plan actif pour la suite : [docs/RUN2-ROADMAP.md](RUN2-ROADMAP.md) (Run 2 — 5 Cycles, A7→A16 & B7→B16).**
+
+Ce document archive le **Run 1** en 2 files parallèles.
 
 ---
 
