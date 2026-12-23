@@ -14,7 +14,7 @@ const SKILLS: &[SiteSkill] = &[
     },
     SiteSkill {
         keywords: &["amazon", "panier", "dualsense"],
-        recipe: "[SKILL AMAZON SÛR] - Chercher un produit : `open_search(site=\"amazon\", query=\"<NOM DU PRODUIT UNIQUEMENT>\")` → `wait_ms(1200)` → `browser_extract()` → `click_element(id)` sur le produit → `wait_ms(1200)` → `browser_extract()` (qui expose le bouton Ajouter au panier) ou `get_ui_tree(filter=\"Ajouter au panier\")` → `click_element(id)`. - Voir le panier : utilise `open_url(\"https://www.amazon.fr/gp/cart/view.html\")` (NE JAMAIS chercher le mot \"panier\" dans open_search !). - INTERDIT : paiement, acheter maintenant, validation commande.",
+        recipe: "[SKILL AMAZON SÛR] - Chercher un produit : `open_search(site=\"amazon\", query=\"<NOM DU PRODUIT>\")` → `wait_ms(1200)` → `browser_extract()` → `click_element(id)` sur le produit → `wait_ms(1200)` → `browser_extract()`. IMPORTANT : avant de cliquer sur Ajouter au panier, vérifie la `Couleur sélectionnée` ; si l'utilisateur a demandé une couleur précise (ex: blanche, noire, violette), clique d'abord sur la bonne pastille `couleur/variante`, attends 900 ms, puis clique `Ajouter au panier`. - Voir le panier : `open_url(\"https://www.amazon.fr/gp/cart/view.html\")`. - INTERDIT : paiement, acheter maintenant, validation commande.",
     },
     SiteSkill {
         keywords: &["youtube", "vidéo", "video", "yt"],

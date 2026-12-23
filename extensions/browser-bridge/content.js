@@ -272,7 +272,19 @@
           document.querySelector(".a-price .a-offscreen")?.innerText ||
           document.querySelector("#priceblock_ourprice")?.innerText ||
           "";
-        summary = `${cleanText(title, 120)}${price ? ` — Prix : ${cleanText(price, 25)}` : ""}`;
+        const selectedColor =
+          document.querySelector(
+            "#variation_color_name .selection, #inline-twister-expanded-dimension-text-color_name"
+          )?.innerText || "";
+        const cartConfirm =
+          document.querySelector(
+            "#NATC_SMART_WAGON_CONF_MSG_SUCCESS, .sw-atc-text, #sw-atc-details-single-container"
+          )?.innerText || "";
+        const parts = [cleanText(title, 110)];
+        if (selectedColor) parts.push(`Couleur sélectionnée : ${cleanText(selectedColor, 40)}`);
+        if (price) parts.push(`Prix : ${cleanText(price, 25)}`);
+        if (cartConfirm) parts.push(`Statut : ${cleanText(cartConfirm, 120)}`);
+        summary = parts.join(" — ");
         const addBtn = document.querySelector("#add-to-cart-button, input[name='submit.add-to-cart']");
         if (addBtn && isVisible(addBtn)) {
           pushClickable(addBtn, "Ajouter au panier", "bouton panier");

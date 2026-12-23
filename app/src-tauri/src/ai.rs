@@ -618,6 +618,67 @@ fn check_anti_loop(
     }
 }
 
+fn has_mutating_trace(traces: &[ExecutedTrace]) -> bool {
+    traces.iter().any(|t| {
+        matches!(
+            t.tool.as_str(),
+            "click_element"
+                | "type_text"
+                | "press_hotkey"
+                | "open_search"
+                | "open_url"
+                | "launch_app"
+                | "manage_desktop"
+                | "batch_actions"
+        )
+    })
+}
+
+fn clamp_post_verification_limit(turn: usize, current_limit: usize) -> usize {
+    current_limit.min(turn + 4)
+}
+
+/// Vérification finale bornée (EXACTEMENT 1 fois max par prompt — impossible de boucler à l'infini).
+/// Lit rapidement (~10-30 ms) l'état réel de l'écran et demande au LLM de confirmer si tous les
+/// critères de la demande initiale sont bien respectés, avec un plafond strict de +3 tours max.
+fn maybe_run_final_verification(
+    app: &AppHandle,
+    executor: &mut DesktopExecutor,
+    user_prompt: &str,
+    traces: &[ExecutedTrace],
+    verified_once: &mut bool,
+    turn: usize,
+    turn_limit: &mut usize,
+) -> Option<String> {
+    if *verified_once
+        || !has_mutating_trace(traces)
+        || turn + 1 >= *turn_limit
+        || executor.is_stopped()
+    {
+        return None;
+    }
+    *verified_once = true;
+    *turn_limit = clamp_post_verification_limit(turn, *turn_limit);
+
+    let _ = app.emit_to("main", "agent-status", "Vérification finale...");
+    emit_debug_log(
+        app,
+        "INFO",
+        "Vérification finale bornée (1× max) avant clôture...",
+    );
+
+    let state = executor
+        .execute_tool("browser_extract", &json!({}))
+        .or_else(|_| executor.execute_tool("get_ui_tree", &json!({})))
+        .unwrap_or_else(|e| format!("(Impossible de relire l'écran : {e})"));
+    let compact_state: String = state.chars().take(1200).collect();
+
+    Some(format!(
+        "[VÉRIFICATION FINALE UNIQUE — 1 SEULE VÉRIF, NE BOUCLE PAS]\nDemande initiale : \"{}\"\nÉtat réel actuel à l'écran :\n{}\n\nVérifie honnêtement si l'action réalisée correspond à TOUS les critères de la demande (ex: bonne couleur/variante, bon produit/article, bon résultat).\n- Si OUI : confirme en 1 phrase claire et conclus sans appeler d'outil.\n- Si NON et corrigeable en 1 à 2 actions sûres : corrige une seule fois puis conclus immédiatement.\n- Si impossible sans action dangereuse (paiement/suppression) : indique clairement la différence en 1 phrase sans boucler.",
+        user_prompt, compact_state
+    ))
+}
+
 fn finalize_agent_response(
     mut final_text: String,
     total_in: u64,
@@ -819,7 +880,14 @@ fn call_gemini_agent_loop(
         &format!("Prompt Gemini démarré ({}, max {} tours)", req.model, max_turns),
     );
 
+    let mut verified_once = false;
+    let mut turn_limit = max_turns;
+
     for turn in 0..max_turns {
+        if turn >= turn_limit {
+            emit_debug_log(&app, "INFO", "Plafond post-vérification atteint — clôture propre");
+            break;
+        }
         if executor.is_stopped() {
             emit_debug_log(&app, "WARN", "Arrêt d'urgence reçu — boucle interrompue");
             final_text = "Exécution stoppée par arrêt d'urgence.".to_string();
@@ -931,6 +999,21 @@ fn call_gemini_agent_loop(
         contents.push(model_content);
 
         if pending_calls.is_empty() {
+            if let Some(verify_msg) = maybe_run_final_verification(
+                &app,
+                &mut executor,
+                &req.prompt,
+                &traces,
+                &mut verified_once,
+                turn,
+                &mut turn_limit,
+            ) {
+                contents.push(json!({
+                    "role": "user",
+                    "parts": [{ "text": verify_msg }]
+                }));
+                continue;
+            }
             final_text = text_chunks.join("\n");
             emit_debug_log(&app, "DONE", "Tâche terminée sans nouvel appel d'outil");
             break;
@@ -1032,7 +1115,14 @@ fn call_claude_agent_loop(
         &format!("Prompt Claude démarré ({}, max {} tours)", req.model, max_turns),
     );
 
+    let mut verified_once = false;
+    let mut turn_limit = max_turns;
+
     for turn in 0..max_turns {
+        if turn >= turn_limit {
+            emit_debug_log(&app, "INFO", "Plafond post-vérification atteint — clôture propre");
+            break;
+        }
         if executor.is_stopped() {
             emit_debug_log(&app, "WARN", "Arrêt d'urgence reçu — boucle interrompue");
             final_text = "Exécution stoppée par arrêt d'urgence.".to_string();
@@ -1145,6 +1235,21 @@ fn call_claude_agent_loop(
         }));
 
         if pending_calls.is_empty() {
+            if let Some(verify_msg) = maybe_run_final_verification(
+                &app,
+                &mut executor,
+                &req.prompt,
+                &traces,
+                &mut verified_once,
+                turn,
+                &mut turn_limit,
+            ) {
+                messages.push(json!({
+                    "role": "user",
+                    "content": verify_msg
+                }));
+                continue;
+            }
             final_text = text_chunks.join("\n");
             emit_debug_log(&app, "DONE", "Tâche Claude terminée sans nouvel appel d'outil");
             break;
@@ -1247,7 +1352,14 @@ fn call_openai_agent_loop(
         ),
     );
 
+    let mut verified_once = false;
+    let mut turn_limit = max_turns;
+
     for turn in 0..max_turns {
+        if turn >= turn_limit {
+            emit_debug_log(&app, "INFO", "Plafond post-vérification atteint — clôture propre");
+            break;
+        }
         if executor.is_stopped() {
             emit_debug_log(&app, "WARN", "Arrêt d'urgence reçu — boucle interrompue");
             final_text = "Exécution stoppée par arrêt d'urgence.".to_string();
@@ -1380,6 +1492,21 @@ fn call_openai_agent_loop(
         messages.push(assistant_msg);
 
         if pending_calls.is_empty() {
+            if let Some(verify_msg) = maybe_run_final_verification(
+                &app,
+                &mut executor,
+                &req.prompt,
+                &traces,
+                &mut verified_once,
+                turn,
+                &mut turn_limit,
+            ) {
+                messages.push(json!({
+                    "role": "user",
+                    "content": verify_msg
+                }));
+                continue;
+            }
             final_text = assistant_text;
             emit_debug_log(
                 &app,
@@ -1475,7 +1602,14 @@ fn call_ollama_agent_loop(
         ),
     );
 
+    let mut verified_once = false;
+    let mut turn_limit = max_turns;
+
     for turn in 0..max_turns {
+        if turn >= turn_limit {
+            emit_debug_log(&app, "INFO", "Plafond post-vérification atteint — clôture propre");
+            break;
+        }
         if executor.is_stopped() {
             emit_debug_log(&app, "WARN", "Arrêt d'urgence reçu — boucle interrompue");
             final_text = "Exécution stoppée par arrêt d'urgence.".to_string();
@@ -1592,6 +1726,21 @@ fn call_ollama_agent_loop(
         messages.push(assistant_msg);
 
         if pending_calls.is_empty() {
+            if let Some(verify_msg) = maybe_run_final_verification(
+                &app,
+                &mut executor,
+                &req.prompt,
+                &traces,
+                &mut verified_once,
+                turn,
+                &mut turn_limit,
+            ) {
+                messages.push(json!({
+                    "role": "user",
+                    "content": verify_msg
+                }));
+                continue;
+            }
             final_text = assistant_text;
             emit_debug_log(&app, "DONE", "Tâche Ollama terminée sans nouvel appel d'outil");
             break;
@@ -1693,5 +1842,24 @@ mod tests {
         assert_eq!(openai_msgs[0]["content"], PRUNED_UI_TREE_NOTE);
         assert_eq!(openai_msgs[1]["content"], "Clicked ok");
         assert_eq!(openai_msgs[2]["content"], PRUNED_UI_TREE_NOTE);
+    }
+
+    #[test]
+    fn final_verification_gate_is_strictly_bounded() {
+        let read_only = vec![ExecutedTrace {
+            tool: "get_ui_tree".into(),
+            summary: "ok".into(),
+            tokens: 40,
+        }];
+        assert!(!has_mutating_trace(&read_only));
+
+        let mutated = vec![ExecutedTrace {
+            tool: "click_element".into(),
+            summary: "clicked".into(),
+            tokens: 18,
+        }];
+        assert!(has_mutating_trace(&mutated));
+        assert_eq!(clamp_post_verification_limit(5, 20), 9);
+        assert_eq!(clamp_post_verification_limit(18, 20), 20);
     }
 }
