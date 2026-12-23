@@ -501,6 +501,13 @@ impl DesktopExecutor {
             "chrome" | "google chrome" => "Google Chrome",
             "vscode" | "vs code" | "code" => "Visual Studio Code",
             "notepad" | "bloc-notes" => "TextEdit",
+            "calculatrice" | "calculator" | "calc" => "Calculator",
+            "réglages" | "reglages" | "parametres" | "paramètres" | "settings" => "System Settings",
+            "calendrier" | "calendar" => "Calendar",
+            "fichiers" | "finder" => "Finder",
+            "courrier" | "mail" => "Mail",
+            "musique" | "music" => "Music",
+            "aperçu" | "apercu" | "preview" => "Preview",
             _ => app_name.trim(),
         };
 
@@ -530,6 +537,11 @@ impl DesktopExecutor {
             if !status.success() {
                 return Err(format!("Application introuvable sur macOS: {normalized}"));
             }
+            // Forcer l'application au tout premier plan (évite que Discord/Comet garde le focus)
+            let safe_app = normalized.replace('"', "\\\"");
+            let _ = Command::new("osascript")
+                .args(["-e", &format!("tell application \"{safe_app}\" to activate")])
+                .output();
             if normalized == "Microsoft Word" {
                 thread::sleep(Duration::from_millis(650));
                 let word_script = r#"
@@ -852,7 +864,59 @@ impl DesktopExecutor {
 
     #[cfg(target_os = "macos")]
     fn get_ui_tree_native(&mut self, filter: Option<&str>) -> Result<String, String> {
+        use std::path::Path;
         use std::process::Command;
+
+        // Étage 2 & 3 natifs (AXUIElement ~25-50 ms + OCR local Apple Vision auto si 0 nœud AX, ex: Discord/Electron)
+        if let Some(bin_path) = option_env!("NONAME_MACOS_PERCEPTION_BIN") {
+            if Path::new(bin_path).is_file() {
+                let mut cmd = Command::new(bin_path);
+                if let Some(f) = filter.filter(|s| !s.trim().is_empty()) {
+                    cmd.args(["--filter", f.trim()]);
+                }
+                if let Ok(output) = cmd.output() {
+                    if output.status.success() {
+                        let raw = String::from_utf8_lossy(&output.stdout);
+                        if let Ok(parsed) = serde_json::from_str::<Value>(raw.trim()) {
+                            let app_name = parsed.get("app").and_then(Value::as_str).unwrap_or("macOS");
+                            let win_title = parsed.get("title").and_then(Value::as_str).unwrap_or("");
+                            let source = parsed.get("source").and_then(Value::as_str).unwrap_or("ax");
+                            let nodes: Vec<CachedNode> = parsed
+                                .get("nodes")
+                                .cloned()
+                                .and_then(|v| serde_json::from_value(v).ok())
+                                .unwrap_or_default();
+
+                            self.last_nodes = nodes.clone();
+
+                            let scope_tag = match source {
+                                "ax-menu" => "MENU",
+                                "ocr" => "OCR-LOCAL",
+                                _ => "WIN",
+                            };
+                            let filter_tag = filter
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|f| format!(" filter=\"{f}\""))
+                                .unwrap_or_default();
+                            let mut compact = format!("{scope_tag} \"{app_name} — {win_title}\"{filter_tag}\n");
+                            if nodes.is_empty() {
+                                compact.push_str("(0 élément trouvé — essaie scroll(direction=\"down\") ou un autre filtre)\n");
+                            } else {
+                                for n in &nodes {
+                                    if let Some(val) = &n.value {
+                                        compact.push_str(&format!("[{}] {} \"{}\" val=\"{}\"\n", n.id, n.role, n.name, val));
+                                    } else {
+                                        compact.push_str(&format!("[{}] {} \"{}\"\n", n.id, n.role, n.name));
+                                    }
+                                }
+                            }
+                            return Ok(compact);
+                        }
+                    }
+                }
+            }
+        }
+
         let jxa = r#"
 ObjC.import("stdlib");
 const rawFilter = $.getenv("NONAME_UI_FILTER");

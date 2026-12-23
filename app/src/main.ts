@@ -290,7 +290,7 @@ let settingsSubTab: SettingsSubTab = "general";
 let sidebarCollapsed = localStorage.getItem("noname_sidebar_collapsed") === "1";
 let agentState: AgentState = "ready";
 let controlMode: ControlMode = "supervised";
-let selectedModelId: string = MODELS[0].id; // Gemini 3.6 Flash par défaut !
+let selectedModelId: string = MODELS[1].id; // Gemini 3.5 Flash-Lite par défaut (rapide et stable)
 let modelMenuOpen = false;
 let overlayVisible = false;
 let desktopSessionOpen = false;

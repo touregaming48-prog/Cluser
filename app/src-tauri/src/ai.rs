@@ -128,7 +128,7 @@ impl HttpPostError {
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(12))
-        .timeout_read(Duration::from_secs(120))
+        .timeout_read(Duration::from_secs(50))
         .build()
 }
 

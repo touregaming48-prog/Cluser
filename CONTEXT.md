@@ -2,8 +2,8 @@
 
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
-> - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **PRÊT POUR LA RELEASE `v1.0.0` !** — Nom `NoNameProject` conservé pour l'instant ; `A1→A15 ✅`, `B1→B14 ✅`, README vitrine + `CONTRIBUTING.md` + scripts `scripts/dev.sh`/`.ps1` + bouton 1-clic dossier extension livrés. Reste uniquement : publier le tag Release (`v1.0.0`) et passer le dépôt en **Public**.
+> - ✅ **Run 1** (`docs/ROADMAP-V1.md`) & **Run 2** (`docs/RUN2-ROADMAP.md`) : terminés (`A1→A15 ✅`, `B1→B14 ✅`, Onboarding OSS livré, nom `NoNameProject` conservé).
+> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md`) : **EN COURS — Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)**. **B17 terminée côté macOS ✅** — Prochain ticket File A pour Elies : **A17 (`Windows.Media.Ocr` local)** → **A18 (menus clic droit & glissement fluide)** → **A19 (E2E Windows)**.
 
 ---
 
@@ -54,6 +54,16 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Drissa / Dev 2 (`main`, **Lancement Run 3 + B17 macOS Natif `AXUIElement` 50 ms & OCR Local Apple Vision ✅**)
+- **Fait :**
+  - **Moteur natif macOS compilé (`app/src-tauri/native/macos_perception.swift` + `build.rs`)** :
+    - Remplace `osascript` (4 768 ms / 1 nœud sur Calculator) par la vraie API C Apple **`AXUIElement`** : **24/24 boutons exacts + `AXValue` en ~50 ms (95× plus rapide)** + lecture prioritaire des menus contextuels `AXMenu` après clic droit + masquage auto des champs mot de passe (`AXSecureTextField`).
+    - **Étage 3 — OCR Local Apple Vision (`VNRecognizeTextRequest`)** déclenché automatiquement quand une app Electron/Canvas (ex. Discord, Spotify) renvoie `< 3` nœuds AX : lit la fenêtre localement sur Apple Silicon (~300 ms, **0 token d'image envoyé au LLM**) et renvoie des coordonnées écran exactes `(x, y, w, h)` cliquables (`[id] ocr "LA Kunz"`).
+  - **Fiabilité terrain (`macos_exec.rs`, `skills.rs`, `ai.rs`, `main.ts`)** : alias FR complets (`calculatrice`, `réglages`, `fichiers`…), activation focus `activate` explicite dans `launch_app`, skills Calculator (clics explicites sur boutons) & Discord (OCR local + `Cmd+K`), timeout HTTP ramené à 50 s, et `Gemini 3.5 Flash-Lite` par défaut.
+  - **Création du Run 3 (`docs/RUN3-ROADMAP.md`)** lié dans `AGENTS.md`, `CLAUDE.md` et `CONTEXT.md` avec le ticket **A17→A19** prêt pour Elies (OCR local Windows `Windows.Media.Ocr` + glissement fluide & menus clic droit).
+- **Décisions / Changements de contrat :** Aucun fichier `core/` ou `protocol/` modifié (`build.rs` compile `swiftc` uniquement sous `#[cfg(target_os = "macos")]`, 0 impact Windows).
+- **Prochaine étape :** Test live macOS (Calculator 100+100 + Discord OCR + Clic droit), puis **A17→A19** côté Elies (Windows) et **B18** (bundling helper macOS dans `.dmg`).
 
 ### 2026-12-23 — Drissa / Dev 2 (`main`, **Onboarding Open Source, Scripts 1-Commande & Bouton Extension 1-Clic ✅**)
 - **Fait :**

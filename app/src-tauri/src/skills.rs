@@ -34,11 +34,11 @@ const SKILLS: &[SiteSkill] = &[
     },
     SiteSkill {
         keywords: &["calculator", "calculatrice", "calcule", "calcul"],
-        recipe: "[SKILL CALCULATRICE] Sur macOS Calculator, N'UTILISE PAS `type_text` (les chiffres Unicode sont ignorés). 1) `launch_app(name=\"Calculator\")` → `wait_ms(400)` → `get_ui_tree()`. 2) Clique explicitement sur les boutons (`AC`, chiffres, `+`/`−`/`×`/`÷`, `=`) via `batch_actions` avec `click_element(id)` ! 3) Lis le résultat réel dans `get_ui_tree()` (`text`).",
+        recipe: "[SKILL CALCULATRICE] Sur macOS Calculator, N'UTILISE NI `type_text` NI `press_hotkey`. 1) `launch_app(name=\"Calculator\")` → `wait_ms(400)` → `get_ui_tree()` (qui retourne tous les vrais boutons : \"Tout effacer\", \"0\"..\"9\", \"Ajouter\", \"Soustraire\", \"Multiplier\", \"Diviser\", \"Égale\" + la valeur affichée dans val=\"...\"). 2) Clique explicitement sur chaque bouton par son ID exact via `batch_actions` (`click_element(id)`). 3) Relis `get_ui_tree()` pour vérifier la vraie valeur affichée.",
     },
     SiteSkill {
         keywords: &["discord"],
-        recipe: "[SKILL DISCORD] Pour envoyer un message à un ami sur Discord : 1) `launch_app(name=\"Discord\")` → `wait_ms(600)`. 2) Ouvre le Quick Switcher avec `press_hotkey(keys=[\"command\", \"k\"])` (ou `[\"Ctrl\", \"K\"]` sur Windows) → `wait_ms(350)` → `type_text(text=\"<nom de l'ami>\", submit=true)` → `wait_ms(600)`. 3) Saisis le message avec `type_text(text=\"<message>\", submit=true)`.",
+        recipe: "[SKILL DISCORD] 1) `launch_app(name=\"Discord\")` → `wait_ms(600)`. 2) Appelle `get_ui_tree(filter=\"<nom de l'ami>\")` (l'OCR local M5 repère l'ami directement avec ses coordonnées exactes !) → `click_element(id)` sur l'ami (ou sinon `press_hotkey(keys=[\"command\", \"k\"])` → `type_text(\"<nom>\", submit=true)`). 3) Attends 500 ms puis `type_text(text=\"<message>\", submit=true)`.",
     },
     SiteSkill {
         keywords: &["finder", "explorateur", "explorer", "fichier", "dossier"],
