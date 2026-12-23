@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **CYCLES 1→4 TERMINÉS DES DEUX CÔTÉS (`A7→A14 ✅` & `B7→B14 ✅`) !** Prochaine étape : **SYNC R2-4 (Test Release Candidate) + Cycle 5 final (`A15→A16` & `B15→B16` : nom officiel, docs OSS, `v1.0.0` Public)**.
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **DERNIÈRE LIGNE DROITE !** — `A7→A15 ✅` (File A quasi finie) & `B7→B14 ✅` (File B Cycles 1→4 complets). Reste : **choix du nom officiel** → **A16** / **B15** / **B16** + **SYNC R2-4** (`v1.0.0` Public).
 
 ---
 
@@ -36,8 +36,8 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **Windows + macOS natifs (A11 + A12 terminées ✅)** (UIA/AX-JXA, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, **bureau isolé + suivi PIDs + retour auto**, capture zone) | Prêt pour **A13** (benchmarks) & test live Mac par Drissa au **SYNC R2-3** |
-| `core/mcp-server` | Dev 1 | ✅ **Cycles 1→4 terminés (A7→A14 ✅)** (9 outils MCP, sécurité, self-healing, bureau isolé, **release `0,84 Mo` LTO/strip + `--version` / `--help` / `--doctor [--json]`**) | Prêt pour **A15** (`SECURITY.md`, `docs/ADAPTER-GUIDE.md`, Clippy `-D warnings`) & sidecar **B13** |
+| `core/os-adapter` | Dev 1 | ✅ **Windows + macOS natifs (A11 + A12 terminées ✅)** (UIA/AX-JXA, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, **bureau isolé + suivi PIDs + retour auto**, capture zone) | Prêt pour **A16** (rebranding final) + guide Linux AT-SPI2 publié (`docs/ADAPTER-GUIDE.md`) |
+| `core/mcp-server` | Dev 1 | ✅ **Cycles 1→4 + A15 terminés (A7→A15 ✅)** (9 outils MCP, sécurité, self-healing, bureau isolé, **release `0,84 Mo` LTO/strip + `--doctor`**, **Clippy `-D warnings` 0 warning**, `SECURITY.md`) | Prêt pour **A16** (rebranding final une fois le nom officiel choisi) |
 | `app/` | Dev 2 | ✅ **Cycles 1→4 terminés (B7→B14 ✅)** (Multi-IA 7 providers, Mode Supervisé, Bureau IA live + HUD flottant, Templates/Recherche/Export, Sidecar + `--doctor`, curseur Bézier) | **Cycle 5** : Rebranding final **B15** & **README/Release v1.0.0** (**B16**) |
 | `benchmarks/` | Dev 1 | ✅ **Suite reproductible A13** (`bench.mjs`, `REPORT.md`, `results.json`, `run.ps1`) | Chiffres réels prêts à intégrer dans `README.md` |
 | CI GitHub Actions | Commun | ✅ `ci.yml` (`core-rust` + `app-tauri`) + **`release.yml`** (`.msi`/`.exe`/`.dmg` + extension `.zip`) | Tag `v0.2.0-rc1` ou `v1.0.0` prêt à publier |
@@ -54,6 +54,14 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Elies / Dev 1 (`feat/r2-a15-oss-core-docs`, **A15 terminée ✅ — toutes les tâches autonomes File A bouclées !**)
+- **Fait :**
+  - **`SECURITY.md`** (racine) : modèle de menace complet, politique **fail-closed**, redaction native des mots de passe, confirmations critiques hors cache *session*, arrêt d'urgence `Ctrl+Alt+Esc` avec retour bureau auto, stockage local des clés, ports `127.0.0.1` (`47890` / `47891`) et procédure **GitHub Private Security Advisories**.
+  - **`docs/ADAPTER-GUIDE.md`** : architecture exacte de `core/`, contrat complet du trait `OsAdapter` (6 obligatoires + 7 optionnelles), invariants de sécurité/latence/DPI, et guide pas-à-pas pour contribuer un adaptateur **Linux AT-SPI2** (`core/os-adapter/src/linux.rs` + table AT-SPI2 → `UiRole`).
+  - **Audit qualité strict :** `cargo fmt --all -- --check` ✅, **`cargo clippy --workspace --all-targets -- -D warnings` (0 warning)** ✅, `cargo test --workspace` (**76/76 passés**, 3 ignorés) ✅.
+- **Décisions / Changements de contrat :** Aucun changement dans `core/` (code déjà propre), `app/`, `extensions/` ni `protocol/`.
+- **Prochaine étape :** Merge PR A15, puis choix du **nom officiel** avec Drissa pour lancer **A16** (`feat/r2-a16-rebrand-core`) + **B15 / B16** et **SYNC R2-4** (`v1.0.0` Public).
 
 ### 2026-12-23 — Drissa / Dev 2 (`main`, **B11 + B12 + B13 + B14 terminées ✅ — Cycles 1→4 File B complets !**)
 - **Fait :**

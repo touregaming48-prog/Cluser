@@ -218,7 +218,7 @@ flowchart TD
 
 ### File A — Elies (`core/` + `docs/`)
 
-- [ ] **A15 — Audit Qualité, `SECURITY.md` & Guide Contributeur Core** (`feat/r2-a15-oss-core-docs`)
+- [x] **A15 — Audit Qualité, `SECURITY.md` & Guide Contributeur Core** (`feat/r2-a15-oss-core-docs`)
   - Zéro warning `cargo clippy --workspace --all-targets -- -D warnings`.
   - Rédiger `SECURITY.md` (modèle de menace, politique fail-closed, stockage local des clés, procédure de signalement) et `docs/ADAPTER-GUIDE.md` (comment contribuer un adaptateur Linux AT-SPI2).
   - **Critère de fin :** codebase `core/` irréprochable pour des contributeurs externes.
