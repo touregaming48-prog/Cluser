@@ -1,13 +1,16 @@
 use crate::browser_bridge::BrowserBridge;
 use crate::macos_exec::DesktopExecutor;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+
+const PRUNED_UI_TREE_NOTE: &str = "[ancien snapshot UI nettoyé pour économiser les tokens]";
 
 fn emit_debug_log(app: &AppHandle, level: &str, message: &str) {
     let _ = app.emit_to(
@@ -52,24 +55,49 @@ pub struct AiPromptResponse {
     pub traces: Vec<ExecutedTrace>,
 }
 
-/// Remplace les anciens snapshots `get_ui_tree` dans l'historique pour éviter de re-facturer
-/// les anciens arbres UI à chaque tour (-60 à -75 % de tokens en multi-tours).
-fn prune_old_ui_trees(contents: &mut [Value]) {
-    for turn in contents.iter_mut() {
-        if let Some(parts) = turn.get_mut("parts").and_then(Value::as_array_mut) {
-            for part in parts.iter_mut() {
-                if let Some(fr) = part.get_mut("functionResponse") {
-                    let is_tree = fr.get("name").and_then(Value::as_str) == Some("get_ui_tree");
-                    if is_tree {
-                        if let Some(resp) = fr.get_mut("response") {
-                            *resp = json!({
-                                "ok": true,
-                                "result": "[ancien snapshot UI nettoyé pour économiser les tokens]"
-                            });
-                        }
-                    }
-                }
+struct CanonicalTool {
+    name: &'static str,
+    description: &'static str,
+    schema: Value,
+}
+
+struct PendingToolCall {
+    id: String,
+    name: String,
+    args: Value,
+}
+
+struct ExecutedToolResult {
+    id: String,
+    name: String,
+    ok: bool,
+    output: String,
+}
+
+enum HttpPostError {
+    Status { code: u16, message: String },
+    Network(String),
+}
+
+impl HttpPostError {
+    fn into_string(self) -> String {
+        match self {
+            HttpPostError::Status { message, .. } => message,
+            HttpPostError::Network(msg) => msg,
+        }
+    }
+
+    fn looks_like_unsupported_tools(&self) -> bool {
+        match self {
+            HttpPostError::Status { code: 400 | 422, message } => {
+                let lower = message.to_lowercase();
+                lower.contains("tool")
+                    && (lower.contains("not support")
+                        || lower.contains("unsupported")
+                        || lower.contains("does not support")
+                        || lower.contains("not available"))
             }
+            _ => false,
         }
     }
 }
@@ -81,6 +109,529 @@ fn http_agent() -> ureq::Agent {
         .build()
 }
 
+/// Source de vérité unique des 11 outils bureau exposés à tous les fournisseurs IA
+/// (Gemini, Anthropic Claude, OpenAI/Codex, DeepSeek, Mistral, OpenRouter et Ollama).
+fn canonical_tools() -> Vec<CanonicalTool> {
+    vec![
+        CanonicalTool {
+            name: "launch_app",
+            description: "Ouvre une application sur l'ordinateur et la met au premier plan (ex: Finder, TextEdit, Notes, Safari, Google Chrome, Notepad, Calculator).",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Nom exact de l'application macOS/Windows." }
+                },
+                "required": ["name"]
+            }),
+        },
+        CanonicalTool {
+            name: "open_search",
+            description: "Ouvre directement une recherche vérifiée (jamais de 404) sur wikipedia, amazon, youtube, google ou github. TOUJOURS utiliser cet outil en premier pour toute recherche sur un site !",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Un parmi: wikipedia, amazon, youtube, google, github." },
+                    "query": { "type": "string", "description": "Mots-clés de recherche (ex: \"DualSense\", \"Alan Turing\")." },
+                    "browser": { "type": "string", "description": "Navigateur optionnel (laisser vide pour utiliser l'onglet actif)." }
+                },
+                "required": ["site", "query"]
+            }),
+        },
+        CanonicalTool {
+            name: "open_url",
+            description: "Ouvre directement une URL web (https://...) dans le navigateur actif ou spécifié. Ultra rapide, à privilégier pour tout site web.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "URL complète commençant par https://." },
+                    "browser": { "type": "string", "description": "Navigateur souhaité (ex: Safari, Chrome, Edge). Optionnel." }
+                },
+                "required": ["url"]
+            }),
+        },
+        CanonicalTool {
+            name: "get_ui_tree",
+            description: "Lit l'arbre d'accessibilité compact (ou le DOM 5 ms si l'extension navigateur est connectée) de la fenêtre active sans capture d'écran. Passe filter=\"...\" pour trouver directement un bouton ou lien précis en ~25 tokens.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "filter": { "type": "string", "description": "Mot-clé optionnel pour filtrer les éléments par texte (ex: \"Rechercher\", \"Alan Turing\", \"Enregistrer\")." }
+                }
+            }),
+        },
+        CanonicalTool {
+            name: "scroll",
+            description: "Fait défiler la fenêtre active vers le bas ou le haut pour révéler des éléments hors écran.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "direction": { "type": "string", "description": "\"down\" ou \"up\"." },
+                    "amount": { "type": "integer", "description": "Nombre de crans (défaut 6)." }
+                },
+                "required": ["direction"]
+            }),
+        },
+        CanonicalTool {
+            name: "click_element",
+            description: "Déplace le curseur IA visible sur un élément repéré par get_ui_tree et clique dessus.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "description": "ID numérique de l'élément issu de get_ui_tree." },
+                    "double_click": { "type": "boolean", "description": "Effectuer un double clic." }
+                },
+                "required": ["id"]
+            }),
+        },
+        CanonicalTool {
+            name: "type_text",
+            description: "Tape du texte au clavier dans le champ actif (ou clique d'abord sur l'élément id si fourni).",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Texte exact à taper." },
+                    "id": { "type": "integer", "description": "ID optionnel du champ où cliquer avant de taper." },
+                    "submit": { "type": "boolean", "description": "Appuyer sur Entrée après la saisie." }
+                },
+                "required": ["text"]
+            }),
+        },
+        CanonicalTool {
+            name: "press_hotkey",
+            description: "Exécute un raccourci clavier (ex: [\"Ctrl\", \"S\"] sur Windows ou [\"command\", \"f\"] sur macOS, [\"return\"]).",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "keys": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Liste des touches du raccourci."
+                    }
+                },
+                "required": ["keys"]
+            }),
+        },
+        CanonicalTool {
+            name: "wait_ms",
+            description: "Attend un court instant en millisecondes le temps qu'une fenêtre ou page se charge.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "ms": { "type": "integer", "description": "Durée en ms (max 5000)." }
+                },
+                "required": ["ms"]
+            }),
+        },
+        CanonicalTool {
+            name: "batch_actions",
+            description: "Exécute une séquence d'actions en UN SEUL tour pour aller 3x plus vite et consommer moins de tokens.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "tool": { "type": "string", "description": "Nom de l'outil: launch_app, press_hotkey, type_text, click_element, wait_ms" },
+                                "args": { "type": "object", "description": "Arguments JSON de l'outil" }
+                            },
+                            "required": ["tool", "args"]
+                        }
+                    }
+                },
+                "required": ["actions"]
+            }),
+        },
+        CanonicalTool {
+            name: "manage_desktop",
+            description: "Crée, liste, bascule ou ferme un bureau virtuel dédié de l'IA (disponible nativement sur Windows).",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "Un parmi: create, list, switch, close." },
+                    "desktop_id": { "type": "string", "description": "ID du bureau cible (optionnel pour create/list)." }
+                },
+                "required": ["action"]
+            }),
+        },
+    ]
+}
+
+/// Convertit un JSON Schema standard (types minuscules) vers le format Gemini (types MAJUSCULES).
+fn schema_to_gemini_types(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                if k == "type" {
+                    if let Some(s) = v.as_str() {
+                        out.insert(k.clone(), Value::String(s.to_uppercase()));
+                        continue;
+                    }
+                }
+                out.insert(k.clone(), schema_to_gemini_types(v));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(schema_to_gemini_types).collect()),
+        other => other.clone(),
+    }
+}
+
+fn gemini_tool_declarations() -> Value {
+    let decls: Vec<Value> = canonical_tools()
+        .into_iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "parameters": schema_to_gemini_types(&t.schema)
+            })
+        })
+        .collect();
+    json!([{ "functionDeclarations": decls }])
+}
+
+fn claude_tool_declarations() -> Value {
+    let decls: Vec<Value> = canonical_tools()
+        .into_iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "input_schema": t.schema
+            })
+        })
+        .collect();
+    Value::Array(decls)
+}
+
+fn openai_tool_declarations() -> Value {
+    let decls: Vec<Value> = canonical_tools()
+        .into_iter()
+        .map(|t| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.schema
+                }
+            })
+        })
+        .collect();
+    Value::Array(decls)
+}
+
+fn build_system_instruction(base_prompt: &str, bridge_live: bool) -> String {
+    let os_hint = if cfg!(target_os = "windows") {
+        "OS actuel : Windows (raccourcis avec Ctrl, apps natives : notepad, calc, explorer, msedge, chrome, bureau virtuel via manage_desktop)."
+    } else {
+        "OS actuel : macOS (raccourcis avec command, apps natives : Finder, TextEdit, Notes, Safari, Calculator)."
+    };
+
+    format!(
+        "{}\n\n{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour TOUTE recherche sur Wikipédia, Amazon, YouTube, Google ou GitHub, commence TOUJOURS par `open_search(site, query)` (n'invente JAMAIS une URL produit/article de mémoire !).\n2) Ne fais JAMAIS d'action dangereuse : aucun achat, paiement, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n3) Après `open_search`, attends 1200 ms puis appelle `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir un article Wikipédia, une vidéo ou un produit.\n4) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.",
+        base_prompt,
+        os_hint,
+        if bridge_live {
+            "CONNECTÉE (DOM 5 ms actif — utilise get_ui_tree + click_element)"
+        } else {
+            "NON CONNECTÉE (privilégie open_search sans boucler sur get_ui_tree)"
+        }
+    )
+}
+
+fn parse_tool_arguments(raw: Option<&Value>) -> Value {
+    match raw {
+        Some(Value::Object(map)) => Value::Object(map.clone()),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(trimmed).unwrap_or_else(|_| json!({}))
+            }
+        }
+        _ => json!({}),
+    }
+}
+
+fn extract_api_error_message(provider_label: &str, code: u16, detail: &str) -> String {
+    let msg = serde_json::from_str::<Value>(detail)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .and_then(Value::as_str)
+                .or_else(|| v.pointer("/error").and_then(Value::as_str))
+                .or_else(|| v.pointer("/message").and_then(Value::as_str))
+                .map(String::from)
+        })
+        .unwrap_or_else(|| format!("HTTP {code}"));
+    format!("{provider_label} ({code}) : {msg}")
+}
+
+fn post_json_with_retry(
+    provider_label: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+) -> Result<Value, HttpPostError> {
+    let agent = http_agent();
+    for attempt in 0..2 {
+        let mut req = agent.post(url).set("Content-Type", "application/json");
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.send_json(body.clone()) {
+            Ok(resp) => {
+                return resp.into_json().map_err(|e| {
+                    HttpPostError::Network(format!("JSON {provider_label} invalide: {e}"))
+                });
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let detail = resp.into_string().unwrap_or_default();
+                if (code == 429 || code == 503) && attempt == 0 {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    continue;
+                }
+                return Err(HttpPostError::Status {
+                    code,
+                    message: extract_api_error_message(provider_label, code, &detail),
+                });
+            }
+            Err(e) => {
+                return Err(HttpPostError::Network(format!(
+                    "Erreur réseau {provider_label} : {e}"
+                )));
+            }
+        }
+    }
+    Err(HttpPostError::Network(format!(
+        "{provider_label} indisponible"
+    )))
+}
+
+/// Exécute un lot d'appels d'outils bureau, émet les événements UI temps réel et enregistre les traces.
+fn execute_tool_batch(
+    app: &AppHandle,
+    executor: &mut DesktopExecutor,
+    calls: Vec<PendingToolCall>,
+    repeat_count: usize,
+    traces: &mut Vec<ExecutedTrace>,
+) -> (Vec<ExecutedToolResult>, bool) {
+    let mut has_new_tree = false;
+    let mut results = Vec::with_capacity(calls.len());
+
+    for call in calls {
+        if call.name == "get_ui_tree" {
+            has_new_tree = true;
+        }
+        let _ = app.emit_to("main", "agent-status", format!("Exécution · {}", call.name));
+        emit_debug_log(
+            app,
+            "TOOL",
+            &format!(
+                "{}({})",
+                call.name,
+                call.args.to_string().chars().take(120).collect::<String>()
+            ),
+        );
+
+        let tool_start = Instant::now();
+        let res = executor.execute_tool(&call.name, &call.args);
+        let tool_ms = tool_start.elapsed().as_millis();
+
+        let (ok, mut output_str) = match res {
+            Ok(out) => {
+                let preview: String = out
+                    .lines()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+                    .chars()
+                    .take(140)
+                    .collect();
+                emit_debug_log(
+                    app,
+                    "OK",
+                    &format!("{} terminé en {tool_ms} ms → {preview}", call.name),
+                );
+                (true, out)
+            }
+            Err(err) => {
+                emit_debug_log(
+                    app,
+                    "ERROR",
+                    &format!("{} échoué ({tool_ms} ms) → {err}", call.name),
+                );
+                (false, err)
+            }
+        };
+
+        if repeat_count == 1 {
+            output_str.push_str(
+                "\n[ATTENTION ANTI-BOUCLE: Tu viens déjà d'appeler cet outil à l'identique. Choisis une autre action ou conclus directement.]",
+            );
+        }
+
+        let summary = format!(
+            "{} → {}",
+            call.name,
+            output_str
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect::<String>()
+        );
+        let est_tok = ((output_str.chars().count() + 3) / 4).max(8) as u64;
+
+        traces.push(ExecutedTrace {
+            tool: call.name.clone(),
+            summary: summary.clone(),
+            tokens: est_tok,
+        });
+
+        let _ = app.emit_to(
+            "main",
+            "agent-tool-executed",
+            json!({
+                "tool": call.name,
+                "summary": summary,
+                "tokens": est_tok,
+                "ok": ok
+            }),
+        );
+
+        results.push(ExecutedToolResult {
+            id: call.id,
+            name: call.name,
+            ok,
+            output: output_str,
+        });
+    }
+
+    (results, has_new_tree)
+}
+
+fn check_anti_loop(
+    app: &AppHandle,
+    calls: &[PendingToolCall],
+    last_call_sig: &mut String,
+    repeat_count: &mut usize,
+) -> bool {
+    let sig_items: Vec<(&str, &Value)> = calls.iter().map(|c| (c.name.as_str(), &c.args)).collect();
+    let turn_sig = serde_json::to_string(&sig_items).unwrap_or_default();
+    if turn_sig == *last_call_sig {
+        *repeat_count += 1;
+        emit_debug_log(
+            app,
+            "WARN",
+            &format!(
+                "Répétition détectée ({}x) sur le même appel — protection anti-boucle",
+                *repeat_count
+            ),
+        );
+        *repeat_count >= 2
+    } else {
+        *last_call_sig = turn_sig;
+        *repeat_count = 0;
+        false
+    }
+}
+
+fn finalize_agent_response(
+    mut final_text: String,
+    total_in: u64,
+    total_out: u64,
+    api_calls: u64,
+    traces: Vec<ExecutedTrace>,
+) -> AiPromptResponse {
+    if final_text.trim().is_empty() {
+        final_text = if traces.is_empty() {
+            "Aucune action exécutée.".to_string()
+        } else {
+            format!(
+                "Terminé ({} action(s) exécutée(s) sur ton bureau).",
+                traces.len()
+            )
+        };
+    }
+
+    AiPromptResponse {
+        text: final_text,
+        input_tokens: total_in,
+        output_tokens: total_out,
+        total_tokens: total_in + total_out,
+        api_calls,
+        traces,
+    }
+}
+
+/// Remplace les anciens snapshots `get_ui_tree` dans l'historique Gemini (-60 à -75 % de tokens).
+fn prune_old_ui_trees_gemini(contents: &mut [Value]) {
+    for turn in contents.iter_mut() {
+        if let Some(parts) = turn.get_mut("parts").and_then(Value::as_array_mut) {
+            for part in parts.iter_mut() {
+                if let Some(fr) = part.get_mut("functionResponse") {
+                    if fr.get("name").and_then(Value::as_str) == Some("get_ui_tree") {
+                        if let Some(resp) = fr.get_mut("response") {
+                            *resp = json!({
+                                "ok": true,
+                                "result": PRUNED_UI_TREE_NOTE
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Remplace les anciens snapshots `get_ui_tree` dans l'historique Anthropic Claude.
+fn prune_old_ui_trees_claude(messages: &mut [Value], ui_tree_ids: &HashSet<String>) {
+    if ui_tree_ids.is_empty() {
+        return;
+    }
+    for msg in messages.iter_mut() {
+        if msg.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
+            for block in blocks.iter_mut() {
+                if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+                    let is_tree = block
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| ui_tree_ids.contains(id));
+                    if is_tree {
+                        block["content"] = Value::String(PRUNED_UI_TREE_NOTE.to_string());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Remplace les anciens snapshots `get_ui_tree` dans l'historique OpenAI / DeepSeek / Mistral / OpenRouter / Ollama.
+fn prune_old_ui_trees_openai(messages: &mut [Value]) {
+    for msg in messages.iter_mut() {
+        if msg.get("role").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        let tool_name = msg
+            .get("name")
+            .or_else(|| msg.get("tool_name"))
+            .and_then(Value::as_str);
+        if tool_name == Some("get_ui_tree") {
+            msg["content"] = Value::String(PRUNED_UI_TREE_NOTE.to_string());
+        }
+    }
+}
+
 pub fn call_provider(
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
@@ -89,195 +640,42 @@ pub fn call_provider(
 ) -> Result<AiPromptResponse, String> {
     match req.provider.as_str() {
         "gemini" => call_gemini_agent_loop(app, stop_flag, browser, req),
-        "claude" => call_claude(req),
-        "openai" => call_openai_compatible(req, "https://api.openai.com/v1/chat/completions"),
-        "deepseek" => call_openai_compatible(req, "https://api.deepseek.com/chat/completions"),
-        "mistral" => call_openai_compatible(req, "https://api.mistral.ai/v1/chat/completions"),
-        "openrouter" => call_openai_compatible(req, "https://openrouter.ai/api/v1/chat/completions"),
-        "ollama" => call_ollama(req),
+        "claude" => call_claude_agent_loop(app, stop_flag, browser, req),
+        "openai" => call_openai_agent_loop(
+            app,
+            stop_flag,
+            browser,
+            req,
+            "https://api.openai.com/v1/chat/completions",
+            "OpenAI",
+        ),
+        "deepseek" => call_openai_agent_loop(
+            app,
+            stop_flag,
+            browser,
+            req,
+            "https://api.deepseek.com/chat/completions",
+            "DeepSeek",
+        ),
+        "mistral" => call_openai_agent_loop(
+            app,
+            stop_flag,
+            browser,
+            req,
+            "https://api.mistral.ai/v1/chat/completions",
+            "Mistral",
+        ),
+        "openrouter" => call_openai_agent_loop(
+            app,
+            stop_flag,
+            browser,
+            req,
+            "https://openrouter.ai/api/v1/chat/completions",
+            "OpenRouter",
+        ),
+        "ollama" => call_ollama_agent_loop(app, stop_flag, browser, req),
         other => Err(format!("Unsupported provider: {other}")),
     }
-}
-
-fn gemini_tool_declarations() -> Value {
-    json!([{
-        "functionDeclarations": [
-            {
-                "name": "launch_app",
-                "description": "Ouvre une application sur l'ordinateur et la met au premier plan (ex: Finder, TextEdit, Notes, Safari, Google Chrome, Calculator).",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "name": { "type": "STRING", "description": "Nom exact de l'application macOS/Windows." }
-                    },
-                    "required": ["name"]
-                }
-            },
-            {
-                "name": "open_search",
-                "description": "Ouvre directement une recherche vérifiée (jamais de 404) sur wikipedia, amazon, youtube, google ou github. TOUJOURS utiliser cet outil en premier pour toute recherche sur un site !",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "site": { "type": "STRING", "description": "Un parmi: wikipedia, amazon, youtube, google, github." },
-                        "query": { "type": "STRING", "description": "Mots-clés de recherche (ex: \"DualSense\", \"Squeezie\", \"Alan Turing\")." },
-                        "browser": { "type": "STRING", "description": "Navigateur optionnel (laisser vide pour utiliser l'onglet actif)." }
-                    },
-                    "required": ["site", "query"]
-                }
-            },
-            {
-                "name": "open_url",
-                "description": "Ouvre directement une URL web (ex: YouTube, recherche YouTube/Google, GitHub) dans Safari, Google Chrome ou le navigateur par défaut. Ultra rapide, à privilégier pour tout site web.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "url": { "type": "STRING", "description": "URL complète commençant par https:// (ex: https://www.youtube.com/results?search_query=Squeezie)." },
-                        "browser": { "type": "STRING", "description": "Navigateur souhaité (ex: Safari, Google Chrome). Optionnel." }
-                    },
-                    "required": ["url"]
-                }
-            },
-            {
-                "name": "get_ui_tree",
-                "description": "Lit l'arbre d'accessibilité compact de la fenêtre active (cible directement la page web AXWebArea dans un navigateur, sans capture d'écran). Passe filter=\"...\" pour trouver directement un bouton ou lien précis en ~25 tokens.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "filter": { "type": "STRING", "description": "Mot-clé optionnel pour filtrer les éléments par texte (ex: \"Ajouter au panier\", \"Squeezie\", \"Enregistrer\")." }
-                    }
-                }
-            },
-            {
-                "name": "scroll",
-                "description": "Fait défiler la fenêtre active vers le bas ou le haut pour révéler des boutons hors écran.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "direction": { "type": "STRING", "description": "\"down\" ou \"up\"." },
-                        "amount": { "type": "INTEGER", "description": "Nombre de crans (défaut 6)." }
-                    },
-                    "required": ["direction"]
-                }
-            },
-            {
-                "name": "click_element",
-                "description": "Déplace le curseur IA visible sur un élément repéré par get_ui_tree et clique dessus.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "id": { "type": "INTEGER", "description": "ID numérique de l'élément issu de get_ui_tree." },
-                        "double_click": { "type": "BOOLEAN", "description": "Effectuer un double clic." }
-                    },
-                    "required": ["id"]
-                }
-            },
-            {
-                "name": "type_text",
-                "description": "Tape du texte au clavier dans le champ actif (ou clique d'abord sur l'élément id si fourni).",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "text": { "type": "STRING", "description": "Texte exact à taper." },
-                        "id": { "type": "INTEGER", "description": "ID optionnel du champ où cliquer avant de taper." },
-                        "submit": { "type": "BOOLEAN", "description": "Appuyer sur Entrée après la saisie." }
-                    },
-                    "required": ["text"]
-                }
-            },
-            {
-                "name": "press_hotkey",
-                "description": "Exécute un raccourci clavier (ex: [\"command\", \"f\"] pour rechercher dans Finder, [\"command\", \"n\"], [\"return\"]).",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "keys": {
-                            "type": "ARRAY",
-                            "items": { "type": "STRING" },
-                            "description": "Liste des touches du raccourci."
-                        }
-                    },
-                    "required": ["keys"]
-                }
-            },
-            {
-                "name": "wait_ms",
-                "description": "Attend un court instant en millisecondes le temps qu'une fenêtre s'ouvre.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "ms": { "type": "INTEGER", "description": "Durée en ms (max 5000)." }
-                    },
-                    "required": ["ms"]
-                }
-            },
-            {
-                "name": "batch_actions",
-                "description": "Exécute une séquence d'actions en UN SEUL tour pour aller 3x plus vite et consommer moins de tokens.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "actions": {
-                            "type": "ARRAY",
-                            "items": {
-                                "type": "OBJECT",
-                                "properties": {
-                                    "tool": { "type": "STRING", "description": "Nom de l'outil: launch_app, press_hotkey, type_text, click_element, wait_ms" },
-                                    "args": { "type": "OBJECT", "description": "Arguments JSON de l'outil" }
-                                },
-                                "required": ["tool", "args"]
-                            }
-                        }
-                    },
-                    "required": ["actions"]
-                }
-            },
-            {
-                "name": "manage_desktop",
-                "description": "Crée, liste, bascule ou ferme un bureau virtuel dédié de l'IA (disponible nativement sur Windows).",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "action": { "type": "STRING", "description": "Un parmi: create, list, switch, close." },
-                        "desktop_id": { "type": "STRING", "description": "ID du bureau cible (optionnel pour create/list)." }
-                    },
-                    "required": ["action"]
-                }
-            }
-        ]
-    }])
-}
-
-fn post_gemini_with_retry(url: &str, api_key: &str, body: &Value) -> Result<Value, String> {
-    let agent = http_agent();
-    for attempt in 0..2 {
-        match agent
-            .post(url)
-            .set("x-goog-api-key", api_key)
-            .set("Content-Type", "application/json")
-            .send_json(body.clone())
-        {
-            Ok(resp) => {
-                return resp
-                    .into_json()
-                    .map_err(|e| format!("JSON Gemini invalide: {e}"));
-            }
-            Err(ureq::Error::Status(code, resp)) => {
-                let detail = resp.into_string().unwrap_or_default();
-                if (code == 429 || code == 503) && attempt == 0 {
-                    std::thread::sleep(Duration::from_millis(1200));
-                    continue;
-                }
-                let msg = serde_json::from_str::<Value>(&detail)
-                    .ok()
-                    .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(String::from))
-                    .unwrap_or_else(|| format!("HTTP {code}"));
-                return Err(format!("Gemini API ({code}) : {msg}"));
-            }
-            Err(e) => return Err(format!("Erreur réseau Gemini API : {e}")),
-        }
-    }
-    Err("Gemini API indisponible".into())
 }
 
 fn call_gemini_agent_loop(
@@ -298,23 +696,7 @@ fn call_gemini_agent_loop(
     let tools = gemini_tool_declarations();
     let bridge_live = browser.is_connected();
     let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
-
-    let os_hint = if cfg!(target_os = "windows") {
-        "OS actuel : Windows (raccourcis avec Ctrl, apps natives : notepad, calc, explorer, msedge, chrome, bureau virtuel via manage_desktop)."
-    } else {
-        "OS actuel : macOS (raccourcis avec command, apps natives : Finder, TextEdit, Notes, Safari, Calculator)."
-    };
-
-    let system_instruction = format!(
-        "{}\n\n{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour TOUTE recherche sur Wikipédia, Amazon, YouTube, Google ou GitHub, commence TOUJOURS par `open_search(site, query)` (n'invente JAMAIS une URL produit/article de mémoire !).\n2) Ne fais JAMAIS d'action dangereuse : aucun achat, paiement, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n3) Après `open_search`, attends 1200 ms puis appelle `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir un article Wikipédia, une vidéo ou un produit.\n4) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.",
-        req.system_prompt,
-        os_hint,
-        if bridge_live {
-            "CONNECTÉE (DOM 5 ms actif — utilise get_ui_tree + click_element)"
-        } else {
-            "NON CONNECTÉE (privilégie open_search sans boucler sur get_ui_tree)"
-        }
-    );
+    let system_instruction = build_system_instruction(&req.system_prompt, bridge_live);
 
     let mut contents: Vec<Value> = vec![json!({
         "role": "user",
@@ -332,7 +714,7 @@ fn call_gemini_agent_loop(
     emit_debug_log(
         &app,
         "INFO",
-        &format!("Prompt démarré ({}, max {} tours)", req.model, max_turns),
+        &format!("Prompt Gemini démarré ({}, max {} tours)", req.model, max_turns),
     );
 
     for turn in 0..max_turns {
@@ -342,8 +724,16 @@ fn call_gemini_agent_loop(
             break;
         }
 
-        let _ = app.emit_to("main", "agent-status", format!("Recherche · tour {}/{}", turn + 1, max_turns));
-        emit_debug_log(&app, "API", &format!("Appel Gemini tour {}/{}...", turn + 1, max_turns));
+        let _ = app.emit_to(
+            "main",
+            "agent-status",
+            format!("Recherche · tour {}/{}", turn + 1, max_turns),
+        );
+        emit_debug_log(
+            &app,
+            "API",
+            &format!("Appel Gemini tour {}/{}...", turn + 1, max_turns),
+        );
         let api_start = Instant::now();
 
         let body = json!({
@@ -360,18 +750,24 @@ fn call_gemini_agent_loop(
         });
 
         api_calls += 1;
-        let val = match post_gemini_with_retry(&url, req.api_key.trim(), &body) {
+        let val = match post_json_with_retry(
+            "Gemini API",
+            &url,
+            &[("x-goog-api-key", req.api_key.trim())],
+            &body,
+        ) {
             Ok(v) => v,
             Err(err) => {
-                emit_debug_log(&app, "ERROR", &err);
+                let msg = err.into_string();
+                emit_debug_log(&app, "ERROR", &msg);
                 if !traces.is_empty() {
                     final_text = format!(
-                        "Actions exécutées ({} étape(s)). Note : {err}",
+                        "Actions exécutées ({} étape(s)). Note : {msg}",
                         traces.len()
                     );
                     break;
                 }
-                return Err(err);
+                return Err(msg);
             }
         };
 
@@ -403,15 +799,23 @@ fn call_gemini_agent_loop(
             .cloned()
             .unwrap_or_default();
 
-        let mut function_calls: Vec<(String, Value)> = Vec::new();
+        let mut pending_calls: Vec<PendingToolCall> = Vec::new();
         let mut text_chunks: Vec<String> = Vec::new();
 
-        for part in &parts {
+        for (idx, part) in parts.iter().enumerate() {
             if let Some(fc) = part.get("functionCall") {
-                let name = fc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                let name = fc
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let args = parse_tool_arguments(fc.get("args"));
                 if !name.is_empty() {
-                    function_calls.push((name, args));
+                    pending_calls.push(PendingToolCall {
+                        id: format!("gemini_{turn}_{idx}"),
+                        name,
+                        args,
+                    });
                 }
             }
             if let Some(txt) = part.get("text").and_then(Value::as_str) {
@@ -424,99 +828,38 @@ fn call_gemini_agent_loop(
         // Echo exact model content (preserves Gemini 3.x thoughtSignature!)
         contents.push(model_content);
 
-        if function_calls.is_empty() {
+        if pending_calls.is_empty() {
             final_text = text_chunks.join("\n");
             emit_debug_log(&app, "DONE", "Tâche terminée sans nouvel appel d'outil");
             break;
         }
 
-        let turn_sig = serde_json::to_string(&function_calls).unwrap_or_default();
-        if turn_sig == last_call_sig {
-            repeat_count += 1;
-            emit_debug_log(
-                &app,
-                "WARN",
-                &format!("Répétition détectée ({repeat_count}x) sur le même appel — protection anti-boucle"),
-            );
-            if repeat_count >= 2 {
-                final_text = "Boucle répétitive détectée et stoppée automatiquement (voir les logs dans Activité).".to_string();
-                break;
-            }
-        } else {
-            last_call_sig = turn_sig;
-            repeat_count = 0;
+        if check_anti_loop(&app, &pending_calls, &mut last_call_sig, &mut repeat_count) {
+            final_text = "Boucle répétitive détectée et stoppée automatiquement (voir les logs dans Activité).".to_string();
+            break;
         }
 
-        let mut has_new_tree = false;
-        let mut response_parts: Vec<Value> = Vec::new();
-        for (tool_name, tool_args) in function_calls {
-            if tool_name == "get_ui_tree" {
-                has_new_tree = true;
-            }
-            let _ = app.emit_to("main", "agent-status", format!("Exécution · {tool_name}"));
-            emit_debug_log(
-                &app,
-                "TOOL",
-                &format!("{}({})", tool_name, tool_args.to_string().chars().take(120).collect::<String>()),
-            );
-            let tool_start = Instant::now();
-            let result = executor.execute_tool(&tool_name, &tool_args);
-            let tool_ms = tool_start.elapsed().as_millis();
-
-            let (ok, mut output_str) = match result {
-                Ok(out) => {
-                    let preview: String = out.lines().take(2).collect::<Vec<_>>().join(" | ").chars().take(140).collect();
-                    emit_debug_log(&app, "OK", &format!("{tool_name} terminé en {tool_ms} ms → {preview}"));
-                    (true, out)
-                }
-                Err(err) => {
-                    emit_debug_log(&app, "ERROR", &format!("{tool_name} échoué ({tool_ms} ms) → {err}"));
-                    (false, err)
-                }
-            };
-
-            if repeat_count == 1 {
-                output_str.push_str("\n[ATTENTION ANTI-BOUCLE: Tu viens déjà d'appeler cet outil à l'identique. Choisis une autre action ou conclus directement.]");
-            }
-
-            let summary = format!(
-                "{} → {}",
-                tool_name,
-                output_str.lines().next().unwrap_or("").chars().take(60).collect::<String>()
-            );
-            let est_tok = ((output_str.chars().count() + 3) / 4).max(8) as u64;
-
-            traces.push(ExecutedTrace {
-                tool: tool_name.clone(),
-                summary: summary.clone(),
-                tokens: est_tok,
-            });
-
-            let _ = app.emit_to(
-                "main",
-                "agent-tool-executed",
-                json!({
-                    "tool": tool_name,
-                    "summary": summary,
-                    "tokens": est_tok,
-                    "ok": ok
-                }),
-            );
-
-            response_parts.push(json!({
-                "functionResponse": {
-                    "name": tool_name,
-                    "response": {
-                        "ok": ok,
-                        "result": output_str
-                    }
-                }
-            }));
-        }
+        let (results, has_new_tree) =
+            execute_tool_batch(&app, &mut executor, pending_calls, repeat_count, &mut traces);
 
         if has_new_tree {
-            prune_old_ui_trees(&mut contents);
+            prune_old_ui_trees_gemini(&mut contents);
         }
+
+        let response_parts: Vec<Value> = results
+            .into_iter()
+            .map(|r| {
+                json!({
+                    "functionResponse": {
+                        "name": r.name,
+                        "response": {
+                            "ok": r.ok,
+                            "result": r.output
+                        }
+                    }
+                })
+            })
+            .collect();
 
         contents.push(json!({
             "role": "user",
@@ -524,168 +867,690 @@ fn call_gemini_agent_loop(
         }));
     }
 
-    if final_text.trim().is_empty() {
-        final_text = if traces.is_empty() {
-            "Aucune action exécutée.".to_string()
-        } else {
-            format!("Terminé ({} action(s) exécutée(s) sur ton bureau).", traces.len())
-        };
-    }
-
-    Ok(AiPromptResponse {
-        text: final_text,
-        input_tokens: total_in,
-        output_tokens: total_out,
-        total_tokens: total_in + total_out,
-        api_calls,
-        traces,
-    })
+    Ok(finalize_agent_response(
+        final_text, total_in, total_out, api_calls, traces,
+    ))
 }
 
-fn call_claude(req: AiPromptRequest) -> Result<AiPromptResponse, String> {
+fn call_claude_agent_loop(
+    app: AppHandle,
+    stop_flag: Arc<AtomicBool>,
+    browser: BrowserBridge,
+    req: AiPromptRequest,
+) -> Result<AiPromptResponse, String> {
     if req.api_key.trim().is_empty() {
         return Err("Clé API Anthropic Claude manquante".into());
     }
-    let body = json!({
-        "model": req.model,
-        "max_tokens": 1024,
-        "system": req.system_prompt,
-        "messages": [{ "role": "user", "content": req.prompt }]
-    });
 
-    let resp = http_agent()
-        .post("https://api.anthropic.com/v1/messages")
-        .set("x-api-key", req.api_key.trim())
-        .set("anthropic-version", "2023-06-01")
-        .set("Content-Type", "application/json")
-        .send_json(body)
-        .map_err(|e| format!("Erreur Claude API: {e}"))?;
+    let url = "https://api.anthropic.com/v1/messages";
+    let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
+    let tools = claude_tool_declarations();
+    let bridge_live = browser.is_connected();
+    let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
+    let system_instruction = build_system_instruction(&req.system_prompt, bridge_live);
 
-    let val: Value = resp
-        .into_json()
-        .map_err(|e| format!("JSON Claude invalide: {e}"))?;
-    let text = val
-        .pointer("/content/0/text")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let input_tokens = val
-        .pointer("/usage/input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let output_tokens = val
-        .pointer("/usage/output_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let mut messages: Vec<Value> = vec![json!({
+        "role": "user",
+        "content": req.prompt
+    })];
+    let mut ui_tree_tool_ids: HashSet<String> = HashSet::new();
 
-    Ok(AiPromptResponse {
-        text,
-        input_tokens,
-        output_tokens,
-        total_tokens: input_tokens + output_tokens,
-        api_calls: 1,
-        traces: Vec::new(),
-    })
+    let mut total_in: u64 = 0;
+    let mut total_out: u64 = 0;
+    let mut api_calls: u64 = 0;
+    let mut traces: Vec<ExecutedTrace> = Vec::new();
+    let mut final_text = String::new();
+    let mut last_call_sig = String::new();
+    let mut repeat_count: usize = 0;
+
+    emit_debug_log(
+        &app,
+        "INFO",
+        &format!("Prompt Claude démarré ({}, max {} tours)", req.model, max_turns),
+    );
+
+    for turn in 0..max_turns {
+        if executor.is_stopped() {
+            emit_debug_log(&app, "WARN", "Arrêt d'urgence reçu — boucle interrompue");
+            final_text = "Exécution stoppée par arrêt d'urgence.".to_string();
+            break;
+        }
+
+        let _ = app.emit_to(
+            "main",
+            "agent-status",
+            format!("Recherche · tour {}/{}", turn + 1, max_turns),
+        );
+        emit_debug_log(
+            &app,
+            "API",
+            &format!("Appel Claude tour {}/{}...", turn + 1, max_turns),
+        );
+        let api_start = Instant::now();
+
+        let body = json!({
+            "model": req.model,
+            "max_tokens": 1536,
+            "system": system_instruction,
+            "tools": tools,
+            "messages": messages
+        });
+
+        api_calls += 1;
+        let val = match post_json_with_retry(
+            "Claude API",
+            url,
+            &[
+                ("x-api-key", req.api_key.trim()),
+                ("anthropic-version", "2023-06-01"),
+            ],
+            &body,
+        ) {
+            Ok(v) => v,
+            Err(err) => {
+                let msg = err.into_string();
+                emit_debug_log(&app, "ERROR", &msg);
+                if !traces.is_empty() {
+                    final_text = format!(
+                        "Actions exécutées ({} étape(s)). Note : {msg}",
+                        traces.len()
+                    );
+                    break;
+                }
+                return Err(msg);
+            }
+        };
+
+        let api_ms = api_start.elapsed().as_millis();
+        let turn_in = val
+            .pointer("/usage/input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let turn_out = val
+            .pointer("/usage/output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        total_in += turn_in;
+        total_out += turn_out;
+        emit_debug_log(
+            &app,
+            "API",
+            &format!("Réponse Claude en {api_ms} ms (in={turn_in}, out={turn_out} tok)"),
+        );
+
+        let content_blocks = val
+            .get("content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut pending_calls: Vec<PendingToolCall> = Vec::new();
+        let mut text_chunks: Vec<String> = Vec::new();
+
+        for (idx, block) in content_blocks.iter().enumerate() {
+            match block.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    let id = block
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("claude_{turn}_{idx}"));
+                    let name = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let args = parse_tool_arguments(block.get("input"));
+                    if !name.is_empty() {
+                        pending_calls.push(PendingToolCall { id, name, args });
+                    }
+                }
+                Some("text") => {
+                    if let Some(txt) = block.get("text").and_then(Value::as_str) {
+                        if !txt.trim().is_empty() {
+                            text_chunks.push(txt.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        messages.push(json!({
+            "role": "assistant",
+            "content": content_blocks
+        }));
+
+        if pending_calls.is_empty() {
+            final_text = text_chunks.join("\n");
+            emit_debug_log(&app, "DONE", "Tâche Claude terminée sans nouvel appel d'outil");
+            break;
+        }
+
+        if check_anti_loop(&app, &pending_calls, &mut last_call_sig, &mut repeat_count) {
+            final_text = "Boucle répétitive détectée et stoppée automatiquement (voir les logs dans Activité).".to_string();
+            break;
+        }
+
+        let (results, has_new_tree) =
+            execute_tool_batch(&app, &mut executor, pending_calls, repeat_count, &mut traces);
+
+        if has_new_tree {
+            prune_old_ui_trees_claude(&mut messages, &ui_tree_tool_ids);
+        }
+
+        let mut tool_result_blocks: Vec<Value> = Vec::with_capacity(results.len());
+        for r in results {
+            if r.name == "get_ui_tree" {
+                ui_tree_tool_ids.insert(r.id.clone());
+            }
+            tool_result_blocks.push(json!({
+                "type": "tool_result",
+                "tool_use_id": r.id,
+                "content": r.output,
+                "is_error": !r.ok
+            }));
+        }
+
+        messages.push(json!({
+            "role": "user",
+            "content": tool_result_blocks
+        }));
+    }
+
+    Ok(finalize_agent_response(
+        final_text, total_in, total_out, api_calls, traces,
+    ))
 }
 
-fn call_openai_compatible(
+fn call_openai_agent_loop(
+    app: AppHandle,
+    stop_flag: Arc<AtomicBool>,
+    browser: BrowserBridge,
     req: AiPromptRequest,
     default_url: &str,
+    provider_label: &str,
 ) -> Result<AiPromptResponse, String> {
     if req.api_key.trim().is_empty() {
-        return Err(format!("Clé API {} manquante", req.provider));
+        return Err(format!("Clé API {provider_label} manquante"));
     }
+
     let url = req
         .base_url
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(default_url);
-
-    let body = json!({
-        "model": req.model,
-        "messages": [
-            { "role": "system", "content": req.system_prompt },
-            { "role": "user", "content": req.prompt }
-        ]
-    });
-
-    let resp = http_agent()
-        .post(url)
-        .set("Authorization", &format!("Bearer {}", req.api_key.trim()))
-        .set("Content-Type", "application/json")
-        .send_json(body)
-        .map_err(|e| format!("Erreur API {}: {e}", req.provider))?;
-
-    let val: Value = resp
-        .into_json()
-        .map_err(|e| format!("JSON invalide: {e}"))?;
-    let text = val
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .unwrap_or("")
+        .unwrap_or(default_url)
         .to_string();
-    let input_tokens = val
-        .pointer("/usage/prompt_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let output_tokens = val
-        .pointer("/usage/completion_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let total_tokens = val
-        .pointer("/usage/total_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(input_tokens + output_tokens);
+    let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
+    let tools = openai_tool_declarations();
+    let bridge_live = browser.is_connected();
+    let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
+    let system_instruction = build_system_instruction(&req.system_prompt, bridge_live);
+    let auth_header = format!("Bearer {}", req.api_key.trim());
 
-    Ok(AiPromptResponse {
-        text,
-        input_tokens,
-        output_tokens,
-        total_tokens,
-        api_calls: 1,
-        traces: Vec::new(),
-    })
+    let mut messages: Vec<Value> = vec![
+        json!({ "role": "system", "content": system_instruction }),
+        json!({ "role": "user", "content": req.prompt }),
+    ];
+
+    let mut total_in: u64 = 0;
+    let mut total_out: u64 = 0;
+    let mut api_calls: u64 = 0;
+    let mut traces: Vec<ExecutedTrace> = Vec::new();
+    let mut final_text = String::new();
+    let mut last_call_sig = String::new();
+    let mut repeat_count: usize = 0;
+    let mut send_tools = true;
+
+    emit_debug_log(
+        &app,
+        "INFO",
+        &format!(
+            "Prompt {provider_label} démarré ({}, max {} tours)",
+            req.model, max_turns
+        ),
+    );
+
+    for turn in 0..max_turns {
+        if executor.is_stopped() {
+            emit_debug_log(&app, "WARN", "Arrêt d'urgence reçu — boucle interrompue");
+            final_text = "Exécution stoppée par arrêt d'urgence.".to_string();
+            break;
+        }
+
+        let _ = app.emit_to(
+            "main",
+            "agent-status",
+            format!("Recherche · tour {}/{}", turn + 1, max_turns),
+        );
+        emit_debug_log(
+            &app,
+            "API",
+            &format!("Appel {provider_label} tour {}/{}...", turn + 1, max_turns),
+        );
+        let api_start = Instant::now();
+
+        let body = if send_tools {
+            json!({
+                "model": req.model,
+                "messages": messages,
+                "tools": tools,
+                "tool_choice": "auto"
+            })
+        } else {
+            json!({
+                "model": req.model,
+                "messages": messages
+            })
+        };
+
+        api_calls += 1;
+        let val = match post_json_with_retry(
+            provider_label,
+            &url,
+            &[("Authorization", auth_header.as_str())],
+            &body,
+        ) {
+            Ok(v) => v,
+            Err(err) if send_tools && err.looks_like_unsupported_tools() => {
+                emit_debug_log(
+                    &app,
+                    "WARN",
+                    &format!(
+                        "{} ne supporte pas le tool calling — bascule en mode texte seul",
+                        req.model
+                    ),
+                );
+                send_tools = false;
+                let fallback_body = json!({
+                    "model": req.model,
+                    "messages": messages
+                });
+                api_calls += 1;
+                post_json_with_retry(
+                    provider_label,
+                    &url,
+                    &[("Authorization", auth_header.as_str())],
+                    &fallback_body,
+                )
+                .map_err(HttpPostError::into_string)?
+            }
+            Err(err) => {
+                let msg = err.into_string();
+                emit_debug_log(&app, "ERROR", &msg);
+                if !traces.is_empty() {
+                    final_text = format!(
+                        "Actions exécutées ({} étape(s)). Note : {msg}",
+                        traces.len()
+                    );
+                    break;
+                }
+                return Err(msg);
+            }
+        };
+
+        let api_ms = api_start.elapsed().as_millis();
+        let turn_in = val
+            .pointer("/usage/prompt_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let turn_out = val
+            .pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        total_in += turn_in;
+        total_out += turn_out;
+        emit_debug_log(
+            &app,
+            "API",
+            &format!("Réponse {provider_label} en {api_ms} ms (in={turn_in}, out={turn_out} tok)"),
+        );
+
+        let Some(assistant_msg) = val.pointer("/choices/0/message").cloned() else {
+            emit_debug_log(
+                &app,
+                "WARN",
+                &format!("Aucun message renvoyé par {provider_label}"),
+            );
+            break;
+        };
+
+        let raw_tool_calls = assistant_msg
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut pending_calls: Vec<PendingToolCall> = Vec::new();
+        for (idx, tc) in raw_tool_calls.iter().enumerate() {
+            let id = tc
+                .get("id")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| format!("call_{turn}_{idx}"));
+            let name = tc
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let args = parse_tool_arguments(tc.pointer("/function/arguments"));
+            if !name.is_empty() {
+                pending_calls.push(PendingToolCall { id, name, args });
+            }
+        }
+
+        let assistant_text = assistant_msg
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        messages.push(assistant_msg);
+
+        if pending_calls.is_empty() {
+            final_text = assistant_text;
+            emit_debug_log(
+                &app,
+                "DONE",
+                &format!("Tâche {provider_label} terminée sans nouvel appel d'outil"),
+            );
+            break;
+        }
+
+        if check_anti_loop(&app, &pending_calls, &mut last_call_sig, &mut repeat_count) {
+            final_text = "Boucle répétitive détectée et stoppée automatiquement (voir les logs dans Activité).".to_string();
+            break;
+        }
+
+        let (results, has_new_tree) =
+            execute_tool_batch(&app, &mut executor, pending_calls, repeat_count, &mut traces);
+
+        if has_new_tree {
+            prune_old_ui_trees_openai(&mut messages);
+        }
+
+        for r in results {
+            let content = if r.ok {
+                r.output
+            } else {
+                format!("ERROR: {}", r.output)
+            };
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": r.id,
+                "name": r.name,
+                "content": content
+            }));
+        }
+    }
+
+    Ok(finalize_agent_response(
+        final_text, total_in, total_out, api_calls, traces,
+    ))
 }
 
-fn call_ollama(req: AiPromptRequest) -> Result<AiPromptResponse, String> {
+fn call_ollama_agent_loop(
+    app: AppHandle,
+    stop_flag: Arc<AtomicBool>,
+    browser: BrowserBridge,
+    req: AiPromptRequest,
+) -> Result<AiPromptResponse, String> {
     let base = req
         .base_url
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("http://127.0.0.1:11434");
     let url = format!("{}/api/chat", base.trim_end_matches('/'));
-    let body = json!({
-        "model": req.model,
-        "stream": false,
-        "messages": [
-            { "role": "system", "content": req.system_prompt },
-            { "role": "user", "content": req.prompt }
-        ]
-    });
+    let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
+    let tools = openai_tool_declarations();
+    let bridge_live = browser.is_connected();
+    let mut executor = DesktopExecutor::new(app.clone(), stop_flag, browser);
+    let system_instruction = build_system_instruction(&req.system_prompt, bridge_live);
 
-    let resp = http_agent()
-        .post(&url)
-        .set("Content-Type", "application/json")
-        .send_json(body)
-        .map_err(|e| format!("Ollama local injoignable ({url}): {e}"))?;
+    let mut messages: Vec<Value> = vec![
+        json!({ "role": "system", "content": system_instruction }),
+        json!({ "role": "user", "content": req.prompt }),
+    ];
 
-    let val: Value = resp
-        .into_json()
-        .map_err(|e| format!("JSON Ollama invalide: {e}"))?;
-    let text = val
-        .pointer("/message/content")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let input_tokens = val.get("prompt_eval_count").and_then(Value::as_u64).unwrap_or(0);
-    let output_tokens = val.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
+    let mut total_in: u64 = 0;
+    let mut total_out: u64 = 0;
+    let mut api_calls: u64 = 0;
+    let mut traces: Vec<ExecutedTrace> = Vec::new();
+    let mut final_text = String::new();
+    let mut last_call_sig = String::new();
+    let mut repeat_count: usize = 0;
+    let mut send_tools = true;
 
-    Ok(AiPromptResponse {
-        text,
-        input_tokens,
-        output_tokens,
-        total_tokens: input_tokens + output_tokens,
-        api_calls: 1,
-        traces: Vec::new(),
-    })
+    emit_debug_log(
+        &app,
+        "INFO",
+        &format!(
+            "Prompt Ollama local démarré ({}, max {} tours)",
+            req.model, max_turns
+        ),
+    );
+
+    for turn in 0..max_turns {
+        if executor.is_stopped() {
+            emit_debug_log(&app, "WARN", "Arrêt d'urgence reçu — boucle interrompue");
+            final_text = "Exécution stoppée par arrêt d'urgence.".to_string();
+            break;
+        }
+
+        let _ = app.emit_to(
+            "main",
+            "agent-status",
+            format!("Recherche · tour {}/{}", turn + 1, max_turns),
+        );
+        emit_debug_log(
+            &app,
+            "API",
+            &format!("Appel Ollama tour {}/{}...", turn + 1, max_turns),
+        );
+        let api_start = Instant::now();
+
+        let body = if send_tools {
+            json!({
+                "model": req.model,
+                "stream": false,
+                "messages": messages,
+                "tools": tools
+            })
+        } else {
+            json!({
+                "model": req.model,
+                "stream": false,
+                "messages": messages
+            })
+        };
+
+        api_calls += 1;
+        let val = match post_json_with_retry("Ollama", &url, &[], &body) {
+            Ok(v) => v,
+            Err(err) if send_tools && err.looks_like_unsupported_tools() => {
+                emit_debug_log(
+                    &app,
+                    "WARN",
+                    &format!(
+                        "Modèle Ollama '{}' sans support tools — bascule en mode texte seul",
+                        req.model
+                    ),
+                );
+                send_tools = false;
+                let fallback_body = json!({
+                    "model": req.model,
+                    "stream": false,
+                    "messages": messages
+                });
+                api_calls += 1;
+                post_json_with_retry("Ollama", &url, &[], &fallback_body)
+                    .map_err(HttpPostError::into_string)?
+            }
+            Err(err) => {
+                let msg = err.into_string();
+                emit_debug_log(&app, "ERROR", &msg);
+                if !traces.is_empty() {
+                    final_text = format!(
+                        "Actions exécutées ({} étape(s)). Note : {msg}",
+                        traces.len()
+                    );
+                    break;
+                }
+                return Err(format!("Ollama local injoignable ({url}) — {msg}"));
+            }
+        };
+
+        let api_ms = api_start.elapsed().as_millis();
+        let turn_in = val
+            .get("prompt_eval_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let turn_out = val.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
+        total_in += turn_in;
+        total_out += turn_out;
+        emit_debug_log(
+            &app,
+            "API",
+            &format!("Réponse Ollama en {api_ms} ms (in={turn_in}, out={turn_out} tok)"),
+        );
+
+        let Some(assistant_msg) = val.get("message").cloned() else {
+            emit_debug_log(&app, "WARN", "Aucun message renvoyé par Ollama");
+            break;
+        };
+
+        let raw_tool_calls = assistant_msg
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut pending_calls: Vec<PendingToolCall> = Vec::new();
+        for (idx, tc) in raw_tool_calls.iter().enumerate() {
+            let name = tc
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let args = parse_tool_arguments(tc.pointer("/function/arguments"));
+            if !name.is_empty() {
+                pending_calls.push(PendingToolCall {
+                    id: format!("ollama_{turn}_{idx}"),
+                    name,
+                    args,
+                });
+            }
+        }
+
+        let assistant_text = assistant_msg
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        messages.push(assistant_msg);
+
+        if pending_calls.is_empty() {
+            final_text = assistant_text;
+            emit_debug_log(&app, "DONE", "Tâche Ollama terminée sans nouvel appel d'outil");
+            break;
+        }
+
+        if check_anti_loop(&app, &pending_calls, &mut last_call_sig, &mut repeat_count) {
+            final_text = "Boucle répétitive détectée et stoppée automatiquement (voir les logs dans Activité).".to_string();
+            break;
+        }
+
+        let (results, has_new_tree) =
+            execute_tool_batch(&app, &mut executor, pending_calls, repeat_count, &mut traces);
+
+        if has_new_tree {
+            prune_old_ui_trees_openai(&mut messages);
+        }
+
+        for r in results {
+            let content = if r.ok {
+                r.output
+            } else {
+                format!("ERROR: {}", r.output)
+            };
+            messages.push(json!({
+                "role": "tool",
+                "tool_name": r.name,
+                "content": content
+            }));
+        }
+    }
+
+    Ok(finalize_agent_response(
+        final_text, total_in, total_out, api_calls, traces,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_tools_convert_cleanly_for_all_providers() {
+        let count = canonical_tools().len();
+        assert_eq!(count, 11);
+
+        let gemini = gemini_tool_declarations();
+        let g_decls = gemini[0]["functionDeclarations"].as_array().unwrap();
+        assert_eq!(g_decls.len(), count);
+        assert_eq!(g_decls[0]["parameters"]["type"], "OBJECT");
+        assert_eq!(g_decls[0]["parameters"]["properties"]["name"]["type"], "STRING");
+
+        let claude = claude_tool_declarations();
+        let c_decls = claude.as_array().unwrap();
+        assert_eq!(c_decls.len(), count);
+        assert_eq!(c_decls[0]["input_schema"]["type"], "object");
+
+        let openai = openai_tool_declarations();
+        let o_decls = openai.as_array().unwrap();
+        assert_eq!(o_decls.len(), count);
+        assert_eq!(o_decls[0]["type"], "function");
+        assert_eq!(o_decls[0]["function"]["parameters"]["type"], "object");
+    }
+
+    #[test]
+    fn parse_tool_arguments_handles_string_and_object() {
+        let from_str = parse_tool_arguments(Some(&json!("{\"site\":\"wikipedia\",\"query\":\"Turing\"}")));
+        assert_eq!(from_str["site"], "wikipedia");
+        assert_eq!(from_str["query"], "Turing");
+
+        let from_obj = parse_tool_arguments(Some(&json!({ "id": 4, "double_click": true })));
+        assert_eq!(from_obj["id"], 4);
+        assert_eq!(from_obj["double_click"], true);
+
+        let from_bad = parse_tool_arguments(Some(&json!("not-json")));
+        assert_eq!(from_bad, json!({}));
+    }
+
+    #[test]
+    fn pruning_compacts_only_ui_tree_turns_across_providers() {
+        let mut claude_msgs = vec![json!({
+            "role": "user",
+            "content": [
+                { "type": "tool_result", "tool_use_id": "t_tree", "content": "LONG TREE" },
+                { "type": "tool_result", "tool_use_id": "t_click", "content": "Clicked ok" }
+            ]
+        })];
+        let mut ids = HashSet::new();
+        ids.insert("t_tree".to_string());
+        prune_old_ui_trees_claude(&mut claude_msgs, &ids);
+        assert_eq!(claude_msgs[0]["content"][0]["content"], PRUNED_UI_TREE_NOTE);
+        assert_eq!(claude_msgs[0]["content"][1]["content"], "Clicked ok");
+
+        let mut openai_msgs = vec![
+            json!({ "role": "tool", "tool_call_id": "c1", "name": "get_ui_tree", "content": "BIG TREE" }),
+            json!({ "role": "tool", "tool_call_id": "c2", "name": "click_element", "content": "Clicked ok" }),
+            json!({ "role": "tool", "tool_name": "get_ui_tree", "content": "OLLAMA TREE" }),
+        ];
+        prune_old_ui_trees_openai(&mut openai_msgs);
+        assert_eq!(openai_msgs[0]["content"], PRUNED_UI_TREE_NOTE);
+        assert_eq!(openai_msgs[1]["content"], "Clicked ok");
+        assert_eq!(openai_msgs[2]["content"], PRUNED_UI_TREE_NOTE);
+    }
 }

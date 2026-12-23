@@ -97,7 +97,7 @@ flowchart TD
 
 ### File B — Drissa (`app/` + `extensions/`)
 
-- [ ] **B7 — Multi-IA Tool Calling Universel** (`feat/r2-b7-multi-ai-tools`)
+- [x] **B7 — Multi-IA Tool Calling Universel** (`feat/r2-b7-multi-ai-tools`)
   - Étendre la boucle d'exécution bureau de `app/src-tauri/src/ai.rs` (aujourd'hui uniquement Gemini) à **Anthropic Claude** (`tool_use`), **OpenAI / Codex / DeepSeek / Mistral / OpenRouter** (`tools` / `tool_calls`), et **Ollama local** (modèles supportant le tool calling).
   - Partager le même moteur de traces, comptage réel des tokens/appels API, pruning des anciens arbres UI et coupe-circuit anti-boucle pour tous les providers.
   - **Critère de fin :** le même prompt bureau fonctionne avec au moins 2 providers différents (ex. Gemini + OpenAI/Claude/Ollama).
