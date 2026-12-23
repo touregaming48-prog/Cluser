@@ -704,12 +704,16 @@ function submitPrompt(rawText: string): void {
   if (!text || sendingPrompt) return;
 
   const dict = t();
-  if (usageStore.hardStopOnLimit && totalTokensToday() >= usageStore.dailyTokenLimit) {
+  const model = getSelectedModel();
+  if (
+    model.provider !== "ollama" &&
+    usageStore.hardStopOnLimit &&
+    totalTokensToday() >= usageStore.dailyTokenLimit
+  ) {
     showToast(dict.prompt.quotaBlocked);
     return;
   }
 
-  const model = getSelectedModel();
   const now = Date.now();
   agentState = "ready";
   modelMenuOpen = false;
