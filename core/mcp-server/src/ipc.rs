@@ -40,6 +40,7 @@ pub struct IpcClient {
     connected: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     emergency_stopped: Arc<AtomicBool>,
+    emergency_return_pending: Arc<AtomicBool>,
     emergency_reason: Arc<Mutex<Option<String>>>,
     pending_permissions: PendingMap,
     session_grants: Arc<Mutex<HashSet<String>>>,
@@ -55,6 +56,7 @@ impl IpcClient {
             connected: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
             emergency_stopped: Arc::new(AtomicBool::new(false)),
+            emergency_return_pending: Arc::new(AtomicBool::new(false)),
             emergency_reason: Arc::new(Mutex::new(None)),
             pending_permissions: Arc::new(Mutex::new(HashMap::new())),
             session_grants: Arc::new(Mutex::new(HashSet::new())),
@@ -68,6 +70,7 @@ impl IpcClient {
         let connected = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let emergency_stopped = Arc::new(AtomicBool::new(false));
+        let emergency_return_pending = Arc::new(AtomicBool::new(false));
         let emergency_reason = Arc::new(Mutex::new(None));
         let pending_permissions: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let session_grants = Arc::new(Mutex::new(HashSet::new()));
@@ -79,6 +82,7 @@ impl IpcClient {
             connected: Arc::clone(&connected),
             paused: Arc::clone(&paused),
             emergency_stopped: Arc::clone(&emergency_stopped),
+            emergency_return_pending: Arc::clone(&emergency_return_pending),
             emergency_reason: Arc::clone(&emergency_reason),
             pending_permissions: Arc::clone(&pending_permissions),
             session_grants: Arc::clone(&session_grants),
@@ -95,6 +99,7 @@ impl IpcClient {
             connected,
             paused,
             emergency_stopped,
+            emergency_return_pending,
             emergency_reason,
             pending_permissions,
             session_grants,
@@ -113,6 +118,10 @@ impl IpcClient {
 
     pub fn is_emergency_stopped(&self) -> bool {
         self.emergency_stopped.load(Ordering::SeqCst)
+    }
+
+    pub fn take_emergency_desktop_return_pending(&self) -> bool {
+        self.emergency_return_pending.swap(false, Ordering::SeqCst)
     }
 
     pub fn check_execution_allowed(&self) -> Result<(), String> {
@@ -319,6 +328,7 @@ struct WorkerContext {
     connected: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     emergency_stopped: Arc<AtomicBool>,
+    emergency_return_pending: Arc<AtomicBool>,
     emergency_reason: Arc<Mutex<Option<String>>>,
     pending_permissions: PendingMap,
     session_grants: Arc<Mutex<HashSet<String>>>,
@@ -371,6 +381,7 @@ fn handle_app_command(val: &Value, ctx: &WorkerContext) {
                 *r = Some(reason);
             }
             ctx.emergency_stopped.store(true, Ordering::SeqCst);
+            ctx.emergency_return_pending.store(true, Ordering::SeqCst);
             if let Ok(mut grants) = ctx.session_grants.lock() {
                 grants.clear();
             }
@@ -381,6 +392,7 @@ fn handle_app_command(val: &Value, ctx: &WorkerContext) {
                 ctx.paused.store(p, Ordering::SeqCst);
                 if !p {
                     ctx.emergency_stopped.store(false, Ordering::SeqCst);
+                    ctx.emergency_return_pending.store(false, Ordering::SeqCst);
                     if let Ok(mut r) = ctx.emergency_reason.lock() {
                         *r = None;
                     }

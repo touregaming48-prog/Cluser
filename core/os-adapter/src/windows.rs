@@ -9,10 +9,12 @@
 //! - [x] A6 : opti navigateur Web (Chrome/Edge/Firefox/Brave) + capture de zone GDI ciblée (`capture_region`).
 //! - [x] A8 : multi-fenêtres (`list_windows`, `snapshot_window`) + durcissement multi-écrans DPI (`SendInput` fallback `SetCursorPos`, clamping `capture_region`).
 //! - [x] A9 : pilotes adaptatifs natifs Windows (détection processus/classe/titre + profils Navigateur, Explorateur, VS Code/Electron, Terminal, Bloc-notes/Office).
+//! - [x] A12 : bureau isolé & suivi des fenêtres/PIDs IA, retour automatique au bureau utilisateur sur `emergency_stop` et nettoyage propre en fin de session.
 
 use crate::{
-    encode_base64, format_desktop_list, DesktopAction, DesktopInfo, MouseButton, OsAdapter,
-    RegionCapture, ScrollDirection, WindowInfo, MAX_REGION_CAPTURE_DIM,
+    encode_base64, format_desktop_list, format_desktop_session_summary, DesktopAction, DesktopInfo,
+    DesktopSessionState, MouseButton, OsAdapter, RegionCapture, ScrollDirection, TrackedApp,
+    WindowInfo, MAX_REGION_CAPTURE_DIM,
 };
 use noname_protocol::{Rect, UiNode, UiRole, UiSnapshot};
 use std::collections::HashSet;
@@ -38,7 +40,8 @@ use windows::Win32::System::Registry::{
     RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::{
@@ -73,9 +76,95 @@ fn ensure_dpi_aware() {
 pub struct WindowsAdapter {
     automation: Option<IUIAutomation>,
     cache_request: Option<IUIAutomationCacheRequest>,
+    session: DesktopSessionState,
+}
+
+const STILL_ACTIVE: u32 = 259;
+const MAX_TRACKED_APPS: usize = 64;
+
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut exit_code: u32 = 0;
+    let alive =
+        unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok() && exit_code == STILL_ACTIVE;
+    let _ = unsafe { CloseHandle(handle) };
+    alive
+}
+
+pub(crate) fn record_tracked_app(
+    session: &mut DesktopSessionState,
+    pid: u32,
+    name: &str,
+    desktop_id: Option<String>,
+) {
+    session.tracked_apps.retain(|a| a.pid != pid);
+    if session.tracked_apps.len() >= MAX_TRACKED_APPS {
+        session.tracked_apps.remove(0);
+    }
+    session.tracked_apps.push(TrackedApp {
+        pid,
+        name: name.to_string(),
+        desktop_id,
+    });
+}
+
+pub(crate) fn plan_desktop_return(
+    desktops: &[DesktopInfo],
+    user_desktop_id: Option<&str>,
+) -> Option<(&'static str, usize)> {
+    let user_id = user_desktop_id?;
+    let user_idx = resolve_desktop_index(desktops, user_id)?;
+    let curr_idx = desktops.iter().position(|d| d.is_current).unwrap_or(0);
+    if curr_idx == user_idx {
+        None
+    } else if user_idx > curr_idx {
+        Some(("Right", user_idx - curr_idx))
+    } else {
+        Some(("Left", curr_idx - user_idx))
+    }
+}
+
+pub(crate) fn should_close_ai_desktop(
+    desktops: &[DesktopInfo],
+    user_desktop_id: Option<&str>,
+    ai_desktop_id: Option<&str>,
+) -> Option<usize> {
+    if desktops.len() <= 1 {
+        return None;
+    }
+    let ai_id = ai_desktop_id?;
+    let ai_idx = resolve_desktop_index(desktops, ai_id)?;
+    let user_idx = user_desktop_id.and_then(|u| resolve_desktop_index(desktops, u));
+    if user_idx == Some(ai_idx) {
+        return None;
+    }
+    Some(ai_idx)
 }
 
 impl WindowsAdapter {
+    fn step_desktop_by(&mut self, arrow: &str, steps: usize) -> Result<(), String> {
+        for i in 0..steps {
+            if i > 0 {
+                thread::sleep(Duration::from_millis(150));
+            }
+            self.press_hotkey(&["Win".into(), "Ctrl".into(), arrow.into()])?;
+        }
+        if steps > 0 {
+            thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    }
+
+    fn prune_exited_tracked_apps(&mut self) {
+        self.session
+            .tracked_apps
+            .retain(|a| is_process_alive(a.pid));
+    }
     /// Initialise COM + `IUIAutomation` une seule fois (paresseusement).
     fn automation(&mut self) -> Result<IUIAutomation, String> {
         if let Some(a) = &self.automation {
@@ -1485,7 +1574,14 @@ impl OsAdapter for WindowsAdapter {
         let mut last_err = String::new();
         for candidate in candidates {
             match std::process::Command::new(&candidate).args(args).spawn() {
-                Ok(_) => return Ok(()),
+                Ok(child) => {
+                    let current_desktop = list_windows_desktops()
+                        .into_iter()
+                        .find(|d| d.is_current)
+                        .map(|d| d.id);
+                    record_tracked_app(&mut self.session, child.id(), name.trim(), current_desktop);
+                    return Ok(());
+                }
                 Err(e) => last_err = e.to_string(),
             }
         }
@@ -1497,36 +1593,34 @@ impl OsAdapter for WindowsAdapter {
         action: DesktopAction,
         desktop_id: Option<&str>,
     ) -> Result<String, String> {
-        let step_to = |adapter: &mut WindowsAdapter,
-                       curr_idx: usize,
-                       target_idx: usize|
-         -> Result<(), String> {
-            if target_idx == curr_idx {
-                return Ok(());
-            }
-            let (arrow, steps) = if target_idx > curr_idx {
-                ("Right", target_idx - curr_idx)
-            } else {
-                ("Left", curr_idx - target_idx)
-            };
-            for i in 0..steps {
-                if i > 0 {
-                    thread::sleep(Duration::from_millis(150));
-                }
-                adapter.press_hotkey(&["Win".into(), "Ctrl".into(), arrow.into()])?;
-            }
-            thread::sleep(Duration::from_millis(200));
-            Ok(())
-        };
-
         match action {
-            DesktopAction::List => Ok(format_desktop_list(&list_windows_desktops())),
+            DesktopAction::List => {
+                self.prune_exited_tracked_apps();
+                Ok(format!(
+                    "{}{}",
+                    format_desktop_list(&list_windows_desktops()),
+                    format_desktop_session_summary(&self.session)
+                ))
+            }
             DesktopAction::Create => {
+                let before = list_windows_desktops();
+                if self.session.user_desktop_id.is_none() {
+                    self.session.user_desktop_id =
+                        before.iter().find(|d| d.is_current).map(|d| d.id.clone());
+                }
                 self.press_hotkey(&["Win".into(), "Ctrl".into(), "D".into()])?;
                 thread::sleep(Duration::from_millis(250));
+                let after = list_windows_desktops();
+                let created_id = after
+                    .iter()
+                    .find(|d| !before.iter().any(|b| b.id == d.id))
+                    .or_else(|| after.iter().find(|d| d.is_current))
+                    .map(|d| d.id.clone());
+                self.session.ai_desktop_id = created_id;
                 Ok(format!(
-                    "Created dedicated desktop\n{}",
-                    format_desktop_list(&list_windows_desktops())
+                    "Created dedicated desktop\n{}{}",
+                    format_desktop_list(&after),
+                    format_desktop_session_summary(&self.session)
                 ))
             }
             DesktopAction::Switch => {
@@ -1537,25 +1631,106 @@ impl OsAdapter for WindowsAdapter {
                 let target_idx = resolve_desktop_index(&desktops, target)
                     .ok_or_else(|| format!("Bureau Windows introuvable : '{target}'"))?;
                 let curr_idx = desktops.iter().position(|d| d.is_current).unwrap_or(0);
-                step_to(self, curr_idx, target_idx)?;
-                Ok(format_desktop_list(&list_windows_desktops()))
+                if self.session.user_desktop_id.is_none() {
+                    self.session.user_desktop_id = desktops.get(curr_idx).map(|d| d.id.clone());
+                }
+                if target_idx > curr_idx {
+                    self.step_desktop_by("Right", target_idx - curr_idx)?;
+                } else if curr_idx > target_idx {
+                    self.step_desktop_by("Left", curr_idx - target_idx)?;
+                }
+                Ok(format!(
+                    "{}{}",
+                    format_desktop_list(&list_windows_desktops()),
+                    format_desktop_session_summary(&self.session)
+                ))
             }
             DesktopAction::Close => {
                 let desktops = list_windows_desktops();
                 if desktops.len() <= 1 {
                     return Err("Impossible de fermer le dernier bureau Windows".into());
                 }
-                if let Some(target) = desktop_id {
-                    let target_idx = resolve_desktop_index(&desktops, target)
+                let curr_idx = desktops.iter().position(|d| d.is_current).unwrap_or(0);
+                let target_idx = if let Some(target) = desktop_id {
+                    let idx = resolve_desktop_index(&desktops, target)
                         .ok_or_else(|| format!("Bureau Windows introuvable : '{target}'"))?;
-                    let curr_idx = desktops.iter().position(|d| d.is_current).unwrap_or(0);
-                    step_to(self, curr_idx, target_idx)?;
+                    if idx > curr_idx {
+                        self.step_desktop_by("Right", idx - curr_idx)?;
+                    } else if curr_idx > idx {
+                        self.step_desktop_by("Left", curr_idx - idx)?;
+                    }
+                    idx
+                } else {
+                    curr_idx
+                };
+                let closed_id = desktops.get(target_idx).map(|d| d.id.clone());
+                self.press_hotkey(&["Win".into(), "Ctrl".into(), "F4".into()])?;
+                thread::sleep(Duration::from_millis(250));
+                if closed_id.is_some() && self.session.ai_desktop_id == closed_id {
+                    self.session.ai_desktop_id = None;
+                }
+                let _ = self.return_to_user_desktop();
+                Ok(format!(
+                    "{}{}",
+                    format_desktop_list(&list_windows_desktops()),
+                    format_desktop_session_summary(&self.session)
+                ))
+            }
+        }
+    }
+
+    fn desktop_session_state(&self) -> DesktopSessionState {
+        self.session.clone()
+    }
+
+    fn return_to_user_desktop(&mut self) -> Result<Option<String>, String> {
+        let user_id = match self.session.user_desktop_id.clone() {
+            Some(id) => id,
+            None => return Ok(None),
+        };
+        let desktops = list_windows_desktops();
+        if let Some((arrow, steps)) = plan_desktop_return(&desktops, Some(&user_id)) {
+            self.step_desktop_by(arrow, steps)?;
+            return Ok(Some(format!(
+                "Retour automatique sur le bureau utilisateur ({user_id})"
+            )));
+        }
+        Ok(None)
+    }
+
+    fn cleanup_desktop_session(&mut self, close_ai_desktop: bool) -> Result<String, String> {
+        self.prune_exited_tracked_apps();
+        let active_apps = self.session.tracked_apps.len();
+        let mut closed_ai = false;
+
+        if close_ai_desktop && active_apps == 0 {
+            let desktops = list_windows_desktops();
+            if let Some(ai_idx) = should_close_ai_desktop(
+                &desktops,
+                self.session.user_desktop_id.as_deref(),
+                self.session.ai_desktop_id.as_deref(),
+            ) {
+                let curr_idx = desktops.iter().position(|d| d.is_current).unwrap_or(0);
+                if ai_idx > curr_idx {
+                    self.step_desktop_by("Right", ai_idx - curr_idx)?;
+                } else if curr_idx > ai_idx {
+                    self.step_desktop_by("Left", curr_idx - ai_idx)?;
                 }
                 self.press_hotkey(&["Win".into(), "Ctrl".into(), "F4".into()])?;
                 thread::sleep(Duration::from_millis(250));
-                Ok(format_desktop_list(&list_windows_desktops()))
+                closed_ai = true;
             }
         }
+
+        self.session.ai_desktop_id = None;
+        self.session.tracked_apps.clear();
+        let returned = self.return_to_user_desktop()?;
+        self.session.user_desktop_id = None;
+
+        Ok(format!(
+            "Session bureau Windows nettoyée (apps_actives={active_apps}, ai_desktop_closed={closed_ai}, returned={})",
+            returned.is_some()
+        ))
     }
 
     fn capture_region(&mut self, region: Rect) -> Result<RegionCapture, String> {
@@ -2441,6 +2616,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn plan_desktop_return_computes_shortest_direction_and_skips_when_already_home() {
+        let desktops = vec![
+            DesktopInfo {
+                id: "desktop-1".into(),
+                index: 0,
+                name: "Bureau 1".into(),
+                is_current: false,
+            },
+            DesktopInfo {
+                id: "desktop-2".into(),
+                index: 1,
+                name: "Bureau IA".into(),
+                is_current: true,
+            },
+            DesktopInfo {
+                id: "desktop-3".into(),
+                index: 2,
+                name: "Bureau 3".into(),
+                is_current: false,
+            },
+        ];
+        assert_eq!(
+            plan_desktop_return(&desktops, Some("desktop-1")),
+            Some(("Left", 1))
+        );
+        assert_eq!(
+            plan_desktop_return(&desktops, Some("desktop-3")),
+            Some(("Right", 1))
+        );
+        assert_eq!(plan_desktop_return(&desktops, Some("desktop-2")), None);
+        assert_eq!(plan_desktop_return(&desktops, None), None);
+    }
+
+    #[test]
+    fn should_close_ai_desktop_protects_last_and_user_desktops() {
+        let single = vec![DesktopInfo {
+            id: "desktop-1".into(),
+            index: 0,
+            name: "Bureau 1".into(),
+            is_current: true,
+        }];
+        assert_eq!(
+            should_close_ai_desktop(&single, Some("desktop-1"), Some("desktop-1")),
+            None
+        );
+
+        let two = vec![
+            DesktopInfo {
+                id: "desktop-1".into(),
+                index: 0,
+                name: "Bureau 1".into(),
+                is_current: false,
+            },
+            DesktopInfo {
+                id: "desktop-2".into(),
+                index: 1,
+                name: "Bureau IA".into(),
+                is_current: true,
+            },
+        ];
+        assert_eq!(
+            should_close_ai_desktop(&two, Some("desktop-1"), Some("desktop-1")),
+            None
+        );
+        assert_eq!(
+            should_close_ai_desktop(&two, Some("desktop-1"), Some("desktop-2")),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn record_tracked_app_deduplicates_by_pid() {
+        let mut session = DesktopSessionState::default();
+        record_tracked_app(&mut session, 1234, "notepad", Some("desktop-2".into()));
+        record_tracked_app(&mut session, 1234, "notepad.exe", Some("desktop-2".into()));
+        assert_eq!(session.tracked_apps.len(), 1);
+        assert_eq!(session.tracked_apps[0].name, "notepad.exe");
     }
 
     #[test]
