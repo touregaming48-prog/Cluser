@@ -266,15 +266,18 @@ impl DesktopExecutor {
                 self.scroll(direction, amount)
             }
             "click_element" => {
-                let id = args
-                    .get("id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| "Paramètre manquant: id".to_string())? as u32;
+                let id = args.get("id").and_then(Value::as_u64).map(|v| v as u32);
+                let x = args.get("x").and_then(Value::as_f64);
+                let y = args.get("y").and_then(Value::as_f64);
+                let button = args
+                    .get("button")
+                    .and_then(Value::as_str)
+                    .unwrap_or("left");
                 let double_click = args
                     .get("double_click")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                self.click_element(id, double_click)
+                self.click_element(id, x, y, button, double_click)
             }
             "type_text" => {
                 let text = args
@@ -871,11 +874,12 @@ if (procs.length === 0) {
   const keepRoles = new Set([
     "AXButton", "AXTextField", "AXSearchField", "AXTextArea",
     "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTabButton",
-    "AXMenuButton", "AXLink", "AXComboBox", "AXHeading", "AXStaticText"
+    "AXMenuButton", "AXMenuItem", "AXLink", "AXComboBox", "AXHeading", "AXStaticText"
   ]);
 
   function shortRole(r) {
     if (r === "AXButton" || r === "AXMenuButton" || r === "AXPopUpButton") return "btn";
+    if (r === "AXMenuItem") return "menu";
     if (r === "AXTextField" || r === "AXSearchField" || r === "AXComboBox") return "input";
     if (r === "AXTextArea") return "edit";
     if (r === "AXCheckBox") return "chk";
@@ -965,6 +969,17 @@ if (procs.length === 0) {
   }
 
   try {
+    // 1) Si un menu contextuel (clic droit) est ouvert, le lire en priorité absolue !
+    let foundContextMenu = false;
+    try {
+      const topMenus = proc.menus();
+      for (let m = 0; m < topMenus.length; m++) {
+        const before = nodes.length;
+        walk(topMenus[m], 0);
+        if (nodes.length > before) foundContextMenu = true;
+      }
+    } catch (e) {}
+
     const wins = proc.windows();
     if (wins.length > 0) {
       const win = wins[0];
@@ -974,12 +989,23 @@ if (procs.length === 0) {
         const ws = win.size();
         winX = wp[0]; winY = wp[1]; winW = ws[0]; winH = ws[1];
       } catch (e) {}
-      const webArea = findWebArea(win, 0);
-      if (webArea) {
-        usedWebArea = true;
-        walk(webArea, 0);
-      } else {
-        walk(win, 0);
+      try {
+        const winMenus = win.menus();
+        for (let m = 0; m < winMenus.length; m++) {
+          const before = nodes.length;
+          walk(winMenus[m], 0);
+          if (nodes.length > before) foundContextMenu = true;
+        }
+      } catch (e) {}
+
+      if (!foundContextMenu) {
+        const webArea = findWebArea(win, 0);
+        if (webArea) {
+          usedWebArea = true;
+          walk(webArea, 0);
+        } else {
+          walk(win, 0);
+        }
       }
     }
   } catch (e) {}
@@ -1144,41 +1170,97 @@ if (procs.length === 0) {
         Err("scroll non supporté sur cet OS".into())
     }
 
-    fn click_element(&mut self, id: u32, double_click: bool) -> Result<String, String> {
-        if self.last_tree_from_browser && self.browser.is_connected() {
-            let res = self.browser.call("click", json!({ "id": id }))?;
-            let clicked = res.get("clicked").and_then(Value::as_str).unwrap_or("élément");
-            if let Some(b) = res.get("bounds").cloned().and_then(|v| serde_json::from_value::<UiRect>(v).ok()) {
-                let cx = b.x + b.w / 2.0;
-                let cy = b.y + b.h / 2.0;
-                self.show_cursor(cx, cy, &format!("Clic DOM · {clicked}"), Some(b));
-                thread::sleep(Duration::from_millis(340));
-                self.pulse_click(cx, cy, double_click);
+    fn click_element(
+        &mut self,
+        id: Option<u32>,
+        x: Option<f64>,
+        y: Option<f64>,
+        button: &str,
+        double_click: bool,
+    ) -> Result<String, String> {
+        let btn = match button.trim().to_lowercase().as_str() {
+            "right" => "right",
+            "middle" => "middle",
+            _ => "left",
+        };
+
+        // Pour un clic gauche sur un élément DOM déjà lu via Browser Bridge : clic DOM + curseur en arc
+        if btn == "left" && self.last_tree_from_browser && self.browser.is_connected() {
+            if let Some(elem_id) = id {
+                let res = self.browser.call("click", json!({ "id": elem_id }))?;
+                let clicked = res.get("clicked").and_then(Value::as_str).unwrap_or("élément");
+                if let Some(b) = res
+                    .get("bounds")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<UiRect>(v).ok())
+                {
+                    let cx = b.x + b.w / 2.0;
+                    let cy = b.y + b.h / 2.0;
+                    self.show_cursor(cx, cy, &format!("Clic DOM · {clicked}"), Some(b));
+                    thread::sleep(Duration::from_millis(340));
+                    self.pulse_click(cx, cy, double_click);
+                }
+                thread::sleep(Duration::from_millis(320));
+                return Ok(format!("Clic DOM effectué sur [{elem_id}] \"{clicked}\""));
             }
-            thread::sleep(Duration::from_millis(320));
-            return Ok(format!("Clic DOM effectué sur [{id}] \"{clicked}\""));
         }
 
-        let node = self
-            .last_nodes
-            .iter()
-            .find(|n| n.id == id)
-            .cloned()
-            .ok_or_else(|| format!("Élément [{id}] introuvable (appelle get_ui_tree d'abord)"))?;
+        // Sinon (clic droit / milieu, élément natif, menu contextuel ou clic à coordonnées directes) :
+        let node = if let Some(elem_id) = id {
+            self.last_nodes
+                .iter()
+                .find(|n| n.id == elem_id)
+                .cloned()
+                .ok_or_else(|| format!("Élément [{elem_id}] introuvable (appelle get_ui_tree d'abord)"))?
+        } else {
+            let cx = x.unwrap_or(640.0);
+            let cy = y.unwrap_or(380.0);
+            CachedNode {
+                id: 0,
+                role: "point".to_string(),
+                name: if btn == "right" { "Zone active".to_string() } else { "Point".to_string() },
+                value: None,
+                bounds: UiRect {
+                    x: cx - 12.0,
+                    y: cy - 12.0,
+                    w: 24.0,
+                    h: 24.0,
+                },
+            }
+        };
 
-        self.click_node_native(&node, double_click)
+        let res = self.click_node_native(&node, btn, double_click)?;
+
+        // Après un clic droit, un menu contextuel natif OS s'ouvre : forcer le prochain get_ui_tree
+        // à lire le menu natif (ex: "Actualiser", "Recharger", "Copier") plutôt que le DOM dessous !
+        if btn == "right" {
+            self.last_tree_from_browser = false;
+            self.prefer_browser_dom = false;
+            thread::sleep(Duration::from_millis(260));
+        }
+        Ok(res)
     }
 
     #[cfg(target_os = "macos")]
-    fn click_node_native(&mut self, node: &CachedNode, double_click: bool) -> Result<String, String> {
+    fn click_node_native(
+        &mut self,
+        node: &CachedNode,
+        button: &str,
+        double_click: bool,
+    ) -> Result<String, String> {
         let cx = node.bounds.x + node.bounds.w / 2.0;
         let cy = node.bounds.y + node.bounds.h / 2.0;
+        let verb = match button {
+            "right" => "Clic droit",
+            "middle" => "Clic milieu",
+            _ => "Clic",
+        };
 
         self.show_cursor(
             cx,
             cy,
-            &format!("Clic · {}", if node.name.is_empty() { &node.role } else { &node.name }),
-            Some(node.bounds.clone()),
+            &format!("{verb} · {}", if node.name.is_empty() { &node.role } else { &node.name }),
+            if node.id > 0 { Some(node.bounds.clone()) } else { None },
         );
         thread::sleep(Duration::from_millis(360));
         if self.is_stopped() {
@@ -1186,17 +1268,22 @@ if (procs.length === 0) {
         }
 
         self.pulse_click(cx, cy, double_click);
-        macos_cg::click_at(cx, cy, double_click);
+        macos_cg::click_at(cx, cy, button, double_click);
         thread::sleep(Duration::from_millis(90));
 
         Ok(format!(
-            "Clic effectué sur [{}] \"{}\" à ({:.0}, {:.0})",
+            "{verb} effectué sur [{}] \"{}\" à ({:.0}, {:.0})",
             node.id, node.name, cx, cy
         ))
     }
 
     #[cfg(target_os = "windows")]
-    fn click_node_native(&mut self, node: &CachedNode, double_click: bool) -> Result<String, String> {
+    fn click_node_native(
+        &mut self,
+        node: &CachedNode,
+        button: &str,
+        double_click: bool,
+    ) -> Result<String, String> {
         use noname_os_adapter::{MouseButton, OsAdapter};
 
         let phys_x = node.bounds.x + node.bounds.w / 2.0;
@@ -1210,14 +1297,19 @@ if (procs.length === 0) {
             w: node.bounds.w / scale,
             h: node.bounds.h / scale,
         };
+        let (mouse_btn, verb) = match button {
+            "right" => (MouseButton::Right, "Clic droit"),
+            "middle" => (MouseButton::Middle, "Clic milieu"),
+            _ => (MouseButton::Left, "Clic"),
+        };
 
         self.show_cursor(
             log_x,
             log_y,
-            &format!("Clic · {}", if node.name.is_empty() { &node.role } else { &node.name }),
-            Some(log_bounds),
+            &format!("{verb} · {}", if node.name.is_empty() { &node.role } else { &node.name }),
+            if node.id > 0 { Some(log_bounds) } else { None },
         );
-        thread::sleep(Duration::from_millis(180));
+        thread::sleep(Duration::from_millis(340));
         if self.is_stopped() {
             return Err("Arrêt d'urgence".into());
         }
@@ -1226,19 +1318,24 @@ if (procs.length === 0) {
         self.win_adapter.click_point(
             phys_x.round() as i32,
             phys_y.round() as i32,
-            MouseButton::Left,
+            mouse_btn,
             double_click,
         )?;
         thread::sleep(Duration::from_millis(90));
 
         Ok(format!(
-            "Clic effectué sur [{}] \"{}\" à ({:.0}, {:.0})",
+            "{verb} effectué sur [{}] \"{}\" à ({:.0}, {:.0})",
             node.id, node.name, phys_x, phys_y
         ))
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    fn click_node_native(&mut self, node: &CachedNode, _double_click: bool) -> Result<String, String> {
+    fn click_node_native(
+        &mut self,
+        node: &CachedNode,
+        _button: &str,
+        _double_click: bool,
+    ) -> Result<String, String> {
         Err(format!("click_element({}) non supporté sur cet OS", node.id))
     }
 
@@ -1257,7 +1354,7 @@ if (procs.length === 0) {
                 thread::sleep(Duration::from_millis(240));
                 return Ok(format!("Texte saisi dans champ DOM [{target_id}] : \"{text}\" (submit={submit})"));
             }
-            let _ = self.click_element(target_id, false)?;
+            let _ = self.click_element(Some(target_id), None, None, "left", false)?;
         }
         self.show_cursor(520.0, 260.0, &format!("Clavier · {}", &text.chars().take(24).collect::<String>()), None);
         self.type_text_native(text, submit)
@@ -1389,8 +1486,14 @@ mod macos_cg {
 
     const CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
     const CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
+    const CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+    const CG_EVENT_RIGHT_MOUSE_UP: u32 = 4;
     const CG_EVENT_MOUSE_MOVED: u32 = 5;
+    const CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
+    const CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
     const CG_MOUSE_BUTTON_LEFT: u32 = 0;
+    const CG_MOUSE_BUTTON_RIGHT: u32 = 1;
+    const CG_MOUSE_BUTTON_CENTER: u32 = 2;
     const CG_HID_EVENT_TAP: u32 = 0;
     const CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
 
@@ -1427,7 +1530,7 @@ mod macos_cg {
         fn CFRelease(cf: *const c_void);
     }
 
-    pub fn click_at(x: f64, y: f64, double_click: bool) {
+    pub fn click_at(x: f64, y: f64, button: &str, double_click: bool) {
         use std::sync::Mutex;
         static LAST_POS: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 
@@ -1487,16 +1590,34 @@ mod macos_cg {
             }
             thread::sleep(Duration::from_millis(25));
 
-            let clicks = if double_click { 2 } else { 1 };
+            let (ev_down, ev_up, cg_btn) = match button {
+                "right" => (
+                    CG_EVENT_RIGHT_MOUSE_DOWN,
+                    CG_EVENT_RIGHT_MOUSE_UP,
+                    CG_MOUSE_BUTTON_RIGHT,
+                ),
+                "middle" => (
+                    CG_EVENT_OTHER_MOUSE_DOWN,
+                    CG_EVENT_OTHER_MOUSE_UP,
+                    CG_MOUSE_BUTTON_CENTER,
+                ),
+                _ => (
+                    CG_EVENT_LEFT_MOUSE_DOWN,
+                    CG_EVENT_LEFT_MOUSE_UP,
+                    CG_MOUSE_BUTTON_LEFT,
+                ),
+            };
+
+            let clicks = if double_click && button == "left" { 2 } else { 1 };
             for i in 1..=clicks {
-                let down = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_DOWN, pt, CG_MOUSE_BUTTON_LEFT);
-                let up = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_UP, pt, CG_MOUSE_BUTTON_LEFT);
+                let down = CGEventCreateMouseEvent(std::ptr::null(), ev_down, pt, cg_btn);
+                let up = CGEventCreateMouseEvent(std::ptr::null(), ev_up, pt, cg_btn);
                 if !down.is_null() {
                     CGEventSetIntegerValueField(down, CG_MOUSE_EVENT_CLICK_STATE, i);
                     CGEventPost(CG_HID_EVENT_TAP, down);
                     CFRelease(down);
                 }
-                thread::sleep(Duration::from_millis(25));
+                thread::sleep(Duration::from_millis(28));
                 if !up.is_null() {
                     CGEventSetIntegerValueField(up, CG_MOUSE_EVENT_CLICK_STATE, i);
                     CGEventPost(CG_HID_EVENT_TAP, up);

@@ -196,14 +196,16 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "click_element",
-            description: "Déplace le curseur IA visible sur un élément repéré par get_ui_tree et clique dessus.",
+            description: "Déplace le curseur IA fluide en arc sur un élément (par id) ou sur une zone (x, y) et effectue un clic gauche, clic droit (menu contextuel : ex. button=\"right\" puis get_ui_tree() pour lire \"Actualiser\" / \"Recharger\" / \"Copier\" et cliquer dessus) ou double-clic.",
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "integer", "description": "ID numérique de l'élément issu de get_ui_tree." },
-                    "double_click": { "type": "boolean", "description": "Effectuer un double clic." }
-                },
-                "required": ["id"]
+                    "id": { "type": "integer", "description": "ID numérique de l'élément issu de get_ui_tree (optionnel pour un clic droit dans la fenêtre active)." },
+                    "button": { "type": "string", "description": "Bouton souris : \"left\" (défaut), \"right\" (clic droit / menu contextuel) ou \"middle\"." },
+                    "double_click": { "type": "boolean", "description": "Effectuer un double clic gauche." },
+                    "x": { "type": "number", "description": "Position X optionnelle (si pas d'id)." },
+                    "y": { "type": "number", "description": "Position Y optionnelle (si pas d'id)." }
+                }
             }),
         },
         CanonicalTool {
