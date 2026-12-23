@@ -141,6 +141,7 @@ name = "noname-os-adapter"
 version = "0.1.0"
 dependencies = [
  "noname-protocol",
+ "serde_json",
  "windows",
 ]
 

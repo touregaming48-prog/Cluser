@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé (`A1→A6`, `B1→B6` base, IPC `47890`, `browser-bridge` `47891`, CI Windows+Mac verte).
-> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **SYNC R2-2 / A11 → A12** (Elies / File A — **Cycles 1 & 2 terminés : A7→A10 ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
+> - 🚀 **Run 2** (`docs/RUN2-ROADMAP.md`) : **EN COURS** — Prochaines tâches : **A12** (Elies / File A — **A7→A11 terminées ✅**) et **B11** (Drissa / File B — **B7→B10 + `manage_desktop` macOS terminées ✅**).
 
 ---
 
@@ -36,7 +36,7 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **Run 1 + A8 + A9 terminés** (Windows UIA, multi-fenêtres, multi-écrans DPI, **pilotes adaptatifs par app**, `SendInput`, `launch_app`, bureaux virtuels, capture zone GDI) | Prêt pour **A10** (reprise auto & self-healing) |
+| `core/os-adapter` | Dev 1 | ✅ **Windows + macOS natifs (A11 terminée ✅)** (UIA/AX-JXA, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, bureaux/Spaces, capture zone) | Prêt pour **A12** (bureau isolé & suivi des fenêtres IA) + test live Mac par Drissa au **SYNC R2-3** |
 | `core/mcp-server` | Dev 1 | ✅ **Run 1 + A7 + A8 + A10 terminés** (9 outils MCP, `window_id`, `list_windows`, garde-fous secrets/clics critiques, anti-boucle, **reprise auto & self-healing**) | **SYNC R2-2** puis **A11** (parité macOS dans `core/os-adapter/src/macos.rs`) |
 | `app/` | Dev 2 | ✅ **File B complète + `WindowsAdapter` branché + `icon.ico` + `extensions/browser-bridge`** | Test E2E Windows chez Elies & packaging V1 |
 | CI GitHub Actions | Commun | ✅ `core-rust` + `app-tauri` (`windows-latest` + `macos-latest`) | Build & tests automatisés sur les 2 OS |
@@ -53,6 +53,18 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-23 — Elies / Dev 1 (`feat/r2-a11-core-macos-adapter`, **A11 terminée ✅**)
+- **Fait :**
+  - Implémentation complète de `MacosAdapter` dans `core/os-adapter/src/macos.rs` (parité des 10 méthodes `OsAdapter` avec Windows, portée depuis `app/src-tauri/src/macos_exec.rs`) :
+    - `snapshot_active_window`, `snapshot_window(id)` et `list_windows` via JXA / System Events Accessibility (jamais de lecture des champs `AXSecureTextField`).
+    - `click_point` (Left/Right/Middle, double-clic, mouvement Bézier fluide), `type_text` Unicode (indépendant AZERTY/QWERTY) et `scroll` via `CoreGraphics` (`CGEventCreateScrollWheelEvent2` non-variadique).
+    - `press_hotkey` (AppleScript `System Events`, modificateurs + F1..F12 + touches spéciales), `launch_app` (alias FR/EN, Finder, Word/TextEdit), `manage_desktop` (macOS Spaces / Mission Control), et `capture_region` (`screencapture -x -t png -R`, plafonnée à `640×640`).
+  - Ajout de `serde_json.workspace = true` sous `[target.'cfg(target_os = "macos")'.dependencies]` dans `core/os-adapter/Cargo.toml`.
+  - 6 tests unitaires macOS ajoutés (`map_ax_role`, `normalize_macos_app_name`, `build_applescript_hotkey`, `parse_jxa_snapshot_json`, `parse_jxa_windows_json`, `validate_capture_region`).
+- **Vérifications :** `rustfmt` + `cargo test --workspace` (**65/65** sur Windows) + `cargo clippy --workspace --all-targets` (**0 warning**). Compilation & tests macOS natifs validés par `CI / Rust core (macos-latest)` sur la PR #12.
+- **Décisions / Changements de contrat :** Aucun changement dans `protocol/`, `app/` ni `extensions/`.
+- **Prochaine étape :** Merge PR A11 (après CI macOS verte), puis **A12** (`feat/r2-a12-isolated-desktop` : bureau isolé & suivi des fenêtres IA pour clôturer le **Cycle 3**). Test live sans `--mock` sur Mac prévu avec Drissa au **SYNC R2-3**.
 
 ### 2026-12-23 — Elies / Dev 1 (`feat/r2-a10-self-healing`, **A10 terminée ✅ — Cycles 1 & 2 File A complets !**)
 - **Fait :**
