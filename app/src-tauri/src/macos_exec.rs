@@ -866,11 +866,12 @@ if (procs.length === 0) {
   let winX = 0, winY = 0, winW = 1600, winH = 1000;
   let usedWebArea = false;
   const nodes = [];
-  const maxNodes = filterStr ? 25 : 45;
+  const maxNodes = filterStr ? 28 : 55;
+  let staticTextCount = 0;
   const keepRoles = new Set([
     "AXButton", "AXTextField", "AXSearchField", "AXTextArea",
     "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTabButton",
-    "AXMenuButton", "AXLink", "AXComboBox", "AXHeading"
+    "AXMenuButton", "AXLink", "AXComboBox", "AXHeading", "AXStaticText"
   ]);
 
   function shortRole(r) {
@@ -881,6 +882,7 @@ if (procs.length === 0) {
     if (r === "AXRadioButton") return "radio";
     if (r === "AXTabButton") return "tab";
     if (r === "AXLink" || r === "AXHeading") return "link";
+    if (r === "AXStaticText") return "text";
     return "other";
   }
 
@@ -930,8 +932,10 @@ if (procs.length === 0) {
             pos[1] < winY + winH;
 
           const matchesFilter = !filterStr || label.toLowerCase().includes(filterStr);
+          const textAllowed = role !== "AXStaticText" || filterStr || (label.length >= 1 && staticTextCount < 14);
 
-          if (matchesFilter && (inViewport || filterStr)) {
+          if (matchesFilter && textAllowed && (inViewport || filterStr)) {
+            if (role === "AXStaticText") staticTextCount++;
             let val = null;
             if (role === "AXTextField" || role === "AXSearchField" || role === "AXTextArea") {
               try {

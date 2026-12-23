@@ -33,6 +33,14 @@ const SKILLS: &[SiteSkill] = &[
         recipe: "[SKILL ÉDITEUR] Ouvre l'application exactement demandée par l'utilisateur (`TextEdit`, `Notes` sur macOS, `notepad` sur Windows), attends `wait_ms(500)` puis appelle `type_text(text=\"...\")`.",
     },
     SiteSkill {
+        keywords: &["calculator", "calculatrice", "calcule", "calcul"],
+        recipe: "[SKILL CALCULATRICE] Sur macOS Calculator, N'UTILISE PAS `type_text` (les chiffres Unicode sont ignorés). 1) `launch_app(name=\"Calculator\")` → `wait_ms(400)` → `get_ui_tree()`. 2) Clique explicitement sur les boutons (`AC`, chiffres, `+`/`−`/`×`/`÷`, `=`) via `batch_actions` avec `click_element(id)` ! 3) Lis le résultat réel dans `get_ui_tree()` (`text`).",
+    },
+    SiteSkill {
+        keywords: &["discord"],
+        recipe: "[SKILL DISCORD] Pour envoyer un message à un ami sur Discord : 1) `launch_app(name=\"Discord\")` → `wait_ms(600)`. 2) Ouvre le Quick Switcher avec `press_hotkey(keys=[\"command\", \"k\"])` (ou `[\"Ctrl\", \"K\"]` sur Windows) → `wait_ms(350)` → `type_text(text=\"<nom de l'ami>\", submit=true)` → `wait_ms(600)`. 3) Saisis le message avec `type_text(text=\"<message>\", submit=true)`.",
+    },
+    SiteSkill {
         keywords: &["finder", "explorateur", "explorer", "fichier", "dossier"],
         recipe: "[SKILL FICHIERS] Ouvre Finder (macOS) ou explorer (Windows) avec `launch_app`, puis utilise `get_ui_tree(filter=\"...\")` ou les raccourcis (`command+f` / `Ctrl+F`) pour trouver un fichier sans parcourir tout l'arbre.",
     },

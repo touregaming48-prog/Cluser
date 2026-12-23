@@ -227,6 +227,15 @@ async fn send_ai_prompt(
     .await
     .map_err(|e| format!("Erreur tâche agent: {e}"))?;
     hide_hud(&app);
+    // Masquer proprement le curseur IA après la dernière action pour éviter qu'il ne reste figé à l'écran
+    let app_hide = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(750));
+        let _ = app_hide.emit_to("overlay", "ai-cursor-hide", ());
+        if let Some(overlay) = app_hide.get_webview_window("overlay") {
+            let _ = overlay.hide();
+        }
+    });
     res
 }
 
