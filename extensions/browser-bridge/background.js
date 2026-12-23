@@ -148,4 +148,22 @@ function connect() {
 }
 
 connect();
-setInterval(connect, 5000);
+setInterval(() => {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify({ type: "ping" }));
+    } catch {
+      // ignore
+    }
+  } else {
+    connect();
+  }
+}, 5000);
+
+// Réveil automatique MV3 si Comet a été ouvert avant l'app NoNameProject
+chrome.alarms?.create("noname-keepalive", { periodInMinutes: 0.4 });
+chrome.alarms?.onAlarm.addListener(() => connect());
+chrome.tabs.onActivated.addListener(() => connect());
+chrome.tabs.onUpdated.addListener((_id, info) => {
+  if (info.status === "complete") connect();
+});

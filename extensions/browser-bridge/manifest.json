@@ -3,7 +3,7 @@
   "name": "NoNameProject Browser Bridge",
   "version": "0.2.0",
   "description": "Pont DOM v2 ultra-léger (5 ms, extraction structurée ~80 tok, gestion d'onglets & garde-fous sécurité) entre Comet/Chrome/Edge et NoNameProject.",
-  "permissions": ["activeTab", "tabs", "scripting"],
+  "permissions": ["activeTab", "tabs", "scripting", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
