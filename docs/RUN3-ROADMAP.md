@@ -25,7 +25,7 @@ Lors des tests réels sur macOS :
 
 ## File A — Ticket Elies (`core/` · Windows)
 
-- [ ] **A17 — Fallback OCR Local Windows (`Windows.Media.Ocr`)** (`feat/r3-a17-windows-local-ocr`)
+- [x] **A17 — Fallback OCR Local Windows (`Windows.Media.Ocr`)** (`feat/r3-a17-windows-local-ocr`)
   - **Dossier :** `core/os-adapter/src/windows.rs` + `core/os-adapter/Cargo.toml` (ajouter les features WinRT `Media_Ocr`, `Graphics_Imaging`, `Storage_Streams` de la crate `windows` déjà présente — 0 dépendance externe lourde !).
   - **Déclenchement automatique :** dans `snapshot_active_window` (et `snapshot_window`), si `IUIAutomation` retourne **`< 3` nœuds interactifs** (ex. Discord, Spotify, Electron fermé, jeu/canvas), capturer uniquement le rectangle de la fenêtre active en mémoire (GDI `BitBlt` déjà codé dans A6 !), exécuter `OcrEngine::TryCreateFromUserProfileLanguages()` localement en mémoire (jamais d'image envoyée au LLM), et convertir chaque ligne/mot reconnu en `UiNode` avec ses **coordonnées écran exactes DPI-aware `(wx + rx, wy + ry, rw, rh)`** (`role: UiRole::Text` ou `Other`, plafonné à 55 nœuds).
   - **Garde-fous :** ne jamais capturer en dehors de la fenêtre active ; ne jamais écrire d'image sur disque ; dégradation propre si aucun pack de langue OCR Windows n'est installé.

@@ -14,7 +14,7 @@
 
 ---
 
-## Tâche 1 — `A17` : OCR Local Windows (`Windows.Media.Ocr`, 0 token image)
+## Tâche 1 — `A17` : OCR Local Windows (`Windows.Media.Ocr`, 0 token image) ✅
 - **Branche :** `feat/r3-a17-windows-local-ocr`
 - **Fichiers :** `core/os-adapter/Cargo.toml`, `core/os-adapter/src/windows.rs`
 - **Pourquoi :** Les apps Electron/Canvas fermées (Discord, Spotify, certains jeux) renvoient souvent `< 3` nœuds exploitables en UI Automation (`IUIAutomation`). Au lieu d'envoyer une image (1 500 tokens) au LLM, on exécute l'OCR **localement sur le PC** et on renvoie uniquement des `UiNode` texte + coordonnées écran exactes (~70 tokens, **0 screenshot envoyé au LLM**).

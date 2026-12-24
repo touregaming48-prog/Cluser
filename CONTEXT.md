@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) & **Run 2** (`docs/RUN2-ROADMAP.md`) : terminés (`A1→A15 ✅`, `B1→B14 ✅`, Onboarding OSS livré, nom `NoNameProject` conservé).
-> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **EN COURS — Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)**. **B17 terminée côté macOS ✅** — Prochain ticket File A pour Elies : **A17 (`Windows.Media.Ocr` local)** → **A18 (menus clic droit & glissement fluide)** → **A19 (E2E Windows)**.
+> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **EN COURS — Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)**. **B17 (macOS) ✅ & A17 (`Windows.Media.Ocr` 160 ms sur Discord) ✅** — Prochain ticket File A pour Elies : **A18 (menus clic droit & glissement fluide)** → **A19 (E2E Windows)**.
 
 ---
 
@@ -36,7 +36,7 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **Windows + macOS natifs (A11 + A12 terminées ✅)** (UIA/AX-JXA, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, **bureau isolé + suivi PIDs + retour auto**, capture zone) | Prêt pour **A16** (rebranding final) + guide Linux AT-SPI2 publié (`docs/ADAPTER-GUIDE.md`) |
+| `core/os-adapter` | Dev 1 | ✅ **3 étages Windows + macOS natifs (A11, A12, A17 ✅)** (UIA/AX-JXA, **`Windows.Media.Ocr` local 160 ms**, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, bureau isolé, capture zone) | Prêt pour **A18** (glissement Bézier & menus clic droit Windows) |
 | `core/mcp-server` | Dev 1 | ✅ **Cycles 1→4 + A15 terminés (A7→A15 ✅)** (9 outils MCP, sécurité, self-healing, bureau isolé, **release `0,84 Mo` LTO/strip + `--doctor`**, **Clippy `-D warnings` 0 warning**, `SECURITY.md`) | Prêt pour **A16** (rebranding final une fois le nom officiel choisi) |
 | `app/` | Dev 2 | ✅ **Cycles 1→4 terminés (B7→B14 ✅)** (Multi-IA 7 providers, Mode Supervisé, Bureau IA live + HUD flottant, Templates/Recherche/Export, Sidecar + `--doctor`, curseur Bézier) | **Cycle 5** : Rebranding final **B15** & **README/Release v1.0.0** (**B16**) |
 | `benchmarks/` | Dev 1 | ✅ **Suite reproductible A13** (`bench.mjs`, `REPORT.md`, `results.json`, `run.ps1`) | Chiffres réels prêts à intégrer dans `README.md` |
@@ -54,6 +54,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-24 — Elies / Dev 1 (`feat/r3-a17-windows-local-ocr`, **A17 terminée ✅ — Étage 3 OCR Local Windows**)
+- **Fait :**
+  - **Features WinRT (`core/os-adapter/Cargo.toml`)** : `Foundation`, `Foundation_Collections`, `Graphics_Imaging`, `Media_Ocr`, `Security_Cryptography`, `Storage_Streams` (Windows-only, 0 dépendance externe lourde, 0 impact macOS).
+  - **OCR Local en mémoire (`core/os-adapter/src/windows.rs`)** : déclenchement auto dans `snapshot_hwnd` (couvre `snapshot_active_window` et `snapshot_window`) si UIA renvoie `< 3` nœuds interactifs. Capture GDI BGRA8 strictement bornée à la fenêtre (0 écriture disque), exécution `OcrEngine::TryCreateFromUserProfileLanguages()` + `RecognizeAsync`, regroupement des mots en colonnes cliquables distinctes décalées en coordonnées écran physiques `(wx + rx, wy + ry, rw, rh)` (max 55 nœuds, 0 token image), et dégradation silencieuse si aucun pack de langue OCR Windows.
+  - **Validation live Discord Windows 11 :** **`43 nœuds` reconnus en `160 ms`** (objectif `< 350 ms` ✅, ex. `"Recherche ou lance une conversation"`, `"Amis"`, `"Nitro"`, `"Boutique"`, `"Quêtes"`, `"Messages privés"` avec rectangles exacts).
+  - **Tests :** `cargo fmt --all -- --check` ✅, `cargo clippy --workspace --all-targets -- -D warnings` (**0 warning**) ✅, `cargo test --workspace` (**79/79 passés**, 4 ignorés) ✅.
+- **Décisions / Changements de contrat :** Aucun changement dans `app/`, `extensions/`, `scripts/`, `protocol/` ni `macos.rs`.
+- **Prochaine étape :** Merge PR A17, puis **A18** (`feat/r3-a18-windows-context-glide` : glissement souris fluide Bézier + menus contextuels clic droit Windows).
 
 ### 2026-12-23 — Drissa / Dev 2 (`main`, **Lancement Run 3 + B17 macOS Natif `AXUIElement` 50 ms & OCR Local Apple Vision ✅**)
 - **Fait :**
