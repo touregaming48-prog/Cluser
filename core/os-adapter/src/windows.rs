@@ -10,6 +10,7 @@
 //! - [x] A8 : multi-fenêtres (`list_windows`, `snapshot_window`) + durcissement multi-écrans DPI (`SendInput` fallback `SetCursorPos`, clamping `capture_region`).
 //! - [x] A9 : pilotes adaptatifs natifs Windows (détection processus/classe/titre + profils Navigateur, Explorateur, VS Code/Electron, Terminal, Bloc-notes/Office).
 //! - [x] A12 : bureau isolé & suivi des fenêtres/PIDs IA, retour automatique au bureau utilisateur sur `emergency_stop` et nettoyage propre en fin de session.
+//! - [x] A17 : fallback OCR local Windows (`Windows.Media.Ocr`, 0 token image, 0 écriture disque) lorsque UIA renvoie `< 3` nœuds interactifs.
 
 use crate::{
     encode_base64, format_desktop_list, format_desktop_session_summary, DesktopAction, DesktopInfo,
@@ -22,6 +23,9 @@ use std::sync::Once;
 use std::thread;
 use std::time::Duration;
 use windows::core::{BOOL, BSTR, PCWSTR, PWSTR};
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine;
+use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_SUCCESS, HANDLE, HGLOBAL, HWND, LPARAM, POINT, RECT,
 };
@@ -76,6 +80,7 @@ fn ensure_dpi_aware() {
 pub struct WindowsAdapter {
     automation: Option<IUIAutomation>,
     cache_request: Option<IUIAutomationCacheRequest>,
+    ocr_engine: Option<Option<OcrEngine>>,
     session: DesktopSessionState,
 }
 
@@ -1390,7 +1395,320 @@ impl Walk {
     }
 }
 
+/// Seuil de nœuds interactifs UIA en dessous duquel l'OCR local (`Windows.Media.Ocr`) s'active.
+const MIN_INTERACTIVE_FOR_SKIP_OCR: usize = 3;
+/// Nombre maximal de nœuds texte renvoyés par l'OCR local (garde-fou tokens ~70-180 tok).
+const MAX_OCR_NODES: usize = 55;
+
+type OcrWordBox = (String, f32, f32, f32, f32);
+
+/// Compte uniquement les contrôles véritablement interactifs (ignore textes décoratifs et listes).
+pub(crate) fn count_interactive_nodes(nodes: &[UiNode]) -> usize {
+    nodes
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.role,
+                UiRole::Btn
+                    | UiRole::Input
+                    | UiRole::Edit
+                    | UiRole::Link
+                    | UiRole::Menu
+                    | UiRole::Tab
+                    | UiRole::Chk
+                    | UiRole::Radio
+                    | UiRole::Item
+                    | UiRole::Dialog
+            )
+        })
+        .count()
+}
+
+/// Regroupe les mots OCR d'une même ligne en segments cliquables distincts (sépare les colonnes)
+/// et décale leurs coordonnées par `(origin_x, origin_y)` en pixels écran physiques.
+pub(crate) fn build_ocr_nodes_from_word_boxes(
+    origin_x: i32,
+    origin_y: i32,
+    lines: &[Vec<OcrWordBox>],
+    max_nodes: usize,
+) -> Vec<UiNode> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<(String, i32, i32, u32, u32)> = HashSet::new();
+
+    for words in lines {
+        if out.len() >= max_nodes || words.is_empty() {
+            continue;
+        }
+        let mut segments: Vec<Vec<&OcrWordBox>> = Vec::new();
+        for w in words {
+            if w.0.trim().is_empty() {
+                continue;
+            }
+            if let Some(seg) = segments.last_mut() {
+                let prev = *seg.last().unwrap();
+                let prev_right = prev.1 + prev.3;
+                let gap = w.1 - prev_right;
+                let split_threshold = (prev.4.max(w.4) * 2.5).max(40.0);
+                if gap > split_threshold {
+                    segments.push(vec![w]);
+                } else {
+                    seg.push(w);
+                }
+            } else {
+                segments.push(vec![w]);
+            }
+        }
+
+        for seg in segments {
+            if out.len() >= max_nodes {
+                break;
+            }
+            let joined = seg.iter().map(|w| w.0.trim()).collect::<Vec<_>>().join(" ");
+            let name = truncate_chars(&joined, MAX_NAME_CHARS);
+            if name.is_empty() || is_punctuation_only(&name) {
+                continue;
+            }
+
+            let mut min_x = f32::MAX;
+            let mut min_y = f32::MAX;
+            let mut max_x = f32::MIN;
+            let mut max_y = f32::MIN;
+            for w in seg {
+                min_x = min_x.min(w.1);
+                min_y = min_y.min(w.2);
+                max_x = max_x.max(w.1 + w.3.max(0.0));
+                max_y = max_y.max(w.2 + w.4.max(0.0));
+            }
+            if max_x <= min_x || max_y <= min_y {
+                continue;
+            }
+
+            let bounds = Rect {
+                x: origin_x + min_x.round() as i32,
+                y: origin_y + min_y.round() as i32,
+                w: (max_x - min_x).round().max(1.0) as u32,
+                h: (max_y - min_y).round().max(1.0) as u32,
+            };
+            let key = (
+                name.to_ascii_lowercase(),
+                bounds.x,
+                bounds.y,
+                bounds.w,
+                bounds.h,
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            out.push(UiNode {
+                id: out.len() as u32 + 1,
+                role: UiRole::Text,
+                name,
+                value: None,
+                enabled: true,
+                focused: false,
+                bounds,
+            });
+        }
+    }
+    out
+}
+
+/// Fusionne les nœuds UIA existants avec les nœuds OCR en éliminant les doublons exacts.
+pub(crate) fn merge_uia_and_ocr_nodes(
+    uia_nodes: Vec<UiNode>,
+    ocr_nodes: Vec<UiNode>,
+) -> Vec<UiNode> {
+    let mut seen: HashSet<(String, i32, i32, u32, u32)> = uia_nodes
+        .iter()
+        .map(|n| {
+            (
+                n.name.trim().to_ascii_lowercase(),
+                n.bounds.x,
+                n.bounds.y,
+                n.bounds.w,
+                n.bounds.h,
+            )
+        })
+        .collect();
+    let mut merged = uia_nodes;
+    for node in ocr_nodes {
+        let key = (
+            node.name.trim().to_ascii_lowercase(),
+            node.bounds.x,
+            node.bounds.y,
+            node.bounds.w,
+            node.bounds.h,
+        );
+        if seen.insert(key) {
+            merged.push(node);
+        }
+    }
+    for (idx, node) in merged.iter_mut().enumerate() {
+        node.id = idx as u32 + 1;
+    }
+    merged
+}
+
+/// Capture uniquement la fenêtre cible en mémoire (BGRA8 top-down, zéro écriture disque).
+fn capture_window_bgra(window_bounds: Rect) -> Result<(Rect, Vec<u8>), String> {
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    let mut region = clamp_region_to_virtual_screen(window_bounds, vx, vy, vw, vh)?;
+    let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600).max(64);
+    region.w = region.w.min(max_dim);
+    region.h = region.h.min(max_dim);
+    if region.w < 16 || region.h < 16 {
+        return Err("Fenêtre trop petite pour OCR local".into());
+    }
+
+    let w = region.w as i32;
+    let h = region.h as i32;
+    let mut pixels = vec![0u8; (region.w * region.h * 4) as usize];
+
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return Err("GetDC a échoué pour OCR local".into());
+        }
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.is_invalid() {
+            ReleaseDC(None, screen_dc);
+            return Err("CreateCompatibleDC a échoué pour OCR local".into());
+        }
+        let hbm = CreateCompatibleBitmap(screen_dc, w, h);
+        if hbm.is_invalid() {
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(None, screen_dc);
+            return Err("CreateCompatibleBitmap a échoué pour OCR local".into());
+        }
+        let old = SelectObject(mem_dc, hbm.into());
+        let blt_res = BitBlt(
+            mem_dc,
+            0,
+            0,
+            w,
+            h,
+            Some(screen_dc),
+            region.x,
+            region.y,
+            SRCCOPY,
+        );
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let lines = if blt_res.is_ok() {
+            GetDIBits(
+                mem_dc,
+                hbm,
+                0,
+                region.h,
+                Some(pixels.as_mut_ptr() as *mut _),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+        SelectObject(mem_dc, old);
+        let _ = DeleteObject(hbm.into());
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
+
+        if let Err(e) = blt_res {
+            return Err(format!("BitBlt OCR a échoué : {e}"));
+        }
+        if lines == 0 {
+            return Err("GetDIBits OCR n'a retourné aucune ligne".into());
+        }
+    }
+
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    Ok((region, pixels))
+}
+
 impl WindowsAdapter {
+    fn ocr_engine(&mut self) -> Option<OcrEngine> {
+        if let Some(cached) = &self.ocr_engine {
+            return cached.clone();
+        }
+        let created = OcrEngine::TryCreateFromUserProfileLanguages().ok();
+        self.ocr_engine = Some(created.clone());
+        created
+    }
+
+    /// Exécute l'OCR local `Windows.Media.Ocr` en mémoire sur la fenêtre cible (0 token image).
+    /// Dégradation silencieuse si aucun pack de langue OCR Windows n'est disponible.
+    fn recognize_window_ocr(&mut self, window_bounds: Rect) -> Vec<UiNode> {
+        if window_bounds.w < 16 || window_bounds.h < 16 {
+            return Vec::new();
+        }
+        let Some(engine) = self.ocr_engine() else {
+            return Vec::new();
+        };
+        let Ok((capture_rect, bgra)) = capture_window_bgra(window_bounds) else {
+            return Vec::new();
+        };
+        let Ok(ibuf) = CryptographicBuffer::CreateFromByteArray(&bgra) else {
+            return Vec::new();
+        };
+        let Ok(bitmap) = SoftwareBitmap::CreateCopyFromBuffer(
+            &ibuf,
+            BitmapPixelFormat::Bgra8,
+            capture_rect.w as i32,
+            capture_rect.h as i32,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(op) = engine.RecognizeAsync(&bitmap) else {
+            return Vec::new();
+        };
+        let Ok(result) = op.join() else {
+            return Vec::new();
+        };
+        let Ok(ocr_lines) = result.Lines() else {
+            return Vec::new();
+        };
+
+        let mut raw_lines: Vec<Vec<OcrWordBox>> = Vec::new();
+        for line in ocr_lines {
+            let Ok(words) = line.Words() else { continue };
+            let mut row = Vec::new();
+            for word in words {
+                let (Ok(text), Ok(rect)) = (word.Text(), word.BoundingRect()) else {
+                    continue;
+                };
+                row.push((
+                    String::from_utf16_lossy(&text),
+                    rect.X,
+                    rect.Y,
+                    rect.Width,
+                    rect.Height,
+                ));
+            }
+            if !row.is_empty() {
+                raw_lines.push(row);
+            }
+        }
+        build_ocr_nodes_from_word_boxes(capture_rect.x, capture_rect.y, &raw_lines, MAX_OCR_NODES)
+    }
+
     fn snapshot_hwnd(&mut self, hwnd: HWND, max_depth: usize) -> Result<UiSnapshot, String> {
         ensure_dpi_aware();
         let automation = self.automation()?;
@@ -1425,7 +1743,13 @@ impl WindowsAdapter {
             };
             walk.visit_children(&root, 1);
 
-            let nodes = apply_app_profile(profile, walk.nodes);
+            let mut nodes = apply_app_profile(profile, walk.nodes);
+            if count_interactive_nodes(&nodes) < MIN_INTERACTIVE_FOR_SKIP_OCR {
+                let ocr_nodes = self.recognize_window_ocr(bounds);
+                if !ocr_nodes.is_empty() {
+                    nodes = merge_uia_and_ocr_nodes(nodes, ocr_nodes);
+                }
+            }
 
             Ok(UiSnapshot {
                 window_id: format!("hwnd-{:x}", hwnd.0 as usize),
@@ -2712,6 +3036,139 @@ mod tests {
 
     /// Test manuel (fenêtre réelle) : `cargo test -p noname-os-adapter -- --ignored --nocapture`
     /// Critère A1 : arbre compact de la fenêtre active en < 50 ms.
+    #[test]
+    fn count_interactive_nodes_ignores_decorative_text_and_lists() {
+        let mk = |id, role| UiNode {
+            id,
+            role,
+            name: format!("n{id}"),
+            value: None,
+            enabled: true,
+            focused: false,
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 40,
+                h: 20,
+            },
+        };
+        let nodes = vec![
+            mk(1, UiRole::Text),
+            mk(2, UiRole::List),
+            mk(3, UiRole::Other),
+            mk(4, UiRole::Btn),
+            mk(5, UiRole::Input),
+        ];
+        assert_eq!(count_interactive_nodes(&nodes), 2);
+    }
+
+    #[test]
+    fn build_ocr_nodes_splits_columns_offsets_by_window_origin_and_caps_nodes() {
+        let mut lines = vec![vec![
+            ("LA".to_string(), 10.0, 20.0, 18.0, 14.0),
+            ("Kunz".to_string(), 32.0, 20.0, 34.0, 14.0),
+            // Grand écart horizontal (> 40 px) -> colonne distincte cliquable séparément
+            ("Salut".to_string(), 240.0, 20.0, 36.0, 14.0),
+            ("!".to_string(), 280.0, 20.0, 6.0, 14.0),
+        ]];
+        // Ligne ponctuation seule -> ignorée
+        lines.push(vec![("•".to_string(), 10.0, 50.0, 8.0, 8.0)]);
+        for i in 0..80 {
+            lines.push(vec![(
+                format!("Item {i}"),
+                10.0,
+                100.0 + i as f32 * 20.0,
+                60.0,
+                14.0,
+            )]);
+        }
+
+        let nodes = build_ocr_nodes_from_word_boxes(-100, 50, &lines, MAX_OCR_NODES);
+        assert_eq!(nodes.len(), MAX_OCR_NODES);
+        assert_eq!(nodes[0].name, "LA Kunz");
+        assert_eq!(
+            nodes[0].bounds,
+            Rect {
+                x: -90,
+                y: 70,
+                w: 56,
+                h: 14,
+            }
+        );
+        assert_eq!(nodes[1].name, "Salut !");
+        assert_eq!(
+            nodes[1].bounds,
+            Rect {
+                x: 140,
+                y: 70,
+                w: 46,
+                h: 14,
+            }
+        );
+        assert!(!nodes.iter().any(|n| n.name == "•"));
+    }
+
+    #[test]
+    fn merge_uia_and_ocr_nodes_deduplicates_and_renumbers_ids() {
+        let mk = |id, role, name: &str, x| UiNode {
+            id,
+            role,
+            name: name.into(),
+            value: None,
+            enabled: true,
+            focused: false,
+            bounds: Rect {
+                x,
+                y: 10,
+                w: 80,
+                h: 20,
+            },
+        };
+        let uia = vec![mk(1, UiRole::Btn, "Envoyer", 100)];
+        let ocr = vec![
+            mk(1, UiRole::Text, "envoyer", 100), // doublon exact
+            mk(2, UiRole::Text, "LA Kunz", 200),
+        ];
+        let merged = merge_uia_and_ocr_nodes(uia, ocr);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, 1);
+        assert_eq!(merged[0].name, "Envoyer");
+        assert_eq!(merged[1].id, 2);
+        assert_eq!(merged[1].name, "LA Kunz");
+    }
+
+    #[test]
+    #[ignore = "nécessite un bureau Windows interactif"]
+    fn live_windows_local_ocr_fallback() {
+        let mut adapter = WindowsAdapter::default();
+        let engine_ok = adapter.ocr_engine().is_some();
+        println!("Windows.Media.Ocr engine available: {engine_ok}");
+        let windows = adapter.list_windows().unwrap_or_default();
+        let target = windows
+            .iter()
+            .find(|w| w.title.to_ascii_lowercase().contains("discord"))
+            .or_else(|| windows.iter().find(|w| w.is_foreground));
+        if let Some(w) = target {
+            let start = std::time::Instant::now();
+            let nodes = adapter.recognize_window_ocr(w.bounds);
+            let elapsed = start.elapsed();
+            println!(
+                "OCR on '{}' ({:?}): {} nodes in {elapsed:?}",
+                w.title,
+                w.bounds,
+                nodes.len()
+            );
+            for n in nodes.iter().take(10) {
+                println!(
+                    "  [{}] \"{}\" ({},{},{}x{})",
+                    n.id, n.name, n.bounds.x, n.bounds.y, n.bounds.w, n.bounds.h
+                );
+            }
+        } else {
+            println!("No visible target window found.");
+        }
+    }
+
     #[test]
     #[ignore = "nécessite un bureau Windows interactif"]
     fn snapshot_foreground_window() {
