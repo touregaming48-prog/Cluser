@@ -5,6 +5,7 @@ export interface Dictionary {
     prompt: string;
     activity: string;
     desktop: string;
+    extensions: string;
     permissions: string;
     usage: string;
     cli: string;
@@ -235,6 +236,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       prompt: "Nouveau",
       activity: "Activité",
       desktop: "Bureau IA",
+      extensions: "Extensions",
       permissions: "Permissions",
       usage: "Usage & Limites",
       cli: "CLI",
@@ -514,6 +516,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       prompt: "New",
       activity: "Activity",
       desktop: "AI Desktop",
+      extensions: "Extensions",
       permissions: "Permissions",
       usage: "Usage & Limits",
       cli: "CLI",
@@ -793,6 +796,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       prompt: "新对话",
       activity: "动态",
       desktop: "AI 桌面",
+      extensions: "扩展",
       permissions: "权限",
       usage: "用量与限额",
       cli: "CLI",

@@ -22,7 +22,7 @@ import {
 type ActionLogEvent = Extract<CoreToAppEvent, { type: "action_log" }>;
 type PermissionReqEvent = Extract<CoreToAppEvent, { type: "permission_request" }>;
 type AgentState = "ready" | "paused" | "stopped";
-type TabId = "prompt" | "activity" | "desktop" | "settings";
+type TabId = "prompt" | "activity" | "desktop" | "extensions" | "settings";
 type SettingsSubTab = "general" | "models" | "extensions" | "permissions" | "usage" | "cli";
 type ControlMode = "supervised" | "autonomous";
 type ScopePolicy = "ask" | "session" | "deny";
@@ -400,6 +400,10 @@ let mcpBinaryInfo: McpBinaryInfo = { found: false, path: "", source: "fallback" 
 let extensionDirPath = "extensions/browser-bridge";
 let appExtensions: AppExtension[] = [];
 let disabledExtensions: Set<string> = loadDisabledExtensions();
+let extSearchQuery = "";
+let extFilterTab: "all" | "skills" | "active" = "all";
+let extCreateModalOpen = false;
+let extDetailId: string | null = null;
 let extDraftName = "";
 let extDraftCategory = "Productivité";
 let extDraftKeywords = "";
@@ -520,6 +524,10 @@ const ICONS = {
   prompt: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
   activity: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
   desktop: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,
+  extensions: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><path d="M17.5 14v7M14 17.5h7"/></svg>`,
+  search: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+  plus: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+  dots: `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="18" cy="12" r="1.5"/></svg>`,
   shield: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
   gauge: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>`,
   terminal: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
@@ -1850,149 +1858,420 @@ function renderSettingsModelsTab(): string {
   `;
 }
 
-function renderSettingsExtensionsTab(): string {
-  const activeCount = appExtensions.filter((e) => !disabledExtensions.has(e.id)).length;
-  const sourceBadge = (source: string): string => {
-    if (source === "user") return `<span class="badge-ok">Perso</span>`;
-    if (source === "community") return `<span class="nav-badge">Communauté</span>`;
-    return `<span class="nav-badge">Intégrée</span>`;
+function getExtensionIconMeta(id: string): { bg: string; color: string; svg: string } {
+  const key = id.toLowerCase();
+  if (key === "browser-bridge") {
+    return {
+      bg: "rgba(59, 130, 246, 0.16)",
+      color: "#60a5fa",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18"/></svg>`,
+    };
+  }
+  if (key === "media") {
+    return {
+      bg: "rgba(239, 68, 68, 0.16)",
+      color: "#f87171",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 5 20 12 7 19 7 5"/></svg>`,
+    };
+  }
+  if (key === "discord" || key === "messaging") {
+    return {
+      bg: "rgba(99, 102, 241, 0.18)",
+      color: "#818cf8",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`,
+    };
+  }
+  if (key === "ecommerce") {
+    return {
+      bg: "rgba(245, 158, 11, 0.16)",
+      color: "#fbbf24",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>`,
+    };
+  }
+  if (key === "office") {
+    return {
+      bg: "rgba(56, 189, 248, 0.16)",
+      color: "#38bdf8",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+    };
+  }
+  if (key === "research" || key === "vscode") {
+    return {
+      bg: "rgba(14, 165, 233, 0.16)",
+      color: "#38bdf8",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`,
+    };
+  }
+  if (key === "system") {
+    return {
+      bg: "rgba(148, 163, 184, 0.16)",
+      color: "#cbd5e1",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>`,
+    };
+  }
+  if (key === "spotify") {
+    return {
+      bg: "rgba(34, 197, 94, 0.16)",
+      color: "#4ade80",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`,
+    };
+  }
+  if (key === "notion") {
+    return {
+      bg: "rgba(226, 232, 240, 0.14)",
+      color: "var(--text-primary)",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+    };
+  }
+  if (key === "figma") {
+    return {
+      bg: "rgba(236, 72, 153, 0.16)",
+      color: "#f472b6",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>`,
+    };
+  }
+  if (key === "obsidian") {
+    return {
+      bg: "rgba(168, 85, 247, 0.18)",
+      color: "#c084fc",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 19 8 16 22 8 22 5 8 12 2"/></svg>`,
+    };
+  }
+  return {
+    bg: "rgba(16, 185, 129, 0.15)",
+    color: "#34d399",
+    svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10.7l-4.9 3.6 1.8 5.7L12 16.5 7.1 20l1.8-5.7L4 10.7l6.1-1.9L12 3z"/></svg>`,
+  };
+}
+
+function renderExtensionTile(ext: AppExtension): string {
+  const enabled = !disabledExtensions.has(ext.id);
+  const icon = getExtensionIconMeta(ext.id);
+  return `
+    <div class="ext-tile ${enabled ? "is-enabled" : ""}" data-open-ext-detail="${escapeHtml(ext.id)}" role="button" tabindex="0">
+      <div class="ext-tile-icon" style="background: ${icon.bg}; color: ${icon.color};">
+        ${icon.svg}
+      </div>
+      <div class="ext-tile-body">
+        <div class="ext-tile-title-row">
+          <span class="ext-tile-name">${escapeHtml(ext.name)}</span>
+          ${enabled ? `<span class="ext-active-dot" title="Active"></span>` : ""}
+          ${ext.source === "user" ? `<span class="ext-mini-tag">Perso</span>` : ""}
+        </div>
+        <div class="ext-tile-desc">${escapeHtml(ext.description)}</div>
+      </div>
+      <button
+        class="ext-tile-action ${enabled ? "active" : ""}"
+        data-toggle-ext="${escapeHtml(ext.id)}"
+        title="${enabled ? "Désactiver cette compatibilité" : "Activer cette compatibilité"}"
+      >
+        ${enabled ? ICONS.dots : ICONS.plus}
+      </button>
+    </div>
+  `;
+}
+
+function renderExtensionsCatalogBody(standalone: boolean): string {
+  const q = extSearchQuery.trim().toLowerCase();
+  const matchesQuery = (name: string, desc: string, kws: string[] = [], cat = "") => {
+    if (!q) return true;
+    return (
+      name.toLowerCase().includes(q) ||
+      desc.toLowerCase().includes(q) ||
+      cat.toLowerCase().includes(q) ||
+      kws.some((k) => k.toLowerCase().includes(q))
+    );
   };
 
-  return `
-    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
-      <div class="card-header">
-        <span class="card-title">Extension Navigateur (Browser Bridge)</span>
-        <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${
-          runtimeInfo.browser_connected ? "Connectée · DOM 5 ms" : "Non connectée"
-        }</span>
-      </div>
-      <div class="toggle-row">
-        <div style="min-width: 0;">
-          <div class="toggle-title">Lecture DOM instantanée (Chrome, Comet, Edge, Brave)</div>
-          <div class="toggle-desc">
-            Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>), active <strong>Mode développeur</strong>,
-            clique sur <strong>Ouvrir le dossier</strong> puis glisse-dépose <code>browser-bridge</code> dans la page.
+  const filteredExts = appExtensions.filter((ext) => {
+    const enabled = !disabledExtensions.has(ext.id);
+    if (extFilterTab === "skills" && ext.source === "builtin") return false;
+    if (extFilterTab === "active" && !enabled) return false;
+    return matchesQuery(ext.name, ext.description, ext.keywords, ext.category);
+  });
+
+  const builtinExts = filteredExts.filter((e) => e.source === "builtin");
+  const catalogExts = filteredExts.filter((e) => e.source !== "builtin");
+  const showBrowserTile =
+    extFilterTab !== "skills" &&
+    (extFilterTab !== "active" || runtimeInfo.browser_connected) &&
+    matchesQuery(
+      "Browser Bridge",
+      "Lecture DOM instantanée 5 ms dans Chrome, Comet, Edge et Brave",
+      ["chrome", "comet", "edge", "brave", "navigateur", "dom", "browser"],
+      "Navigateur"
+    );
+
+  const activeCount = appExtensions.filter((e) => !disabledExtensions.has(e.id)).length;
+  const browserIcon = getExtensionIconMeta("browser-bridge");
+
+  const browserTileHtml = showBrowserTile
+    ? `
+      <div class="ext-tile ${runtimeInfo.browser_connected ? "is-enabled" : ""}" data-open-ext-detail="browser-bridge" role="button" tabindex="0">
+        <div class="ext-tile-icon" style="background: ${browserIcon.bg}; color: ${browserIcon.color};">
+          ${browserIcon.svg}
+        </div>
+        <div class="ext-tile-body">
+          <div class="ext-tile-title-row">
+            <span class="ext-tile-name">Browser Bridge</span>
+            ${
+              runtimeInfo.browser_connected
+                ? `<span class="ext-active-dot" title="Connectée · DOM 5 ms"></span>`
+                : `<span class="ext-mini-tag">Navigateur</span>`
+            }
           </div>
+          <div class="ext-tile-desc">${
+            runtimeInfo.browser_connected
+              ? "Connectée · Lecture DOM 5 ms (Chrome / Comet / Edge)"
+              : "Lecture DOM instantanée dans Chrome, Comet, Edge & Brave"
+          }</div>
         </div>
-        <div class="actions-bar" style="flex-shrink: 0;">
-          <button id="btn-open-ext-folder" class="btn btn-primary">Ouvrir le dossier</button>
-          <button id="btn-copy-ext-path" class="btn">${copiedKey === "ext-path" ? "Copié !" : "Copier chemin"}</button>
-        </div>
+        <button
+          data-open-ext-folder
+          class="ext-tile-action ${runtimeInfo.browser_connected ? "active" : ""}"
+          title="Ouvrir le dossier browser-bridge"
+        >
+          ${runtimeInfo.browser_connected ? ICONS.dots : ICONS.plus}
+        </button>
       </div>
-    </section>
+    `
+    : "";
 
-    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
-      <div class="card-header">
-        <span class="card-title">Compatibilités d'applications (${activeCount}/${appExtensions.length} actives)</span>
-        <div class="actions-bar">
-          <button id="btn-open-skills-folder" class="btn">Dossier skills/</button>
-          <button id="btn-refresh-exts" class="text-btn">Rafraîchir</button>
+  return `
+    <div class="ext-store-shell">
+      <div class="ext-store-topbar">
+        <div class="header-left-group">
+          ${standalone ? renderCollapsedSidebarBtn() : ""}
+          <h1 class="ext-store-title">${standalone ? "Extensions" : "Catalogue d'extensions"}</h1>
         </div>
-      </div>
-      <div class="toggle-row">
-        <div class="toggle-desc" style="margin-top: 0;">
-          Chaque pack ajoute des raccourcis et bonnes pratiques pour une app ou une famille d'apps (0 token consommé tant que ton prompt ne la mentionne pas, 2 packs max injectés).
-          Tu peux aussi déposer des fichiers <code>.md</code> dans <code>~/.nonameproject/skills/</code>.
-        </div>
-      </div>
-      ${
-        appExtensions.length === 0
-          ? `<div class="toggle-row"><div class="toggle-desc" style="margin-top:0;">Aucune extension chargée. Clique sur Rafraîchir.</div></div>`
-          : appExtensions
-              .map((ext) => {
-                const enabled = !disabledExtensions.has(ext.id);
-                const kwPreview = ext.keywords.slice(0, 6).join(", ");
-                return `
-                  <div class="ext-row">
-                    <div class="ext-row-main">
-                      <div class="ext-row-head">
-                        <span class="toggle-title">${escapeHtml(ext.name)}</span>
-                        ${sourceBadge(ext.source)}
-                        <span class="ext-cat">${escapeHtml(ext.category)}</span>
-                      </div>
-                      <div class="toggle-desc">${escapeHtml(ext.description)}</div>
-                      ${
-                        kwPreview
-                          ? `<div class="ext-keywords">Déclencheurs : <code>${escapeHtml(kwPreview)}${
-                              ext.keywords.length > 6 ? "…" : ""
-                            }</code></div>`
-                          : ""
-                      }
-                    </div>
-                    <div class="ext-row-actions">
-                      ${
-                        ext.source === "user"
-                          ? `<button class="text-btn ext-del-btn" data-del-ext="${escapeHtml(ext.id)}" title="Supprimer le fichier .md">Supprimer</button>`
-                          : ""
-                      }
-                      <button
-                        class="switch ${enabled ? "on" : ""}"
-                        data-toggle-ext="${escapeHtml(ext.id)}"
-                        aria-label="Activer ${escapeHtml(ext.name)}"
-                      ></button>
-                    </div>
-                  </div>
-                `;
-              })
-              .join("")
-      }
-    </section>
-
-    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
-      <div class="card-header">
-        <span class="card-title">Créer une compatibilité d'application (.md)</span>
-        <span class="nav-badge">~/.nonameproject/skills/</span>
-      </div>
-      <div class="ext-form">
-        <div class="ext-form-grid">
-          <label class="ext-field">
-            <span>Nom de l'application</span>
+        <div class="ext-store-controls">
+          <div class="ext-search-box">
+            <span class="ext-search-icon">${ICONS.search}</span>
             <input
-              id="ext-new-name"
-              class="field-input"
-              type="text"
-              value="${escapeHtml(extDraftName)}"
-              placeholder="ex: Figma, Obsidian, Linear, VS Code..."
+              id="input-ext-search"
+              class="ext-search-input"
+              type="search"
+              value="${escapeHtml(extSearchQuery)}"
+              placeholder="Rechercher une extension..."
             />
-          </label>
-          <label class="ext-field">
-            <span>Catégorie</span>
-            <input
-              id="ext-new-category"
-              class="field-input"
-              type="text"
-              value="${escapeHtml(extDraftCategory)}"
-              placeholder="Productivité, Design, Communication..."
-            />
-          </label>
-        </div>
-        <label class="ext-field">
-          <span>Mots-clés déclencheurs (séparés par des virgules)</span>
-          <input
-            id="ext-new-keywords"
-            class="field-input"
-            type="text"
-            value="${escapeHtml(extDraftKeywords)}"
-            placeholder="ex: figma, maquette, frame, composant"
-          />
-        </label>
-        <label class="ext-field">
-          <span>Instructions & raccourcis pour l'IA (2 à 5 lignes courtes recommandées)</span>
-          <textarea
-            id="ext-new-instructions"
-            class="ext-textarea"
-            rows="4"
-            placeholder="Ex: 1) launch_app(&quot;Figma&quot;). 2) Utilise Cmd+K (Quick Actions) pour naviguer sans chercher dans les menus. 3) Appelle get_ui_tree(filter=...) avant de cliquer."
-          >${escapeHtml(extDraftInstructions)}</textarea>
-        </label>
-        <div class="ext-form-footer">
-          <span class="toggle-desc" style="margin-top: 0;">Sauvegardée en fichier <code>.md</code> léger (~1 Ko), active immédiatement.</span>
-          <button id="btn-create-ext" class="btn btn-primary" ${extCreating ? "disabled" : ""}>
-            ${extCreating ? "Création..." : "Ajouter cette compatibilité"}
+          </div>
+          <button id="btn-open-ext-create" class="btn btn-primary ext-add-pill">
+            ${ICONS.plus}
+            <span>Créer</span>
           </button>
         </div>
       </div>
-    </section>
+
+      <div class="ext-store-subbar">
+        <div class="ext-filter-pills" role="tablist">
+          <button class="ext-pill ${extFilterTab === "all" ? "active" : ""}" data-ext-filter="all">Extensions</button>
+          <button class="ext-pill ${extFilterTab === "skills" ? "active" : ""}" data-ext-filter="skills">Compétences (.md)</button>
+          <button class="ext-pill ${extFilterTab === "active" ? "active" : ""}" data-ext-filter="active">Actives (${activeCount})</button>
+        </div>
+        <div class="ext-subbar-links">
+          <button id="btn-open-skills-folder" class="ext-ghost-link">Dossier skills/ ↗</button>
+          <span class="ext-subbar-sep"></span>
+          <button id="btn-refresh-exts" class="ext-ghost-link">Rafraîchir</button>
+        </div>
+      </div>
+
+      ${
+        showBrowserTile || builtinExts.length > 0
+          ? `
+            <section class="ext-section">
+              <div class="ext-section-head">
+                <span class="ext-section-title">Populaire &amp; Essentiels</span>
+                <span class="ext-section-chevron">›</span>
+              </div>
+              <div class="ext-store-grid">
+                ${browserTileHtml}
+                ${builtinExts.map(renderExtensionTile).join("")}
+              </div>
+            </section>
+          `
+          : ""
+      }
+
+      ${
+        catalogExts.length > 0
+          ? `
+            <section class="ext-section">
+              <div class="ext-section-head">
+                <span class="ext-section-title">Applications &amp; Communauté</span>
+                <span class="ext-section-chevron">›</span>
+              </div>
+              <div class="ext-store-grid">
+                ${catalogExts.map(renderExtensionTile).join("")}
+              </div>
+            </section>
+          `
+          : ""
+      }
+
+      ${
+        !showBrowserTile && builtinExts.length === 0 && catalogExts.length === 0
+          ? `
+            <div class="ext-empty-state">
+              <div class="toggle-title">Aucune extension trouvée${q ? ` pour « ${escapeHtml(extSearchQuery)} »` : ""}</div>
+              <div class="toggle-desc">Tu peux créer une compatibilité légère (.md) en 10 secondes — 0 token tant qu'elle n'est pas utilisée.</div>
+              <button id="btn-empty-create-ext" class="btn btn-primary" style="margin-top: 10px;">
+                + Créer « ${escapeHtml(extSearchQuery.trim() || "une extension")} »
+              </button>
+            </div>
+          `
+          : ""
+      }
+    </div>
+  `;
+}
+
+function renderExtensionsPage(): string {
+  return renderExtensionsCatalogBody(true);
+}
+
+function renderSettingsExtensionsTab(): string {
+  return renderExtensionsCatalogBody(false);
+}
+
+function renderExtCreateModal(): string {
+  if (!extCreateModalOpen) return "";
+  return `
+    <div class="modal-backdrop" id="ext-create-backdrop">
+      <div class="modal-sheet ext-modal-sheet">
+        <div class="modal-head" style="justify-content: space-between;">
+          <div class="modal-title">Nouvelle compatibilité (.md)</div>
+          <button id="btn-close-ext-create" class="text-btn">Fermer</button>
+        </div>
+        <p class="modal-sub">Sauvegardée dans <code>~/.nonameproject/skills/</code> (~1 Ko · 0 token hors déclenchement).</p>
+        <div class="ext-form" style="padding: 0;">
+          <div class="ext-form-grid">
+            <label class="ext-field">
+              <span>Application</span>
+              <input
+                id="ext-new-name"
+                class="field-input"
+                type="text"
+                value="${escapeHtml(extDraftName)}"
+                placeholder="ex: Linear, Slack, Blender..."
+              />
+            </label>
+            <label class="ext-field">
+              <span>Catégorie</span>
+              <input
+                id="ext-new-category"
+                class="field-input"
+                type="text"
+                value="${escapeHtml(extDraftCategory)}"
+                placeholder="Productivité, Design, Chat..."
+              />
+            </label>
+          </div>
+          <label class="ext-field">
+            <span>Mots-clés déclencheurs (séparés par des virgules)</span>
+            <input
+              id="ext-new-keywords"
+              class="field-input"
+              type="text"
+              value="${escapeHtml(extDraftKeywords)}"
+              placeholder="ex: linear, ticket, sprint, issue"
+            />
+          </label>
+          <label class="ext-field">
+            <span>Instructions &amp; raccourcis IA (2–5 lignes)</span>
+            <textarea
+              id="ext-new-instructions"
+              class="ext-textarea"
+              rows="4"
+              placeholder="Ex: 1) launch_app(&quot;Linear&quot;). 2) Utilise Cmd+K pour naviguer ou C pour créer un ticket."
+            >${escapeHtml(extDraftInstructions)}</textarea>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-cancel-ext-create" class="btn">Annuler</button>
+          <button id="btn-create-ext" class="btn btn-primary" ${extCreating ? "disabled" : ""}>
+            ${extCreating ? "Création..." : "Ajouter l'extension"}
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderExtDetailModal(): string {
+  if (!extDetailId) return "";
+
+  if (extDetailId === "browser-bridge") {
+    const icon = getExtensionIconMeta("browser-bridge");
+    return `
+      <div class="modal-backdrop" id="ext-detail-backdrop">
+        <div class="modal-sheet ext-modal-sheet">
+          <div class="ext-detail-head">
+            <div class="ext-tile-icon" style="background: ${icon.bg}; color: ${icon.color};">${icon.svg}</div>
+            <div style="flex: 1; min-width: 0;">
+              <div class="modal-title">Browser Bridge</div>
+              <div class="toggle-desc" style="margin-top: 2px;">Extension Chrome / Comet / Edge / Brave · Lecture DOM en 5 ms</div>
+            </div>
+            <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${
+              runtimeInfo.browser_connected ? "Connectée" : "Non connectée"
+            }</span>
+          </div>
+          <div class="modal-detail">
+            <div><strong>Installation en 10 secondes :</strong></div>
+            <div style="color: var(--text-secondary);">1) Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong>.</div>
+            <div style="color: var(--text-secondary);">2) Clique sur <strong>Ouvrir le dossier</strong> ci-dessous puis glisse-dépose <code>browser-bridge</code> dans la page.</div>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-close-ext-detail" class="btn">Fermer</button>
+            <button data-copy-ext-path class="btn">${copiedKey === "ext-path" ? "Copié !" : "Copier chemin"}</button>
+            <button data-open-ext-folder class="btn btn-primary">Ouvrir le dossier</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const ext = appExtensions.find((e) => e.id === extDetailId);
+  if (!ext) return "";
+  const enabled = !disabledExtensions.has(ext.id);
+  const icon = getExtensionIconMeta(ext.id);
+  const sourceLabel = ext.source === "user" ? "Perso (.md)" : ext.source === "community" ? "Communauté (.md)" : "Pack intégré";
+
+  return `
+    <div class="modal-backdrop" id="ext-detail-backdrop">
+      <div class="modal-sheet ext-modal-sheet">
+        <div class="ext-detail-head">
+          <div class="ext-tile-icon" style="background: ${icon.bg}; color: ${icon.color};">${icon.svg}</div>
+          <div style="flex: 1; min-width: 0;">
+            <div class="modal-title">${escapeHtml(ext.name)}</div>
+            <div class="toggle-desc" style="margin-top: 2px;">${escapeHtml(ext.category)} · ${sourceLabel}</div>
+          </div>
+          <span class="${enabled ? "badge-ok" : "nav-badge"}">${enabled ? "Active" : "Désactivée"}</span>
+        </div>
+        <p class="modal-sub" style="margin-top: 2px;">${escapeHtml(ext.description)}</p>
+        ${
+          ext.keywords.length > 0
+            ? `<div class="ext-detail-kws">
+                ${ext.keywords.map((k) => `<span class="ext-kw-chip">${escapeHtml(k)}</span>`).join("")}
+              </div>`
+            : ""
+        }
+        <div class="modal-detail ext-recipe-box">
+          <div style="font-size: 11px; color: var(--text-tertiary); margin-bottom: 4px;">Instructions injectées à l'IA (0 token si non déclenchée) :</div>
+          <div style="white-space: pre-wrap; font-size: 12px; color: var(--text-secondary); line-height: 1.45;">${escapeHtml(ext.recipe)}</div>
+        </div>
+        <div class="modal-actions">
+          ${
+            ext.source === "user"
+              ? `<button class="btn btn-danger" data-del-ext="${escapeHtml(ext.id)}" style="margin-right: auto;">Supprimer</button>`
+              : ""
+          }
+          <button id="btn-close-ext-detail" class="btn">Fermer</button>
+          <button class="btn btn-primary" data-toggle-ext="${escapeHtml(ext.id)}">
+            ${enabled ? "Désactiver" : "Activer"}
+          </button>
+        </div>
+      </div>
+    </div>
   `;
 }
 
@@ -2166,6 +2445,7 @@ function renderMainContent(): string {
   if (activeTab === "prompt") return renderPromptPage();
   if (activeTab === "activity") return renderActivityPage();
   if (activeTab === "desktop") return renderDesktopPage();
+  if (activeTab === "extensions") return renderExtensionsPage();
   return renderSettingsPage();
 }
 
@@ -2580,35 +2860,114 @@ function bindEvents(): void {
     void refreshOpenWindows();
   });
 
-  document.querySelector("#btn-open-ext-folder")?.addEventListener("click", async () => {
-    try {
-      const opened = await invoke<string>("open_extension_folder");
-      extensionDirPath = opened;
-      showToast("Dossier browser-bridge ouvert — glisse-le dans chrome://extensions !");
-    } catch (err) {
-      showToast(String(err));
+  document.querySelectorAll<HTMLButtonElement>("#btn-open-ext-folder, [data-open-ext-folder]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try {
+        const opened = await invoke<string>("open_extension_folder");
+        extensionDirPath = opened;
+        showToast("Dossier browser-bridge ouvert — glisse-le dans chrome://extensions !");
+      } catch (err) {
+        showToast(String(err));
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("#btn-copy-ext-path, [data-copy-ext-path]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try {
+        await navigator.clipboard.writeText(extensionDirPath);
+        copiedKey = "ext-path";
+        render();
+        setTimeout(() => {
+          if (copiedKey === "ext-path") {
+            copiedKey = null;
+            render();
+          }
+        }, 1600);
+      } catch {
+        showToast(extensionDirPath);
+      }
+    });
+  });
+
+  // App compatibility extensions (Catalog & Settings -> Extensions)
+  const extSearchInp = document.querySelector<HTMLInputElement>("#input-ext-search");
+  extSearchInp?.addEventListener("input", () => {
+    const pos = extSearchInp.selectionStart ?? extSearchInp.value.length;
+    extSearchQuery = extSearchInp.value;
+    render();
+    const nextInp = document.querySelector<HTMLInputElement>("#input-ext-search");
+    if (nextInp) {
+      nextInp.focus();
+      nextInp.setSelectionRange(pos, pos);
     }
   });
 
-  document.querySelector("#btn-copy-ext-path")?.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(extensionDirPath);
-      copiedKey = "ext-path";
-      render();
-      setTimeout(() => {
-        if (copiedKey === "ext-path") {
-          copiedKey = null;
-          render();
-        }
-      }, 1600);
-    } catch {
-      showToast(extensionDirPath);
-    }
-  });
-
-  // App compatibility extensions (Settings -> Extensions)
-  document.querySelectorAll<HTMLButtonElement>("[data-toggle-ext]").forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>("[data-ext-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      const next = btn.dataset.extFilter as "all" | "skills" | "active";
+      if (next === "all" || next === "skills" || next === "active") {
+        extFilterTab = next;
+        render();
+      }
+    });
+  });
+
+  document.querySelector("#btn-open-ext-create")?.addEventListener("click", () => {
+    extCreateModalOpen = true;
+    render();
+  });
+
+  document.querySelector("#btn-empty-create-ext")?.addEventListener("click", () => {
+    if (extSearchQuery.trim() && !extDraftName.trim()) {
+      extDraftName = extSearchQuery.trim();
+      extDraftKeywords = extSearchQuery.trim().toLowerCase();
+    }
+    extCreateModalOpen = true;
+    render();
+  });
+
+  document.querySelector("#btn-close-ext-create")?.addEventListener("click", () => {
+    extCreateModalOpen = false;
+    render();
+  });
+  document.querySelector("#btn-cancel-ext-create")?.addEventListener("click", () => {
+    extCreateModalOpen = false;
+    render();
+  });
+  document.querySelector("#ext-create-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      extCreateModalOpen = false;
+      render();
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-open-ext-detail]").forEach((tile) => {
+    tile.addEventListener("click", () => {
+      const id = tile.dataset.openExtDetail;
+      if (id) {
+        extDetailId = id;
+        render();
+      }
+    });
+  });
+
+  document.querySelector("#btn-close-ext-detail")?.addEventListener("click", () => {
+    extDetailId = null;
+    render();
+  });
+  document.querySelector("#ext-detail-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      extDetailId = null;
+      render();
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle-ext]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
       const id = btn.dataset.toggleExt;
       if (!id) return;
       if (disabledExtensions.has(id)) {
@@ -2622,13 +2981,15 @@ function bindEvents(): void {
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-del-ext]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
       const id = btn.dataset.delExt;
       if (!id) return;
       try {
         await invoke("delete_app_extension", { id });
         disabledExtensions.delete(id);
         saveDisabledExtensions();
+        if (extDetailId === id) extDetailId = null;
         appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => appExtensions);
         showToast("Extension supprimée.");
         render();
@@ -2689,6 +3050,7 @@ function bindEvents(): void {
       extDraftName = "";
       extDraftKeywords = "";
       extDraftInstructions = "";
+      extCreateModalOpen = false;
       appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => appExtensions);
       showToast(`Compatibilité « ${name} » ajoutée !`);
     } catch (err) {
@@ -2999,6 +3361,9 @@ function render(): void {
             <button class="nav-item ${activeTab === "desktop" ? "active" : ""}" data-tab="desktop">
               <span class="nav-left">${ICONS.desktop}<span>${dict.nav.desktop}</span></span>
             </button>
+            <button class="nav-item ${activeTab === "extensions" ? "active" : ""}" data-tab="extensions">
+              <span class="nav-left">${ICONS.extensions}<span>${dict.nav.extensions}</span></span>
+            </button>
             <div class="nav-divider"></div>
             <button class="nav-item ${activeTab === "settings" ? "active" : ""}" data-tab="settings">
               <span class="nav-left">${ICONS.settings}<span>${dict.nav.settings}</span></span>
@@ -3062,6 +3427,8 @@ function render(): void {
     </div>
     ${renderPermissionModal()}
     ${renderOnboardingModal()}
+    ${renderExtCreateModal()}
+    ${renderExtDetailModal()}
     ${toastMessage ? `<div class="toast-banner">${escapeHtml(toastMessage)}</div>` : ""}
   `;
 

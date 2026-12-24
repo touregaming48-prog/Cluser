@@ -53,8 +53,8 @@ Lors des tests réels sur macOS :
   - Remplace `osascript` (4 768 ms / 1 nœud) par `AXUIElement` natif (24/24 boutons Calculator + `AXValue` en 50 ms) + menus contextuels `AXMenu` prioritaires + fallback automatique **Apple Vision OCR (`VNRecognizeTextRequest`)** sur Discord/Electron (`LA Kunz` repéré en 300 ms, 0 token image).
   - Ajout des alias FR (`calculatrice`, `réglages`, `fichiers`…), activation explicite `activate` au `launch_app`, timeout HTTP réduit à 50 s, et `Gemini 3.5 Flash-Lite` par défaut.
 
-- [ ] **B18 — Embarquer le helper macOS `noname-macos-perception` dans le bundle `.dmg`** (`feat/r3-b18-macos-bundle-helper`)
-  - Dans `.github/workflows/release.yml` + `app/src-tauri/src/macos_exec.rs`, copier aussi `noname-macos-perception` dans `resources/` pour les builds `.dmg` (afin que l'installateur macOS fonctionne sans chemin `OUT_DIR` de dev).
+- [x] **B18 — Embarquer le helper macOS `noname-macos-perception` dans le bundle `.dmg`** (`main`)
+  - `.github/workflows/release.yml` compile et copie `noname-macos-perception` dans `app/src-tauri/resources/` sur `macos-latest`, et `DesktopExecutor::resolve_macos_perception_helper` (`app/src-tauri/src/macos_exec.rs`) cherche d'abord dans `resource_dir()` / `Contents/Resources/` avant le chemin `OUT_DIR` de dev.
 
 - [ ] **B19 — Vérification finale macOS & préparation tag Release** (`feat/r3-b19-final-qa`)
   - Valider les 4 tests terrain macOS (Calculator clics exacts, Discord OCR, Clic droit Recharger, Mode Supervisé) puis préparer le tag `v0.1.0` / `v1.0.0` avec Elies.

@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) & **Run 2** (`docs/RUN2-ROADMAP.md`) : terminés (`A1→A15 ✅`, `B1→B14 ✅`, Onboarding OSS livré, nom `NoNameProject` conservé).
-> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)** — **B17 (macOS) ✅, A17 ✅, A18 ✅, A19 ✅ — File A Run 3 100 % terminée !** Prêt pour `B18`/`B19` (Drissa) et tag Release `v0.1.0` / `v1.0.0`.
+> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)** — **A17 ✅, A18 ✅, A19 ✅, B17 ✅, B18 ✅ !** Il ne reste plus que la vérif finale macOS (`B19`) puis le tag Release `v0.1.0` / `v1.0.0`.
 
 ---
 
@@ -54,6 +54,13 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-24 — Drissa / Dev 2 (`main`, **B18 terminé ✅ + Catalogue Extensions 2 colonnes**)
+- **Fait :**
+  - **B18 (`.github/workflows/release.yml` + `app/src-tauri/src/macos_exec.rs`)** : le workflow release compile désormais `noname-macos-perception` via `swiftc -O` dans `app/src-tauri/resources/` pour le bundle `.dmg`, et `resolve_macos_perception_helper` résout en priorité `resource_dir()` / `Contents/Resources/` avant le chemin dev `OUT_DIR` (+ test unitaire macOS vérifiant la présence du binaire compilé).
+  - **Refonte Catalogue Extensions (`app/src/main.ts`, `styles.css`, `i18n.ts`, `skills/*.md`)** : nouvel écran **Extensions** 2 colonnes (accessible dans la barre latérale ET dans *Paramètres → Extensions*) avec recherche instantanée, filtres (`Extensions`, `Compétences (.md)`, `Actives`), icônes applicatives, fiches détaillées modales, création `.md` en modale, et 4 packs communautaires ajoutés (`discord.md`, `figma.md`, `vscode.md`, `obsidian.md` en plus de `spotify.md` & `notion.md`).
+- **Décisions / Changements de contrat :** Aucun changement dans `core/` ou `protocol/`.
+- **Prochaine étape :** Validation terrain macOS (`B19`) puis tag Release `.msi`/`.exe`/`.dmg` + passage Public avec Elies.
 
 ### 2026-12-24 — Elies / Dev 1 (`fix/r3-windows-ocr-printwindow`, **Durcissement OCR Windows : `PrintWindow(PW_RENDERFULLCONTENT)` ✅**)
 - **Fait :**

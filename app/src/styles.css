@@ -1901,56 +1901,321 @@ body,
   overflow-y: auto;
 }
 
-/* Settings -> Extensions hub */
-.ext-row {
+/* Settings / Sidebar -> Extensions 2-column catalog */
+.ext-store-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-width: 920px;
+  width: 100%;
+}
+
+.ext-store-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 13px 18px;
-  border-top: 1px solid var(--border);
-}
-
-.ext-row-main {
-  min-width: 0;
-  flex: 1;
-}
-
-.ext-row-head {
-  display: flex;
-  align-items: center;
+  gap: 16px;
   flex-wrap: wrap;
-  gap: 8px;
 }
 
-.ext-cat {
-  font-size: 11px;
-  color: var(--text-tertiary);
+.ext-store-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
 }
 
-.ext-keywords {
-  margin-top: 5px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ext-row-actions {
+.ext-store-controls {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.ext-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ext-search-icon {
+  position: absolute;
+  left: 12px;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  pointer-events: none;
+}
+
+.ext-search-input {
+  width: 220px;
+  height: 36px;
+  padding: 0 14px 0 34px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.14s ease, width 0.16s ease;
+}
+
+.ext-search-input:focus {
+  border-color: var(--border-strong);
+  width: 250px;
+}
+
+.ext-add-pill {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.ext-store-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ext-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ext-pill {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 13px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.ext-pill:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.ext-pill.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.ext-subbar-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ext-ghost-link {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.ext-ghost-link:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.ext-subbar-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+}
+
+.ext-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ext-section-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.ext-section-title {
+  font-size: 14px;
+  font-weight: 560;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.ext-section-chevron {
+  font-size: 15px;
+  color: var(--text-tertiary);
+  line-height: 1;
+}
+
+.ext-store-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 18px;
+}
+
+@media (max-width: 720px) {
+  .ext-store-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ext-tile {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+  min-width: 0;
+}
+
+.ext-tile:hover {
+  background: var(--bg-surface);
+  border-color: var(--border);
+}
+
+.ext-tile-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
 }
 
-.ext-del-btn {
-  color: var(--text-tertiary);
-  font-size: 11.5px;
+.ext-tile-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.ext-del-btn:hover {
-  color: #ef4444;
+.ext-tile-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ext-tile-name {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ext-active-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dot-ok);
+  flex-shrink: 0;
+}
+
+.ext-mini-tag {
+  font-size: 10px;
+  color: var(--text-tertiary);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 6px;
+  flex-shrink: 0;
+}
+
+.ext-tile-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ext-tile-action {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.ext-tile-action:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
+.ext-tile-action.active {
+  color: var(--text-tertiary);
+}
+
+.ext-empty-state {
+  padding: 36px 20px;
+  text-align: center;
+  border-radius: 16px;
+  border: 1px dashed var(--border);
+  background: var(--bg-surface);
+}
+
+.ext-modal-sheet {
+  width: min(500px, calc(100vw - 32px));
+}
+
+.ext-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ext-detail-kws {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ext-kw-chip {
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+}
+
+.ext-recipe-box {
+  max-height: 180px;
+  overflow-y: auto;
 }
 
 .ext-form {

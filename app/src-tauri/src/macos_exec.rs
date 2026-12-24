@@ -888,55 +888,81 @@ impl DesktopExecutor {
     }
 
     #[cfg(target_os = "macos")]
+    fn resolve_macos_perception_helper(&self) -> Option<std::path::PathBuf> {
+        use std::path::PathBuf;
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+
+        // 1. Chemin embarqué dans le bundle .app/.dmg Tauri (production)
+        if let Ok(res_dir) = self.app.path().resource_dir() {
+            candidates.push(res_dir.join("noname-macos-perception"));
+            candidates.push(res_dir.join("resources").join("noname-macos-perception"));
+        }
+
+        // 2. À côté de l'exécutable ou dans Contents/Resources (installateur macOS)
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("noname-macos-perception"));
+                candidates.push(dir.join("../Resources/noname-macos-perception"));
+                candidates.push(dir.join("../Resources/resources/noname-macos-perception"));
+            }
+        }
+
+        // 3. Chemin de compilation dev (OUT_DIR via build.rs)
+        if let Some(bin_path) = option_env!("NONAME_MACOS_PERCEPTION_BIN") {
+            candidates.push(PathBuf::from(bin_path));
+        }
+
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    #[cfg(target_os = "macos")]
     fn get_ui_tree_native(&mut self, filter: Option<&str>) -> Result<String, String> {
-        use std::path::Path;
         use std::process::Command;
 
         // Étage 2 & 3 natifs (AXUIElement ~25-50 ms + OCR local Apple Vision auto si 0 nœud AX, ex: Discord/Electron)
-        if let Some(bin_path) = option_env!("NONAME_MACOS_PERCEPTION_BIN") {
-            if Path::new(bin_path).is_file() {
-                let mut cmd = Command::new(bin_path);
-                if let Some(f) = filter.filter(|s| !s.trim().is_empty()) {
-                    cmd.args(["--filter", f.trim()]);
-                }
-                if let Ok(output) = cmd.output() {
-                    if output.status.success() {
-                        let raw = String::from_utf8_lossy(&output.stdout);
-                        if let Ok(parsed) = serde_json::from_str::<Value>(raw.trim()) {
-                            let app_name = parsed.get("app").and_then(Value::as_str).unwrap_or("macOS");
-                            let win_title = parsed.get("title").and_then(Value::as_str).unwrap_or("");
-                            let source = parsed.get("source").and_then(Value::as_str).unwrap_or("ax");
-                            let nodes: Vec<CachedNode> = parsed
-                                .get("nodes")
-                                .cloned()
-                                .and_then(|v| serde_json::from_value(v).ok())
-                                .unwrap_or_default();
+        if let Some(bin_path) = self.resolve_macos_perception_helper() {
+            let mut cmd = Command::new(&bin_path);
+            if let Some(f) = filter.filter(|s| !s.trim().is_empty()) {
+                cmd.args(["--filter", f.trim()]);
+            }
+            if let Ok(output) = cmd.output() {
+                if output.status.success() {
+                    let raw = String::from_utf8_lossy(&output.stdout);
+                    if let Ok(parsed) = serde_json::from_str::<Value>(raw.trim()) {
+                        let app_name = parsed.get("app").and_then(Value::as_str).unwrap_or("macOS");
+                        let win_title = parsed.get("title").and_then(Value::as_str).unwrap_or("");
+                        let source = parsed.get("source").and_then(Value::as_str).unwrap_or("ax");
+                        let nodes: Vec<CachedNode> = parsed
+                            .get("nodes")
+                            .cloned()
+                            .and_then(|v| serde_json::from_value(v).ok())
+                            .unwrap_or_default();
 
-                            self.last_nodes = nodes.clone();
+                        self.last_nodes = nodes.clone();
 
-                            let scope_tag = match source {
-                                "ax-menu" => "MENU",
-                                "ocr" => "OCR-LOCAL",
-                                _ => "WIN",
-                            };
-                            let filter_tag = filter
-                                .filter(|s| !s.trim().is_empty())
-                                .map(|f| format!(" filter=\"{f}\""))
-                                .unwrap_or_default();
-                            let mut compact = format!("{scope_tag} \"{app_name} — {win_title}\"{filter_tag}\n");
-                            if nodes.is_empty() {
-                                compact.push_str("(0 élément trouvé — essaie scroll(direction=\"down\") ou un autre filtre)\n");
-                            } else {
-                                for n in &nodes {
-                                    if let Some(val) = &n.value {
-                                        compact.push_str(&format!("[{}] {} \"{}\" val=\"{}\"\n", n.id, n.role, n.name, val));
-                                    } else {
-                                        compact.push_str(&format!("[{}] {} \"{}\"\n", n.id, n.role, n.name));
-                                    }
+                        let scope_tag = match source {
+                            "ax-menu" => "MENU",
+                            "ocr" => "OCR-LOCAL",
+                            _ => "WIN",
+                        };
+                        let filter_tag = filter
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|f| format!(" filter=\"{f}\""))
+                            .unwrap_or_default();
+                        let mut compact = format!("{scope_tag} \"{app_name} — {win_title}\"{filter_tag}\n");
+                        if nodes.is_empty() {
+                            compact.push_str("(0 élément trouvé — essaie scroll(direction=\"down\") ou un autre filtre)\n");
+                        } else {
+                            for n in &nodes {
+                                if let Some(val) = &n.value {
+                                    compact.push_str(&format!("[{}] {} \"{}\" val=\"{}\"\n", n.id, n.role, n.name, val));
+                                } else {
+                                    compact.push_str(&format!("[{}] {} \"{}\"\n", n.id, n.role, n.name));
                                 }
                             }
-                            return Ok(compact);
                         }
+                        return Ok(compact);
                     }
                 }
             }
@@ -1783,5 +1809,18 @@ mod macos_cg {
                 CFRelease(ev);
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn macos_perception_helper_is_compiled_by_build_script() {
+        let bin = option_env!("NONAME_MACOS_PERCEPTION_BIN")
+            .expect("NONAME_MACOS_PERCEPTION_BIN doit être défini par build.rs sur macOS");
+        assert!(
+            std::path::Path::new(bin).is_file(),
+            "Le helper compilé noname-macos-perception doit exister à {bin}"
+        );
     }
 }

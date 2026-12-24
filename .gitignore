@@ -10,6 +10,9 @@ dist-ssr/
 *.local
 app/src-tauri/target/
 app/src-tauri/gen/
+app/src-tauri/resources/noname-mcp-server*
+app/src-tauri/resources/noname-macos-perception
+app/src-tauri/resources/browser-bridge/
 
 # OS files
 .DS_Store

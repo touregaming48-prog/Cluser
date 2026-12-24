@@ -34,7 +34,7 @@ jobs:
       - name: Build release MCP server sidecar
         run: cargo build --release -p noname-mcp-server
 
-      - name: Stage sidecar binary & extension into app resources
+      - name: Stage sidecar binary, macOS perception helper & extension into app resources
         shell: bash
         run: |
           mkdir -p app/src-tauri/resources
@@ -43,6 +43,8 @@ jobs:
             cp target/release/noname-mcp-server.exe app/src-tauri/resources/
           else
             cp target/release/noname-mcp-server app/src-tauri/resources/
+            swiftc -O app/src-tauri/native/macos_perception.swift -o app/src-tauri/resources/noname-macos-perception
+            chmod +x app/src-tauri/resources/noname-macos-perception
           fi
 
       - name: Package Browser Bridge extension (.zip)
