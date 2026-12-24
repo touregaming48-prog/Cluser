@@ -36,7 +36,7 @@ Lors des tests réels sur macOS :
   - **Menus contextuels (clic droit) :** s'assurer qu'après un `click_point(..., MouseButton::Right, false)`, `snapshot_active_window` détecte en priorité le popup menu ouvert (`#32768` / `ControlType_Menu` / `MenuItem` comme *« Actualiser »*, *« Copier »*, *« Nouveau dossier »*) pour que l'IA puisse cliquer dessus immédiatement.
   - **Critère de fin :** test réel Windows : clic droit sur le Bureau ou Chrome → `get_ui_tree(filter="Actualiser")` → clic sur `Actualiser` avec mouvement fluide.
 
-- [ ] **A19 — Validation E2E Windows complète (SYNC R3)** (`feat/r3-a19-windows-e2e`)
+- [x] **A19 — Validation E2E Windows complète (SYNC R3)** (`feat/r3-a19-windows-e2e`)
   - Tester l'app complète sur Windows (`.\scripts\dev.ps1`) sur 4 scénarios réels :
     1. Calculatrice Windows (`100 + 100 = 200` en cliquant les boutons).
     2. Discord / app Electron via OCR local A17.

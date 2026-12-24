@@ -40,7 +40,7 @@
 
 ---
 
-## Tâche 3 — `A19` : Validation E2E Windows complète (`SYNC R3`)
+## Tâche 3 — `A19` : Validation E2E Windows complète (`SYNC R3`) ✅
 - **Branche :** `feat/r3-a19-windows-e2e`
 - **Commandes :** `.\scripts\dev.ps1` (nouveau script 1-commande !)
 - **4 scénarios à valider sur ton PC Windows 11 :**

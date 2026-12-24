@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) & **Run 2** (`docs/RUN2-ROADMAP.md`) : terminés (`A1→A15 ✅`, `B1→B14 ✅`, Onboarding OSS livré, nom `NoNameProject` conservé).
-> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **EN COURS — Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)**. **B17 (macOS) ✅, A17 (`Windows.Media.Ocr` 160 ms sur Discord) ✅ & A18 (glissement Bézier & menus clic droit Windows) ✅** — Prochain ticket File A pour Elies : **A19 (Validation E2E Windows complète via `.\scripts\dev.ps1`)**.
+> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)** — **B17 (macOS) ✅, A17 ✅, A18 ✅, A19 ✅ — File A Run 3 100 % terminée !** Prêt pour `B18`/`B19` (Drissa) et tag Release `v0.1.0` / `v1.0.0`.
 
 ---
 
@@ -36,8 +36,8 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **3 étages Windows + macOS natifs (A11, A12, A17, A18 ✅)** (UIA/AX-JXA, **`Windows.Media.Ocr` local 160 ms**, **glissement Bézier & menus clic droit**, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, bureau isolé, capture zone) | Prêt pour **A19** (Validation E2E Windows via `.\scripts\dev.ps1`) |
-| `core/mcp-server` | Dev 1 | ✅ **Cycles 1→4 + A15 terminés (A7→A15 ✅)** (9 outils MCP, sécurité, self-healing, bureau isolé, **release `0,84 Mo` LTO/strip + `--doctor`**, **Clippy `-D warnings` 0 warning**, `SECURITY.md`) | Prêt pour **A16** (rebranding final une fois le nom officiel choisi) |
+| `core/os-adapter` | Dev 1 | ✅ **Run 3 complet — 3 étages Windows + macOS natifs (A11, A12, A17, A18, A19 ✅)** (UIA/AX-JXA, **`Windows.Media.Ocr` local**, **glissement Bézier & menus clic droit**, E2E Windows 11 validée) | Prêt pour **Release V1** (`v0.1.0` / `v1.0.0`) |
+| `core/mcp-server` | Dev 1 | ✅ **Run 1→3 complets (A7→A15, A19 ✅)** (9 outils MCP, sécurité, self-healing, bureau isolé, **release `0,89 Mo` LTO/strip (`936 448` o) + `--doctor` 4/4 OK**, **Clippy `-D warnings` 0 warning**) | Prêt pour **Release V1** (`v0.1.0` / `v1.0.0`) |
 | `app/` | Dev 2 | ✅ **Cycles 1→4 terminés (B7→B14 ✅)** (Multi-IA 7 providers, Mode Supervisé, Bureau IA live + HUD flottant, Templates/Recherche/Export, Sidecar + `--doctor`, curseur Bézier) | **Cycle 5** : Rebranding final **B15** & **README/Release v1.0.0** (**B16**) |
 | `benchmarks/` | Dev 1 | ✅ **Suite reproductible A13** (`bench.mjs`, `REPORT.md`, `results.json`, `run.ps1`) | Chiffres réels prêts à intégrer dans `README.md` |
 | CI GitHub Actions | Commun | ✅ `ci.yml` (`core-rust` + `app-tauri`) + **`release.yml`** (`.msi`/`.exe`/`.dmg` + extension `.zip`) | Tag `v0.2.0-rc1` ou `v1.0.0` prêt à publier |
@@ -54,6 +54,18 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-24 — Elies / Dev 1 (`feat/r3-a19-windows-e2e`, **A19 terminée ✅ — Validation E2E Windows 11 complète, File A Run 3 100 % terminée !**)
+- **Fait :**
+  - **Suite E2E live Windows 11 (`core/os-adapter/src/windows.rs`, test ignoré `live_windows_e2e_run3_scenarios`)** :
+    1. **Calculatrice Windows (`100 + 100 = 200`) ✅** : attente UWP `ApplicationFrameWindow` jusqu'à `≥ 10` nœuds interactifs, 9 clics Bézier explicites (`Effacer`, `1`, `0`, `0`, `+`, `1`, `0`, `0`, `Est égal à`) en **`2,20 s`** → **`L’affichage est 200`**.
+    2. **Discord / Electron OCR local (`A17`) ✅** : fenêtre `'Amis - Discord'` → `snapshot=75 nœuds (97,15 ms)`, **`OCR direct=33 nœuds (82,61 ms)`** (< `350 ms`, 0 écriture disque, 0 image LLM, tous les centres dans les bounds). *(Note : fenêtre couverte par Antigravity pendant le test.)*
+    3. **Clic droit + Bézier (`A18`) ✅** : clic droit Bézier en **`159,88 ms`** + lecture de la fenêtre active (`72 nœuds`) + `Escape` et restauration curseur.
+    4. **App desktop + `scripts/dev.ps1` + extension `browser-bridge` ✅** : `app/src-tauri` `cargo test` (**9/9 passés**), frontend `tsc && vite build` (**220 ms**, 3 bundles `main` / `hud` / `overlay`), lancement via `powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1` (ExecutionPolicy bloque `npm.ps1` sinon), ports **`127.0.0.1:47890` (IPC Desktop) = OK** et **`127.0.0.1:47891` (Browser Bridge) = OK**, fenêtre active **`"NoNameProject — Bureau IA"`**, `--doctor --json` **`4/4 ok` (`healthy: true`)**.
+  - **Binaire release (`target/release/noname-mcp-server.exe`)** : **`936 448` octets (`0,89 Mo`)** avec `A17` + `A18` inclus (objectif `< 5 Mo` ✅).
+  - **Tests & lint :** `cargo fmt --all -- --check` ✅, `cargo clippy --workspace --all-targets -- -D warnings` (**0 warning**) ✅, `cargo test --workspace` (**82/82 passés**, 6 ignorés) ✅.
+- **Décisions / Changements de contrat :** Aucun fichier modifié dans `app/`, `extensions/`, `scripts/`, `protocol/` ni `macos.rs`.
+- **Prochaine étape :** Merge PR A19 → **File A Run 3 bouclée (`A17 → A19 ✅`)** ! Prêt à coordonner **B18 / B19** avec Drissa puis le tag Release (`v0.1.0` / `v1.0.0`).
 
 ### 2026-12-24 — Elies / Dev 1 (`feat/r3-a18-windows-context-glide`, **A18 terminée ✅ — Glissement Bézier & Menus contextuels clic droit Windows**)
 - **Fait :**
