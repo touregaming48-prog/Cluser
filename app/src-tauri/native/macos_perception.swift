@@ -97,71 +97,107 @@ func readAXNodes(appEl: AXUIElement, filterLower: String) -> (title: String, nod
     var winTitle = ""
     var nodes: [UiNode] = []
     var seen = Set<String>()
-    var staticTextCount = 0
+    var repeatedLabelCounts: [String: Int] = [:]
+    var sidebarTextCount = 0
+    var mainTextCount = 0
     let maxNodes = filterLower.isEmpty ? 60 : 30
+    let maxVisited = filterLower.isEmpty ? 450 : 600
+    let deadline = Date().addingTimeInterval(0.45)
 
-    func walk(_ el: AXUIElement, depth: Int, menuOnly: Bool) {
-        if depth > 18 || nodes.count >= maxNodes { return }
+    func tryAddNode(_ el: AXUIElement, menuOnly: Bool) {
+        if nodes.count >= maxNodes { return }
         let role = attrString(el, kAXRoleAttribute)
         let subrole = attrString(el, kAXSubroleAttribute)
-
-        // Sécurité : masquer les champs mot de passe
         let isPassword = (subrole == "AXSecureTextField")
 
-        if let sRole = shortRole(role) {
-            if !menuOnly || sRole == "menu" {
-                let title = cleanText(attrString(el, kAXTitleAttribute))
-                let desc = cleanText(attrString(el, kAXDescriptionAttribute))
-                let help = cleanText(attrString(el, kAXHelpAttribute))
-                let rawVal = isPassword ? "" : cleanText(attrString(el, kAXValueAttribute), maxLen: 100)
+        guard let sRole = shortRole(role) else { return }
+        if menuOnly && sRole != "menu" { return }
 
-                let label = !title.isEmpty ? title : (!desc.isEmpty ? desc : (!help.isEmpty ? help : rawVal))
-                var extraVal: String? = nil
-                if !isPassword && !rawVal.isEmpty && rawVal != label {
-                    extraVal = rawVal
+        let title = cleanText(attrString(el, kAXTitleAttribute))
+        let desc = cleanText(attrString(el, kAXDescriptionAttribute))
+        let placeholder = cleanText(attrString(el, "AXPlaceholderValue"))
+        let help = cleanText(attrString(el, kAXHelpAttribute))
+        let rawVal = isPassword ? "" : cleanText(attrString(el, kAXValueAttribute), maxLen: 100)
+
+        let label = !title.isEmpty ? title : (!desc.isEmpty ? desc : (!placeholder.isEmpty ? placeholder : (!help.isEmpty ? help : rawVal)))
+        var extraVal: String? = nil
+        if !isPassword && !rawVal.isEmpty && rawVal != label {
+            extraVal = rawVal
+        }
+
+        let matchesFilter = filterLower.isEmpty
+            || label.lowercased().contains(filterLower)
+            || (extraVal?.lowercased().contains(filterLower) ?? false)
+            || sRole.contains(filterLower)
+
+        guard matchesFilter && (!label.isEmpty || sRole == "input" || sRole == "edit") else { return }
+        guard let rect = attrRect(el) else { return }
+
+        // Éviter que la barre latérale ou les boutons répétitifs d'une table (ex: Apple Music / Mail)
+        // ne saturent tout le budget de 60 nœuds avant le contenu principal et la barre de recherche.
+        if filterLower.isEmpty {
+            if sRole == "text" {
+                let isSidebar = rect.origin.x < 210
+                if isSidebar {
+                    if sidebarTextCount >= 10 { return }
+                    sidebarTextCount += 1
+                } else {
+                    if mainTextCount >= 22 { return }
+                    mainTextCount += 1
                 }
-
-                let matchesFilter = filterLower.isEmpty
-                    || label.lowercased().contains(filterLower)
-                    || (extraVal?.lowercased().contains(filterLower) ?? false)
-                    || sRole.contains(filterLower)
-
-                let textOk = (sRole != "text") || !filterLower.isEmpty || staticTextCount < 16
-
-                if matchesFilter && textOk && (!label.isEmpty || sRole == "input" || sRole == "edit") {
-                    if let rect = attrRect(el) {
-                        let key = "\(sRole)|\(label.lowercased())|\(Int(rect.origin.x / 6))|\(Int(rect.origin.y / 6))"
-                        if !seen.contains(key) {
-                            seen.insert(key)
-                            if sRole == "text" { staticTextCount += 1 }
-                            nodes.append(UiNode(
-                                id: nodes.count + 1,
-                                role: sRole,
-                                name: label,
-                                value: extraVal,
-                                bounds: UiRect(
-                                    x: Double(rect.origin.x),
-                                    y: Double(rect.origin.y),
-                                    w: Double(rect.size.width),
-                                    h: Double(rect.size.height)
-                                )
-                            ))
-                        }
-                    }
-                }
+            } else if sRole == "btn" && !label.isEmpty {
+                let rk = "\(sRole)|\(label.lowercased())"
+                let count = (repeatedLabelCounts[rk] ?? 0) + 1
+                repeatedLabelCounts[rk] = count
+                if count > 4 { return }
             }
         }
 
-        for child in attrChildren(el) {
-            if nodes.count >= maxNodes { break }
-            walk(child, depth: depth + 1, menuOnly: menuOnly)
+        let key = "\(sRole)|\(label.lowercased())|\(Int(rect.origin.x / 6))|\(Int(rect.origin.y / 6))"
+        if !seen.contains(key) {
+            seen.insert(key)
+            nodes.append(UiNode(
+                id: nodes.count + 1,
+                role: sRole,
+                name: label,
+                value: extraVal,
+                bounds: UiRect(
+                    x: Double(rect.origin.x),
+                    y: Double(rect.origin.y),
+                    w: Double(rect.size.width),
+                    h: Double(rect.size.height)
+                )
+            ))
+        }
+    }
+
+    func walkBFS(roots: [AXUIElement], menuOnly: Bool) {
+        var queue: [(AXUIElement, Int)] = roots.map { ($0, 0) }
+        var head = 0
+        var visited = 0
+
+        while head < queue.count && nodes.count < maxNodes && visited < maxVisited {
+            if visited % 32 == 0 && Date() > deadline { break }
+            let (el, depth) = queue[head]
+            head += 1
+            visited += 1
+
+            tryAddNode(el, menuOnly: menuOnly)
+            if nodes.count >= maxNodes || depth >= 16 { continue }
+
+            let children = attrChildren(el)
+            // Limiter les très grosses listes/tables pour rester < 100 ms et visiter toute la fenêtre
+            let limit = children.count > 40 ? 40 : children.count
+            for idx in 0..<limit {
+                queue.append((children[idx], depth + 1))
+            }
         }
     }
 
     // 1) Vérifier si un menu contextuel (clic droit) est ouvert au niveau app
     for child in attrChildren(appEl) {
         if attrString(child, kAXRoleAttribute) == "AXMenu" {
-            walk(child, depth: 0, menuOnly: true)
+            walkBFS(roots: [child], menuOnly: true)
             if !nodes.isEmpty {
                 return ("Menu contextuel", nodes, true)
             }
@@ -187,13 +223,27 @@ func readAXNodes(appEl: AXUIElement, filterLower: String) -> (title: String, nod
         // Vérifier d'abord si la fenêtre contient un AXMenu contextuel ouvert
         for child in attrChildren(win) {
             if attrString(child, kAXRoleAttribute) == "AXMenu" {
-                walk(child, depth: 0, menuOnly: true)
+                walkBFS(roots: [child], menuOnly: true)
                 if !nodes.isEmpty {
                     return (winTitle.isEmpty ? "Menu contextuel" : winTitle, nodes, true)
                 }
             }
         }
-        walk(win, depth: 0, menuOnly: false)
+
+        // Prioriser l'élément actuellement focus (ex: champ de recherche actif) et la barre d'outils
+        var priorityRoots: [AXUIElement] = []
+        var focusedElRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &focusedElRef) == .success,
+           let fEl = focusedElRef {
+            priorityRoots.append(fEl as! AXUIElement)
+        }
+        var toolbarRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win, "AXToolbar" as CFString, &toolbarRef) == .success,
+           let tb = toolbarRef {
+            priorityRoots.append(tb as! AXUIElement)
+        }
+        priorityRoots.append(win)
+        walkBFS(roots: priorityRoots, menuOnly: false)
     }
 
     return (winTitle, nodes, false)

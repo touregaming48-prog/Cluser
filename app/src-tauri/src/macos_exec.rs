@@ -531,7 +531,7 @@ impl DesktopExecutor {
             "calendrier" | "calendar" => "Calendar",
             "fichiers" | "finder" => "Finder",
             "courrier" | "mail" => "Mail",
-            "musique" | "music" => "Music",
+            "musique" | "music" | "apple music" | "apple musique" | "itunes" => "Music",
             "aperçu" | "apercu" | "preview" => "Preview",
             _ => app_name.trim(),
         };
@@ -1479,8 +1479,9 @@ if (procs.length === 0) {
     fn type_text_native(&mut self, text: &str, submit: bool) -> Result<String, String> {
         macos_cg::type_unicode(text);
         if submit {
-            thread::sleep(Duration::from_millis(60));
-            let _ = self.press_hotkey(&["return".to_string()]);
+            // Laisser SwiftUI / NSSearchField valider l'état texte avant d'envoyer Entrée
+            thread::sleep(Duration::from_millis(140));
+            macos_cg::post_return_key();
         }
         thread::sleep(Duration::from_millis(80));
         Ok(format!("Texte saisi : \"{text}\" (submit={submit})"))
@@ -1745,7 +1746,7 @@ mod macos_cg {
         }
     }
 
-    fn post_return_key() {
+    pub fn post_return_key() {
         unsafe {
             let down = CGEventCreateKeyboardEvent(std::ptr::null(), 36, true);
             let up = CGEventCreateKeyboardEvent(std::ptr::null(), 36, false);
@@ -1753,39 +1754,40 @@ mod macos_cg {
                 CGEventPost(CG_HID_EVENT_TAP, down);
                 CFRelease(down);
             }
-            thread::sleep(Duration::from_millis(12));
+            thread::sleep(Duration::from_millis(16));
             if !up.is_null() {
                 CGEventPost(CG_HID_EVENT_TAP, up);
                 CFRelease(up);
             }
         }
-        thread::sleep(Duration::from_millis(18));
+        thread::sleep(Duration::from_millis(24));
     }
 
     pub fn type_unicode(text: &str) {
         let normalized = text.replace("\r\n", "\n");
         let lines: Vec<&str> = normalized.split('\n').collect();
         for (idx, line) in lines.iter().enumerate() {
-            if !line.is_empty() {
-                let utf16: Vec<u16> = line.encode_utf16().collect();
-                for chunk in utf16.chunks(16) {
-                    unsafe {
-                        let down = CGEventCreateKeyboardEvent(std::ptr::null(), 0, true);
-                        let up = CGEventCreateKeyboardEvent(std::ptr::null(), 0, false);
-                        if !down.is_null() {
-                            CGEventKeyboardSetUnicodeString(down, chunk.len(), chunk.as_ptr());
-                            CGEventPost(CG_HID_EVENT_TAP, down);
-                            CFRelease(down);
-                        }
-                        thread::sleep(Duration::from_millis(5));
-                        if !up.is_null() {
-                            CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr());
-                            CGEventPost(CG_HID_EVENT_TAP, up);
-                            CFRelease(up);
-                        }
+            // Envoyer caractère par caractère (1 codepoint Unicode à la fois) sur down ET up :
+            // évite que SwiftUI / NSSearchField (ex: Apple Music) n'efface le champ lors du Return.
+            for ch in line.chars() {
+                let mut buf = [0u16; 2];
+                let slice = ch.encode_utf16(&mut buf);
+                unsafe {
+                    let down = CGEventCreateKeyboardEvent(std::ptr::null(), 0, true);
+                    let up = CGEventCreateKeyboardEvent(std::ptr::null(), 0, false);
+                    if !down.is_null() {
+                        CGEventKeyboardSetUnicodeString(down, slice.len(), slice.as_ptr());
+                        CGEventPost(CG_HID_EVENT_TAP, down);
+                        CFRelease(down);
                     }
-                    thread::sleep(Duration::from_millis(10));
+                    thread::sleep(Duration::from_millis(4));
+                    if !up.is_null() {
+                        CGEventKeyboardSetUnicodeString(up, slice.len(), slice.as_ptr());
+                        CGEventPost(CG_HID_EVENT_TAP, up);
+                        CFRelease(up);
+                    }
                 }
+                thread::sleep(Duration::from_millis(8));
             }
             if idx + 1 < lines.len() {
                 post_return_key();
