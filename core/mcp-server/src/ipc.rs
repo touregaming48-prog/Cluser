@@ -454,7 +454,8 @@ fn run_worker(ctx: WorkerContext) {
             continue;
         };
 
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(20)));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
         let _ = stream.set_nodelay(true);
 
         let Ok((mut ws, _)) = client(ctx.url.as_str(), stream) else {
@@ -462,6 +463,9 @@ fn run_worker(ctx: WorkerContext) {
             sleep_interruptible(Duration::from_millis(500), &ctx.stop_worker);
             continue;
         };
+        let _ = ws
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(20)));
 
         ctx.connected.store(true, Ordering::SeqCst);
 
