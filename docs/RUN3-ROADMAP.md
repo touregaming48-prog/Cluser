@@ -31,7 +31,7 @@ Lors des tests réels sur macOS :
   - **Garde-fous :** ne jamais capturer en dehors de la fenêtre active ; ne jamais écrire d'image sur disque ; dégradation propre si aucun pack de langue OCR Windows n'est installé.
   - **Critère de fin :** sur Discord Windows, `get_ui_tree(filter="<ami>")` trouve le pseudo avec son vrai rectangle cliquable en **< 350 ms**, et `cargo test --workspace` + `clippy -D warnings` restent 100 % verts.
 
-- [ ] **A18 — Menus Contextuels Clic Droit & Glissement Fluide `SendInput` Windows** (`feat/r3-a18-windows-context-glide`)
+- [x] **A18 — Menus Contextuels Clic Droit & Glissement Fluide `SendInput` Windows** (`feat/r3-a18-windows-context-glide`)
   - **Glissement fluide :** dans `click_point` (`core/os-adapter/src/windows.rs`), interpoler le mouvement souris sur un léger arc de Bézier (10–18 étapes de 8–10 ms) avant le clic gauche/droit pour correspondre au glissement fluide macOS (désactivable via variable d'env `NONAME_INSTANT_MOUSE=1` pour les benchmarks).
   - **Menus contextuels (clic droit) :** s'assurer qu'après un `click_point(..., MouseButton::Right, false)`, `snapshot_active_window` détecte en priorité le popup menu ouvert (`#32768` / `ControlType_Menu` / `MenuItem` comme *« Actualiser »*, *« Copier »*, *« Nouveau dossier »*) pour que l'IA puisse cliquer dessus immédiatement.
   - **Critère de fin :** test réel Windows : clic droit sur le Bureau ou Chrome → `get_ui_tree(filter="Actualiser")` → clic sur `Actualiser` avec mouvement fluide.

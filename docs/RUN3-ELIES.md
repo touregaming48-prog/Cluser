@@ -28,7 +28,7 @@
 
 ---
 
-## Tâche 2 — `A18` : Menus Contextuels Clic Droit & Glissement Souris Fluide
+## Tâche 2 — `A18` : Menus Contextuels Clic Droit & Glissement Souris Fluide ✅
 - **Branche :** `feat/r3-a18-windows-context-glide`
 - **Fichiers :** `core/os-adapter/src/windows.rs`
 - **À implémenter :**

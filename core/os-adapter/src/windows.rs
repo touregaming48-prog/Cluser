@@ -11,6 +11,7 @@
 //! - [x] A9 : pilotes adaptatifs natifs Windows (détection processus/classe/titre + profils Navigateur, Explorateur, VS Code/Electron, Terminal, Bloc-notes/Office).
 //! - [x] A12 : bureau isolé & suivi des fenêtres/PIDs IA, retour automatique au bureau utilisateur sur `emergency_stop` et nettoyage propre en fin de session.
 //! - [x] A17 : fallback OCR local Windows (`Windows.Media.Ocr`, 0 token image, 0 écriture disque) lorsque UIA renvoie `< 3` nœuds interactifs.
+//! - [x] A18 : glissement souris fluide en arc de Bézier (désactivable via `NONAME_INSTANT_MOUSE=1`) + détection prioritaire des menus contextuels clic droit (`#32768`, `Xaml_WindowedPopupClass`, `Chrome_WidgetWin_2`).
 
 use crate::{
     encode_base64, format_desktop_list, format_desktop_session_summary, DesktopAction, DesktopInfo,
@@ -81,6 +82,7 @@ pub struct WindowsAdapter {
     automation: Option<IUIAutomation>,
     cache_request: Option<IUIAutomationCacheRequest>,
     ocr_engine: Option<Option<OcrEngine>>,
+    last_cursor_pos: Option<(i32, i32)>,
     session: DesktopSessionState,
 }
 
@@ -475,6 +477,83 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn is_instant_mouse_enabled() -> bool {
+    std::env::var("NONAME_INSTANT_MOUSE")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+/// Calcule une trajectoire courbe (arc de Bézier quadratique + ease-in-out cubique)
+/// entre `start` et `end` (10 à 18 étapes), avec arrivée exacte sur `end`.
+pub(crate) fn compute_bezier_glide_points(start: (i32, i32), end: (i32, i32)) -> Vec<(i32, i32)> {
+    let sx = start.0 as f64;
+    let sy = start.1 as f64;
+    let ex = end.0 as f64;
+    let ey = end.1 as f64;
+    let dx = ex - sx;
+    let dy = ey - sy;
+    let dist = dx.hypot(dy);
+    if dist <= 4.0 {
+        return vec![end];
+    }
+
+    let steps = ((dist / 45.0).round() as usize).clamp(10, 18);
+    let arc = (dist * 0.14).clamp(12.0, 60.0);
+    let nx = -dy / dist;
+    let ny = dx / dist;
+    let cx = (sx + ex) * 0.5 + nx * arc;
+    let cy = (sy + ey) * 0.5 + ny * arc;
+
+    let mut points = Vec::with_capacity(steps);
+    for i in 1..=steps {
+        if i == steps {
+            points.push(end);
+            break;
+        }
+        let u = i as f64 / steps as f64;
+        let t = if u < 0.5 {
+            4.0 * u * u * u
+        } else {
+            1.0 - (-2.0 * u + 2.0).powi(3) * 0.5
+        };
+        let one_minus = 1.0 - t;
+        let px = one_minus * one_minus * sx + 2.0 * one_minus * t * cx + t * t * ex;
+        let py = one_minus * one_minus * sy + 2.0 * one_minus * t * cy + t * t * ey;
+        points.push((px.round() as i32, py.round() as i32));
+    }
+    points
+}
+
+impl WindowsAdapter {
+    fn glide_mouse_to(&mut self, x: i32, y: i32) -> Result<(), String> {
+        ensure_dpi_aware();
+        if is_instant_mouse_enabled() {
+            move_mouse_to(x, y)?;
+            self.last_cursor_pos = Some((x, y));
+            return Ok(());
+        }
+
+        let mut pt = POINT::default();
+        let start = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            (pt.x, pt.y)
+        } else if let Some(prev) = self.last_cursor_pos {
+            prev
+        } else {
+            ((x - 90).max(20), (y + 60).max(20))
+        };
+
+        let points = compute_bezier_glide_points(start, (x, y));
+        for (i, (px, py)) in points.iter().enumerate() {
+            if i > 0 {
+                thread::sleep(Duration::from_millis(8));
+            }
+            move_mouse_to(*px, *py)?;
+        }
+        self.last_cursor_pos = Some((x, y));
+        Ok(())
+    }
 }
 
 fn move_mouse_to(x: i32, y: i32) -> Result<(), String> {
@@ -1718,7 +1797,7 @@ impl WindowsAdapter {
                 .ElementFromHandleBuildCache(hwnd, &cache_req)
                 .map_err(|e| format!("ElementFromHandleBuildCache a échoué : {e}"))?;
 
-            let window_title = root
+            let raw_title = root
                 .CachedName()
                 .map(|b| bstr_to_string(&b))
                 .unwrap_or_default();
@@ -1734,8 +1813,13 @@ impl WindowsAdapter {
 
             let proc_name = query_window_process_name(hwnd);
             let class_name = query_window_class_name(hwnd);
-            let profile = detect_app_profile(&proc_name, &class_name, &window_title);
-            let effective_depth = effective_depth_for_profile(profile, max_depth);
+            let is_popup_menu = is_context_menu_window_class(&class_name);
+            let profile = detect_app_profile(&proc_name, &class_name, &raw_title);
+            let effective_depth = if is_popup_menu {
+                max_depth.max(12)
+            } else {
+                effective_depth_for_profile(profile, max_depth)
+            };
 
             let mut walk = Walk {
                 max_depth: effective_depth,
@@ -1743,7 +1827,11 @@ impl WindowsAdapter {
             };
             walk.visit_children(&root, 1);
 
-            let mut nodes = apply_app_profile(profile, walk.nodes);
+            let mut nodes = if is_popup_menu {
+                clean_context_menu_nodes(walk.nodes)
+            } else {
+                apply_app_profile(profile, walk.nodes)
+            };
             if count_interactive_nodes(&nodes) < MIN_INTERACTIVE_FOR_SKIP_OCR {
                 let ocr_nodes = self.recognize_window_ocr(bounds);
                 if !ocr_nodes.is_empty() {
@@ -1751,9 +1839,15 @@ impl WindowsAdapter {
                 }
             }
 
+            let window_title = if is_popup_menu && raw_title.trim().is_empty() {
+                "Menu contextuel".to_string()
+            } else {
+                truncate_chars(&raw_title, MAX_NAME_CHARS)
+            };
+
             Ok(UiSnapshot {
                 window_id: format!("hwnd-{:x}", hwnd.0 as usize),
-                window_title: truncate_chars(&window_title, MAX_NAME_CHARS),
+                window_title,
                 bounds,
                 nodes,
             })
@@ -1761,9 +1855,89 @@ impl WindowsAdapter {
     }
 }
 
+/// Détecte les classes Win32 / XAML / navigateurs / Electron correspondant à un menu contextuel popup.
+pub(crate) fn is_context_menu_window_class(class_name: &str) -> bool {
+    matches!(
+        class_name.trim().to_ascii_lowercase().as_str(),
+        "#32768"
+            | "xaml_windowedpopupclass"
+            | "popuphost"
+            | "chrome_widgetwin_2"
+            | "mozilladropshadowwindowclass"
+            | "menusite"
+    )
+}
+
+struct ContextMenuSearch {
+    found: Option<HWND>,
+}
+
+unsafe extern "system" fn find_context_menu_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let state = &mut *(lparam.0 as *mut ContextMenuSearch);
+    if state.found.is_some() {
+        return BOOL::from(true);
+    }
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return BOOL::from(true);
+    }
+    let mut rect = RECT::default();
+    if GetWindowRect(hwnd, &mut rect).is_err() {
+        return BOOL::from(true);
+    }
+    let bounds = rect_from_win(rect);
+    if bounds.w < 30 || bounds.h < 20 {
+        return BOOL::from(true);
+    }
+    let class_name = query_window_class_name(hwnd);
+    if is_context_menu_window_class(&class_name) {
+        state.found = Some(hwnd);
+    }
+    BOOL::from(true)
+}
+
+fn find_visible_context_menu_hwnd() -> Option<HWND> {
+    let mut state = ContextMenuSearch { found: None };
+    let lparam = LPARAM(&mut state as *mut ContextMenuSearch as isize);
+    let _ = unsafe { EnumWindows(Some(find_context_menu_proc), lparam) };
+    state.found
+}
+
+/// Nettoie les nœuds d'un menu contextuel : conserve tous les éléments interactifs/items de menu,
+/// retire la ponctuation seule et les `Text` qui dupliquent un nom interactif, puis renumérote `1..=N`.
+pub(crate) fn clean_context_menu_nodes(nodes: Vec<UiNode>) -> Vec<UiNode> {
+    let interactive_names: HashSet<String> = nodes
+        .iter()
+        .filter(|n| n.role != UiRole::Text && !n.name.trim().is_empty())
+        .map(|n| n.name.trim().to_ascii_lowercase())
+        .collect();
+
+    let mut out = Vec::new();
+    for mut node in nodes {
+        if node.role == UiRole::Text {
+            if is_punctuation_only(&node.name) {
+                continue;
+            }
+            let lower = node.name.trim().to_ascii_lowercase();
+            if interactive_names.contains(&lower) {
+                continue;
+            }
+        }
+        node.id = out.len() as u32 + 1;
+        out.push(node);
+    }
+    out
+}
+
 impl OsAdapter for WindowsAdapter {
     fn snapshot_active_window(&mut self, max_depth: usize) -> Result<UiSnapshot, String> {
         ensure_dpi_aware();
+        if let Some(menu_hwnd) = find_visible_context_menu_hwnd() {
+            if let Ok(menu_snap) = self.snapshot_hwnd(menu_hwnd, max_depth) {
+                if !menu_snap.nodes.is_empty() {
+                    return Ok(menu_snap);
+                }
+            }
+        }
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.0.is_null() {
             return Err("Aucune fenêtre active (GetForegroundWindow a renvoyé NULL)".into());
@@ -1824,7 +1998,7 @@ impl OsAdapter for WindowsAdapter {
         button: MouseButton,
         double_click: bool,
     ) -> Result<(), String> {
-        move_mouse_to(x, y)?;
+        self.glide_mouse_to(x, y)?;
         thread::sleep(Duration::from_millis(10));
 
         let (down, up) = match button {
@@ -1836,6 +2010,10 @@ impl OsAdapter for WindowsAdapter {
         if double_click {
             thread::sleep(Duration::from_millis(40));
             send_inputs(&[mouse_input(0, 0, 0, down), mouse_input(0, 0, 0, up)])?;
+        }
+        if matches!(button, MouseButton::Right) && !is_instant_mouse_enabled() {
+            // Laisse le temps au popup menu Win32/XAML/navigateur de s'ouvrir avant le snapshot suivant.
+            thread::sleep(Duration::from_millis(60));
         }
         Ok(())
     }
@@ -3166,6 +3344,117 @@ mod tests {
             }
         } else {
             println!("No visible target window found.");
+        }
+    }
+
+    #[test]
+    fn compute_bezier_glide_points_generates_smooth_curved_path_ending_at_target() {
+        assert_eq!(
+            compute_bezier_glide_points((100, 100), (102, 101)),
+            vec![(102, 101)]
+        );
+
+        let pts = compute_bezier_glide_points((100, 200), (500, 200));
+        assert!(
+            (10..=18).contains(&pts.len()),
+            "expected 10..=18 steps, got {}",
+            pts.len()
+        );
+        assert_eq!(*pts.last().unwrap(), (500, 200));
+        // L'arc doit dévier de la ligne droite horizontale y = 200
+        let max_dev = pts.iter().map(|p| (p.1 - 200).abs()).max().unwrap_or(0);
+        assert!(max_dev >= 8, "expected curved arc deviation, got {max_dev}");
+    }
+
+    #[test]
+    fn is_context_menu_window_class_detects_win32_xaml_and_browser_menus() {
+        assert!(is_context_menu_window_class("#32768"));
+        assert!(is_context_menu_window_class("Xaml_WindowedPopupClass"));
+        assert!(is_context_menu_window_class("popuphost"));
+        assert!(is_context_menu_window_class("Chrome_WidgetWin_2"));
+        assert!(is_context_menu_window_class("MozillaDropShadowWindowClass"));
+        assert!(is_context_menu_window_class("MenuSite"));
+        assert!(!is_context_menu_window_class("Chrome_WidgetWin_1"));
+        assert!(!is_context_menu_window_class("CabinetWClass"));
+        assert!(!is_context_menu_window_class("Notepad"));
+    }
+
+    #[test]
+    fn clean_context_menu_nodes_keeps_menu_items_and_drops_duplicate_text() {
+        let mk = |id, role, name: &str, y| UiNode {
+            id,
+            role,
+            name: name.into(),
+            value: None,
+            enabled: true,
+            focused: false,
+            bounds: Rect {
+                x: 100,
+                y,
+                w: 160,
+                h: 24,
+            },
+        };
+        let raw = vec![
+            mk(1, UiRole::Menu, "Actualiser", 10),
+            mk(2, UiRole::Text, "actualiser", 10), // doublon texte
+            mk(3, UiRole::Text, "---", 34),        // séparateur ponctuation
+            mk(4, UiRole::Menu, "Nouveau dossier", 40),
+            mk(5, UiRole::Text, "Raccourci Ctrl+Shift+N", 64),
+        ];
+        let cleaned = clean_context_menu_nodes(raw);
+        assert_eq!(cleaned.len(), 3);
+        assert_eq!(cleaned[0].id, 1);
+        assert_eq!(cleaned[0].name, "Actualiser");
+        assert_eq!(cleaned[1].id, 2);
+        assert_eq!(cleaned[1].name, "Nouveau dossier");
+        assert_eq!(cleaned[2].id, 3);
+        assert_eq!(cleaned[2].name, "Raccourci Ctrl+Shift+N");
+    }
+
+    #[test]
+    #[ignore = "déplace le curseur et ouvre un menu contextuel Windows en direct"]
+    fn live_windows_glide_and_context_menu() {
+        let mut adapter = WindowsAdapter::default();
+        ensure_dpi_aware();
+        let mut original = POINT::default();
+        let has_original = unsafe { GetCursorPos(&mut original) }.is_ok();
+        let start = if has_original {
+            (original.x, original.y)
+        } else {
+            (400, 400)
+        };
+        let target_x = (start.0 + 150).clamp(150, 900);
+        let target_y = start.1.clamp(150, 600);
+
+        let glide_start = std::time::Instant::now();
+        adapter
+            .click_point(target_x, target_y, MouseButton::Right, false)
+            .expect("right click with glide");
+        let click_elapsed = glide_start.elapsed();
+
+        let menu_hwnd = find_visible_context_menu_hwnd();
+        let menu_class = menu_hwnd.map(query_window_class_name);
+        println!(
+            "Right click glide completed in {click_elapsed:?} at ({target_x}, {target_y}) | detected popup={menu_hwnd:?} class={menu_class:?}"
+        );
+
+        let snap = adapter
+            .snapshot_active_window(8)
+            .expect("snapshot after right click");
+        println!(
+            "Snapshot [{}] '{}': {} nodes",
+            snap.window_id,
+            snap.window_title,
+            snap.nodes.len()
+        );
+        for n in snap.nodes.iter().take(15) {
+            println!("  [{}] {:?} \"{}\"", n.id, n.role, n.name);
+        }
+
+        let _ = adapter.press_hotkey(&["Escape".into()]);
+        if has_original {
+            let _ = unsafe { SetCursorPos(original.x, original.y) };
         }
     }
 
