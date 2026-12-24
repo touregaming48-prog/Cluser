@@ -34,6 +34,7 @@ use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -56,8 +57,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SetCursorPos, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, WHEEL_DELTA,
+    IsWindowVisible, SetCursorPos, PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
 };
 
 /// Nombre maximal de nœuds renvoyés dans un snapshot (garde-fou tokens).
@@ -1628,8 +1629,117 @@ pub(crate) fn merge_uia_and_ocr_nodes(
     merged
 }
 
+/// Vérifie rapidement qu'un tampon BGRA8 contient du contenu réel (pas tout noir ni aplat uniforme).
+pub(crate) fn is_bgra_buffer_non_blank(bgra: &[u8]) -> bool {
+    let pixels = bgra.as_chunks::<4>().0;
+    if pixels.is_empty() {
+        return false;
+    }
+    let stride = (pixels.len() / 4096).max(1);
+    let first = pixels[0];
+    let mut diff_count = 0usize;
+    for px in pixels.iter().step_by(stride) {
+        let db = (px[0] as i16 - first[0] as i16).abs();
+        let dg = (px[1] as i16 - first[1] as i16).abs();
+        let dr = (px[2] as i16 - first[2] as i16).abs();
+        if db > 8 || dg > 8 || dr > 8 {
+            diff_count += 1;
+            if diff_count >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Capture le rendu direct d'une fenêtre via `PrintWindow(PW_RENDERFULLCONTENT)` en mémoire.
+/// Fonctionne même lorsque la fenêtre est recouverte par une autre app ou par l'overlay HUD.
+fn try_print_window_bgra(hwnd: HWND, window_bounds: Rect, max_dim: u32) -> Option<(Rect, Vec<u8>)> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let region = Rect {
+        x: window_bounds.x,
+        y: window_bounds.y,
+        w: window_bounds.w.min(max_dim),
+        h: window_bounds.h.min(max_dim),
+    };
+    if region.w < 16 || region.h < 16 {
+        return None;
+    }
+
+    let w = region.w as i32;
+    let h = region.h as i32;
+    let mut pixels = vec![0u8; (region.w * region.h * 4) as usize];
+
+    let lines = unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return None;
+        }
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.is_invalid() {
+            ReleaseDC(None, screen_dc);
+            return None;
+        }
+        let hbm = CreateCompatibleBitmap(screen_dc, w, h);
+        if hbm.is_invalid() {
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(None, screen_dc);
+            return None;
+        }
+        let old = SelectObject(mem_dc, hbm.into());
+        let ok = PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let copied = if ok {
+            GetDIBits(
+                mem_dc,
+                hbm,
+                0,
+                region.h,
+                Some(pixels.as_mut_ptr() as *mut _),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+        SelectObject(mem_dc, old);
+        let _ = DeleteObject(hbm.into());
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
+        copied
+    };
+
+    if lines == 0 || !is_bgra_buffer_non_blank(&pixels) {
+        return None;
+    }
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    Some((region, pixels))
+}
+
 /// Capture uniquement la fenêtre cible en mémoire (BGRA8 top-down, zéro écriture disque).
-fn capture_window_bgra(window_bounds: Rect) -> Result<(Rect, Vec<u8>), String> {
+/// Tente d'abord `PrintWindow(PW_RENDERFULLCONTENT)` (y compris fenêtre recouverte),
+/// puis retombe sur `BitBlt` écran si nécessaire.
+fn capture_window_bgra(hwnd: HWND, window_bounds: Rect) -> Result<(Rect, Vec<u8>), String> {
+    let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600).max(64);
+    if let Some(direct) = try_print_window_bgra(hwnd, window_bounds, max_dim) {
+        return Ok(direct);
+    }
+
     let (vx, vy, vw, vh) = unsafe {
         (
             GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -1639,7 +1749,6 @@ fn capture_window_bgra(window_bounds: Rect) -> Result<(Rect, Vec<u8>), String> {
         )
     };
     let mut region = clamp_region_to_virtual_screen(window_bounds, vx, vy, vw, vh)?;
-    let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600).max(64);
     region.w = region.w.min(max_dim);
     region.h = region.h.min(max_dim);
     if region.w < 16 || region.h < 16 {
@@ -1734,14 +1843,14 @@ impl WindowsAdapter {
 
     /// Exécute l'OCR local `Windows.Media.Ocr` en mémoire sur la fenêtre cible (0 token image).
     /// Dégradation silencieuse si aucun pack de langue OCR Windows n'est disponible.
-    fn recognize_window_ocr(&mut self, window_bounds: Rect) -> Vec<UiNode> {
+    fn recognize_window_ocr(&mut self, hwnd: HWND, window_bounds: Rect) -> Vec<UiNode> {
         if window_bounds.w < 16 || window_bounds.h < 16 {
             return Vec::new();
         }
         let Some(engine) = self.ocr_engine() else {
             return Vec::new();
         };
-        let Ok((capture_rect, bgra)) = capture_window_bgra(window_bounds) else {
+        let Ok((capture_rect, bgra)) = capture_window_bgra(hwnd, window_bounds) else {
             return Vec::new();
         };
         let Ok(ibuf) = CryptographicBuffer::CreateFromByteArray(&bgra) else {
@@ -1833,7 +1942,7 @@ impl WindowsAdapter {
                 apply_app_profile(profile, walk.nodes)
             };
             if count_interactive_nodes(&nodes) < MIN_INTERACTIVE_FOR_SKIP_OCR {
-                let ocr_nodes = self.recognize_window_ocr(bounds);
+                let ocr_nodes = self.recognize_window_ocr(hwnd, bounds);
                 if !ocr_nodes.is_empty() {
                     nodes = merge_uia_and_ocr_nodes(nodes, ocr_nodes);
                 }
@@ -3316,6 +3425,26 @@ mod tests {
     }
 
     #[test]
+    fn is_bgra_buffer_non_blank_rejects_uniform_and_accepts_ui_content() {
+        assert!(!is_bgra_buffer_non_blank(&[]));
+        // Tout noir (RGBA/BGRA avec alpha=255)
+        let black = vec![0u8; 64 * 4];
+        assert!(!is_bgra_buffer_non_blank(&black));
+        // Aplat blanc uniforme
+        let white = vec![255u8; 64 * 4];
+        assert!(!is_bgra_buffer_non_blank(&white));
+        // Contenu UI réel (quelques pixels contrastés)
+        let mut ui = vec![30u8; 64 * 4];
+        ui[8] = 220;
+        ui[9] = 220;
+        ui[10] = 220;
+        ui[20] = 220;
+        ui[21] = 220;
+        ui[22] = 220;
+        assert!(is_bgra_buffer_non_blank(&ui));
+    }
+
+    #[test]
     #[ignore = "nécessite un bureau Windows interactif"]
     fn live_windows_local_ocr_fallback() {
         let mut adapter = WindowsAdapter::default();
@@ -3327,8 +3456,11 @@ mod tests {
             .find(|w| w.title.to_ascii_lowercase().contains("discord"))
             .or_else(|| windows.iter().find(|w| w.is_foreground));
         if let Some(w) = target {
+            let hwnd = parse_hwnd_id(&w.id)
+                .map(|raw| HWND(raw as *mut std::ffi::c_void))
+                .unwrap_or(HWND(std::ptr::null_mut()));
             let start = std::time::Instant::now();
-            let nodes = adapter.recognize_window_ocr(w.bounds);
+            let nodes = adapter.recognize_window_ocr(hwnd, w.bounds);
             let elapsed = start.elapsed();
             println!(
                 "OCR on '{}' ({:?}): {} nodes in {elapsed:?}",
@@ -3634,8 +3766,11 @@ mod tests {
             .snapshot_window(&ocr_target.id, 8)
             .expect("snapshot ocr target window");
         let snap_elapsed = snap_start.elapsed();
+        let ocr_hwnd = parse_hwnd_id(&ocr_target.id)
+            .map(|raw| HWND(raw as *mut std::ffi::c_void))
+            .unwrap_or(HWND(std::ptr::null_mut()));
         let ocr_start = std::time::Instant::now();
-        let ocr_nodes = adapter.recognize_window_ocr(ocr_target.bounds);
+        let ocr_nodes = adapter.recognize_window_ocr(ocr_hwnd, ocr_target.bounds);
         let ocr_elapsed = ocr_start.elapsed();
         println!(
             "Fenêtre OCR '{}' ({:?}) : snapshot={} nœuds ({snap_elapsed:?}), OCR direct={} nœuds ({ocr_elapsed:?})",

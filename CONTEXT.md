@@ -55,6 +55,14 @@
 > - **Prochaine étape :** ...
 > ```
 
+### 2026-12-24 — Elies / Dev 1 (`fix/r3-windows-ocr-printwindow`, **Durcissement OCR Windows : `PrintWindow(PW_RENDERFULLCONTENT)` ✅**)
+- **Fait :**
+  - **Capture directe fenêtre (`core/os-adapter/Cargo.toml` + `windows.rs`)** : ajout de la feature Windows-only `Win32_Storage_Xps`, helper `is_bgra_buffer_non_blank` (évite les frames noires/aplat uniforme), et `try_print_window_bgra` (`PrintWindow(PW_RENDERFULLCONTENT)`) avec fallback automatique vers `BitBlt` écran.
+  - **Preuve live Windows 11 (Discord recouvert par une autre fenêtre) :** au lieu de lire GitHub/Antigravity posé devant Discord comme avec `BitBlt`, `Windows.Media.Ocr` lit désormais **le vrai contenu de `'@MEE6 - Discord'`** (**22 nœuds en `127,13 ms`**, 0 écriture disque, 0 image envoyée au LLM).
+  - **Tests :** `cargo fmt --all -- --check` ✅, `cargo clippy --workspace --all-targets -- -D warnings` (**0 warning**) ✅, `cargo test --workspace` (**83/83 passés** : `43` mcp-server, `36` os-adapter + 6 ignorés, `4` protocol) ✅.
+- **Décisions / Changements de contrat :** Aucun changement dans `app/`, `extensions/`, `scripts/`, `protocol/` ni `macos.rs`.
+- **Prochaine étape :** Merge PR #20, puis attente des updates Extensions d'Idrissa (`B18`/`B19`) pour la Release V1.
+
 ### 2026-12-24 — Elies / Dev 1 (`feat/r3-a19-windows-e2e`, **A19 terminée ✅ — Validation E2E Windows 11 complète, File A Run 3 100 % terminée !**)
 - **Fait :**
   - **Suite E2E live Windows 11 (`core/os-adapter/src/windows.rs`, test ignoré `live_windows_e2e_run3_scenarios`)** :
