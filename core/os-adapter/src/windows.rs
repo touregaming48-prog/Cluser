@@ -3459,6 +3459,244 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "validation E2E Windows 11 Run 3 (Calculatrice + Discord OCR + Clic droit)"]
+    fn live_windows_e2e_run3_scenarios() {
+        let mut adapter = WindowsAdapter::default();
+        ensure_dpi_aware();
+        let mut original = POINT::default();
+        let has_original = unsafe { GetCursorPos(&mut original) }.is_ok();
+        let start = if has_original {
+            (original.x, original.y)
+        } else {
+            (400, 400)
+        };
+
+        // --- Scénario 1 : Calculatrice Windows (100 + 100 = 200) ---
+        println!("=== [Scénario 1] Calculatrice Windows (100 + 100 = 200) ===");
+        let calc_start = std::time::Instant::now();
+        adapter.launch_app("calc", &[]).expect("launch calc");
+
+        let mut calc_win: Option<WindowInfo> = None;
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(200));
+            let wins = adapter.list_windows().unwrap_or_default();
+            if let Some(w) = wins.into_iter().find(|w| {
+                let t = w.title.to_lowercase();
+                t.contains("calculatrice") || t.contains("calculator")
+            }) {
+                calc_win = Some(w);
+                break;
+            }
+        }
+        let calc_win = calc_win.expect("Calculatrice introuvable après 4s");
+        println!(
+            "Fenêtre Calculatrice détectée : [{}] '{}'",
+            calc_win.id, calc_win.title
+        );
+
+        let mut snap = adapter
+            .snapshot_window(&calc_win.id, 12)
+            .expect("snapshot calculator");
+        for _ in 0..16 {
+            if count_interactive_nodes(&snap.nodes) >= 10 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+            if let Ok(next) = adapter.snapshot_window(&calc_win.id, 12) {
+                snap = next;
+            }
+        }
+
+        let find_btn = |s: &UiSnapshot, aliases: &[&str]| -> Option<UiNode> {
+            let is_interactive = |n: &&UiNode| {
+                matches!(
+                    n.role,
+                    UiRole::Btn | UiRole::Menu | UiRole::Link | UiRole::Tab | UiRole::Item
+                )
+            };
+            for alias in aliases {
+                let target = alias.to_lowercase();
+                if let Some(n) = s
+                    .nodes
+                    .iter()
+                    .filter(is_interactive)
+                    .find(|n| n.name.trim().to_lowercase() == target)
+                {
+                    return Some(n.clone());
+                }
+            }
+            for alias in aliases {
+                let target = alias.to_lowercase();
+                if let Some(n) = s.nodes.iter().filter(is_interactive).find(|n| {
+                    let name = n.name.trim().to_lowercase();
+                    name.starts_with(&target) || name.contains(&target)
+                }) {
+                    return Some(n.clone());
+                }
+            }
+            None
+        };
+
+        let clear_btn = find_btn(
+            &snap,
+            &["effacer", "clear", "effacer l'entrée", "clear entry"],
+        );
+        let b1 = find_btn(&snap, &["un", "one", "1"]);
+        let b0 = find_btn(&snap, &["zéro", "zero", "0"]);
+        let bplus = find_btn(&snap, &["plus", "+"]);
+        let beq = find_btn(&snap, &["égal à", "egal a", "equals", "="]);
+
+        if b1.is_none() || b0.is_none() || bplus.is_none() || beq.is_none() {
+            println!(
+                "Boutons disponibles dans Calculatrice ({} nœuds) :",
+                snap.nodes.len()
+            );
+            for n in &snap.nodes {
+                println!("  [{}] {:?} '{}' {:?}", n.id, n.role, n.name, n.bounds);
+            }
+            panic!("Bouton(s) manquant(s) sur la Calculatrice Windows");
+        }
+
+        let b1 = b1.unwrap();
+        let b0 = b0.unwrap();
+        let bplus = bplus.unwrap();
+        let beq = beq.unwrap();
+        println!(
+            "Boutons localisés : clear={:?}, 1='{}' {:?}, 0='{}' {:?}, +='{}' {:?}, =='{}' {:?}",
+            clear_btn.as_ref().map(|n| (&n.name, &n.bounds)),
+            b1.name,
+            b1.bounds,
+            b0.name,
+            b0.bounds,
+            bplus.name,
+            bplus.bounds,
+            beq.name,
+            beq.bounds
+        );
+
+        let click_node = |a: &mut WindowsAdapter, node: &UiNode| {
+            let (cx, cy) = node.bounds.center();
+            a.click_point(cx, cy, MouseButton::Left, false)
+                .unwrap_or_else(|e| panic!("click '{}' failed: {e}", node.name));
+            thread::sleep(Duration::from_millis(80));
+        };
+
+        if let Some(c) = &clear_btn {
+            click_node(&mut adapter, c);
+        }
+        for node in [&b1, &b0, &b0, &bplus, &b1, &b0, &b0, &beq] {
+            click_node(&mut adapter, node);
+        }
+        thread::sleep(Duration::from_millis(150));
+
+        let after_snap = adapter
+            .snapshot_window(&calc_win.id, 12)
+            .expect("snapshot calculator after clicks");
+        let calc_elapsed = calc_start.elapsed();
+        let display_node = after_snap.nodes.iter().find(|n| {
+            n.name.contains("200") || n.value.as_deref().is_some_and(|v| v.contains("200"))
+        });
+        let display_text = display_node
+            .map(|n| format!("name='{}' value={:?}", n.name, n.value))
+            .unwrap_or_else(|| {
+                let sample: Vec<String> = after_snap
+                    .nodes
+                    .iter()
+                    .take(10)
+                    .map(|n| format!("{:?}:'{}'", n.role, n.name))
+                    .collect();
+                format!("NOT FOUND (sample={sample:?})")
+            });
+        println!("Calculatrice résultat en {calc_elapsed:?} : {display_text}");
+        assert!(
+            display_node.is_some(),
+            "Le résultat '200' n'a pas été trouvé dans la Calculatrice : {display_text}"
+        );
+
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_id = format!("hwnd-{:x}", fg.0 as usize);
+        if fg_id.eq_ignore_ascii_case(&calc_win.id) {
+            let _ = adapter.press_hotkey(&["Alt".into(), "F4".into()]);
+            thread::sleep(Duration::from_millis(150));
+        }
+
+        // --- Scénario 2 : Discord / app Electron via OCR local (A17) ---
+        println!("=== [Scénario 2] Discord / Electron OCR local (A17) ===");
+        let windows = adapter.list_windows().unwrap_or_default();
+        let ocr_target = windows
+            .iter()
+            .find(|w| w.title.to_lowercase().contains("discord"))
+            .or_else(|| windows.iter().find(|w| w.is_foreground))
+            .cloned()
+            .expect("Aucune fenêtre visible pour le test OCR");
+        let snap_start = std::time::Instant::now();
+        let ocr_win_snap = adapter
+            .snapshot_window(&ocr_target.id, 8)
+            .expect("snapshot ocr target window");
+        let snap_elapsed = snap_start.elapsed();
+        let ocr_start = std::time::Instant::now();
+        let ocr_nodes = adapter.recognize_window_ocr(ocr_target.bounds);
+        let ocr_elapsed = ocr_start.elapsed();
+        println!(
+            "Fenêtre OCR '{}' ({:?}) : snapshot={} nœuds ({snap_elapsed:?}), OCR direct={} nœuds ({ocr_elapsed:?})",
+            ocr_target.title,
+            ocr_target.bounds,
+            ocr_win_snap.nodes.len(),
+            ocr_nodes.len()
+        );
+        for n in ocr_nodes.iter().take(8) {
+            println!(
+                "  [{}] \"{}\" ({},{},{}x{})",
+                n.id, n.name, n.bounds.x, n.bounds.y, n.bounds.w, n.bounds.h
+            );
+        }
+        assert!(
+            ocr_nodes.len() >= 3,
+            "OCR local a renvoyé moins de 3 nœuds ({})",
+            ocr_nodes.len()
+        );
+        let wb = ocr_target.bounds;
+        for n in &ocr_nodes {
+            let (cx, cy) = n.bounds.center();
+            assert!(
+                cx >= wb.x && cx <= wb.x + wb.w as i32 && cy >= wb.y && cy <= wb.y + wb.h as i32,
+                "Centre OCR ({cx},{cy}) hors fenêtre {wb:?} pour '{}'",
+                n.name
+            );
+        }
+
+        // --- Scénario 3 : Clic droit + menu contextuel (A18) ---
+        println!("=== [Scénario 3] Clic droit + menu contextuel (A18) ===");
+        let target_x = (start.0 + 150).clamp(150, 900);
+        let target_y = start.1.clamp(150, 600);
+        let ctx_start = std::time::Instant::now();
+        adapter
+            .click_point(target_x, target_y, MouseButton::Right, false)
+            .expect("right click with Bezier glide");
+        let click_elapsed = ctx_start.elapsed();
+        let menu_snap = adapter
+            .snapshot_active_window(8)
+            .expect("snapshot context menu");
+        println!(
+            "Clic droit Bézier en {click_elapsed:?} à ({target_x}, {target_y}) -> [{}] '{}' ({} nœuds)",
+            menu_snap.window_id,
+            menu_snap.window_title,
+            menu_snap.nodes.len()
+        );
+        for n in menu_snap.nodes.iter().take(12) {
+            println!("  [{}] {:?} \"{}\"", n.id, n.role, n.name);
+        }
+        let _ = adapter.press_hotkey(&["Escape".into()]);
+        if has_original {
+            let _ = unsafe { SetCursorPos(original.x, original.y) };
+        }
+        assert!(
+            !menu_snap.nodes.is_empty(),
+            "Aucun nœud détecté après clic droit"
+        );
+    }
+
+    #[test]
     #[ignore = "nécessite un bureau Windows interactif"]
     fn snapshot_foreground_window() {
         let mut adapter = WindowsAdapter::default();
