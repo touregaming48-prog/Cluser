@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) & **Run 2** (`docs/RUN2-ROADMAP.md`) : terminés (`A1→A15 ✅`, `B1→B14 ✅`, Onboarding OSS livré, nom `NoNameProject` conservé).
-> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **EN COURS — Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)**. **B17 (macOS) ✅ & A17 (`Windows.Media.Ocr` 160 ms sur Discord) ✅** — Prochain ticket File A pour Elies : **A18 (menus clic droit & glissement fluide)** → **A19 (E2E Windows)**.
+> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **EN COURS — Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)**. **B17 (macOS) ✅, A17 (`Windows.Media.Ocr` 160 ms sur Discord) ✅ & A18 (glissement Bézier & menus clic droit Windows) ✅** — Prochain ticket File A pour Elies : **A19 (Validation E2E Windows complète via `.\scripts\dev.ps1`)**.
 
 ---
 
@@ -36,7 +36,7 @@
 | :--- | :--- | :--- | :--- |
 | `protocol/` | Commun | ✅ v0.2 validée (`filter` + `get_region_screenshot`) | Contrat synchronisé entre `core/`, `app/` et CLIs externes |
 | `core/protocol` | Dev 1 | ✅ Compilable + tests (`stabilize_ids`, `estimate_tokens_saved`) | Prêt pour V1 |
-| `core/os-adapter` | Dev 1 | ✅ **3 étages Windows + macOS natifs (A11, A12, A17 ✅)** (UIA/AX-JXA, **`Windows.Media.Ocr` local 160 ms**, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, bureau isolé, capture zone) | Prêt pour **A18** (glissement Bézier & menus clic droit Windows) |
+| `core/os-adapter` | Dev 1 | ✅ **3 étages Windows + macOS natifs (A11, A12, A17, A18 ✅)** (UIA/AX-JXA, **`Windows.Media.Ocr` local 160 ms**, **glissement Bézier & menus clic droit**, `SendInput`/`CGEvent`, multi-fenêtres, pilotes adaptatifs, bureau isolé, capture zone) | Prêt pour **A19** (Validation E2E Windows via `.\scripts\dev.ps1`) |
 | `core/mcp-server` | Dev 1 | ✅ **Cycles 1→4 + A15 terminés (A7→A15 ✅)** (9 outils MCP, sécurité, self-healing, bureau isolé, **release `0,84 Mo` LTO/strip + `--doctor`**, **Clippy `-D warnings` 0 warning**, `SECURITY.md`) | Prêt pour **A16** (rebranding final une fois le nom officiel choisi) |
 | `app/` | Dev 2 | ✅ **Cycles 1→4 terminés (B7→B14 ✅)** (Multi-IA 7 providers, Mode Supervisé, Bureau IA live + HUD flottant, Templates/Recherche/Export, Sidecar + `--doctor`, curseur Bézier) | **Cycle 5** : Rebranding final **B15** & **README/Release v1.0.0** (**B16**) |
 | `benchmarks/` | Dev 1 | ✅ **Suite reproductible A13** (`bench.mjs`, `REPORT.md`, `results.json`, `run.ps1`) | Chiffres réels prêts à intégrer dans `README.md` |
@@ -54,6 +54,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-24 — Elies / Dev 1 (`feat/r3-a18-windows-context-glide`, **A18 terminée ✅ — Glissement Bézier & Menus contextuels clic droit Windows**)
+- **Fait :**
+  - **Glissement souris fluide (`core/os-adapter/src/windows.rs`)** : trajectoire en arc de Bézier quadratique + ease-in-out cubique (`10..=18` étapes, `8 ms`/étape, arrivée exacte sur la cible) avant chaque `click_point`, désactivable via `NONAME_INSTANT_MOUSE=1` pour les benchmarks ; attente `60 ms` après clic droit pour laisser le popup s'ouvrir.
+  - **Détection prioritaire des menus contextuels clic droit (`windows.rs`)** : `find_visible_context_menu_hwnd()` scanne les popups visibles (`#32768`, `Xaml_WindowedPopupClass`, `PopupHost`, `Chrome_WidgetWin_2`, `MozillaDropShadowWindowClass`, `MenuSite`) avant de retomber sur `GetForegroundWindow()` ; profondeur min `12`, titre par défaut `"Menu contextuel"`, et `clean_context_menu_nodes` (supprime ponctuation seule et doublons `Text`, renumérote `1..=N`).
+  - **Validation live Windows 11 :** `live_windows_glide_and_context_menu` OK — glissement + clic droit en **`173,85 ms`**, menu contextuel lu en **4 nœuds `Menu` exacts** (`Back`, `Forward`, `Reload`, `Open in External Browser`).
+  - **Tests :** `cargo fmt --all -- --check` ✅, `cargo clippy --workspace --all-targets -- -D warnings` (**0 warning**) ✅, `cargo test --workspace` (**82/82 passés** : `43` mcp-server, `35` os-adapter + 5 ignorés, `4` protocol) ✅.
+- **Décisions / Changements de contrat :** Aucun changement dans `app/`, `extensions/`, `scripts/`, `protocol/` ni `macos.rs`.
+- **Prochaine étape :** Merge PR A18, puis **A19** (`feat/r3-a19-windows-e2e` : validation E2E Windows 11 complète via `.\scripts\dev.ps1`).
 
 ### 2026-12-24 — Elies / Dev 1 (`feat/r3-a17-windows-local-ocr`, **A17 terminée ✅ — Étage 3 OCR Local Windows**)
 - **Fait :**
