@@ -55,6 +55,14 @@
 > - **Prochaine étape :** ...
 > ```
 
+### 2026-12-25 — Elies / Dev 1 (`feat/r3-windows-cursor-restore`, **Validation Windows B18/B19 + parité restauration curseur ✅**)
+- **Fait :**
+  - **Validation Windows 11 des commits `B18` + `B19` d'Idrissa** : `app/` `npm.cmd run build` ✅ (`568 ms`), `app/src-tauri` `cargo test` (**9/9 passés** ✅, `close_app` Windows compile et passe), `core/` **83/83 passés**, **0 warning `clippy`**.
+  - **Parité restauration du curseur physique Windows (`core/os-adapter/src/windows.rs`)** : dans `click_point`, mémorise `GetCursorPos` avant le glissement Bézier puis restaure la souris matérielle (`SetCursorPos`) après le clic dès que la distance dépasse `6 px` (comme `CGWarpMouseCursorPosition` sur macOS `B19`), désactivable via `NONAME_KEEP_CURSOR=1`.
+  - **Tests :** `cargo fmt --all -- --check` ✅, `cargo clippy --workspace --all-targets -- -D warnings` (**0 warning**) ✅, `cargo test --workspace` (**84/84 passés**, 6 ignorés) ✅.
+- **Décisions / Changements de contrat :** Aucun fichier modifié dans `app/`, `extensions/`, `scripts/`, `protocol/` ni `macos.rs`.
+- **Prochaine étape :** Merge PR #21, choix final du nom/logo avec Idrissa, passage Public et tag Release (`v0.1.0` / `v1.0.0`).
+
 ### 2026-12-25 — Drissa / Dev 2 (`main`, **B19 terminé ✅ — Run 3 100 % bouclé + `close_app` & restauration curseur**)
 - **Fait :**
   - **Validation terrain macOS (5/5 OK)** : YouTube + minutage `2:30` (`browser_media`) ✅, Amazon DualSense noire + panier sans paiement ✅, Calculatrice clics réels sur boutons ✅, Microsoft Word rédaction ✅, Apple Music (*24K Magic*) & Spotify ✅.
