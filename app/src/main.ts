@@ -519,7 +519,7 @@ let runtimeInfo: AppStatus = {
 };
 
 const ICONS = {
-  brand: `<img src="/cluser-logo.png" class="brand-logo-img" alt="Cluser" />`,
+  brand: `<svg class="cluser-glyph" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Cluser"><ellipse cx="14" cy="14.5" rx="11.2" ry="5.2" transform="rotate(-24 14 14.5)" stroke="currentColor" stroke-width="1.55" stroke-opacity="0.45" stroke-dasharray="18 5 12 4"/><path d="M9.6 6.8L20.8 13.1L15.4 14.9L13.2 20.4L9.6 6.8Z" fill="currentColor"/><path d="M18.6 6.2L19.8 4.6M21.4 8.3L23.2 7.8M21.3 11.4L23.1 12.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`,
   sidebarToggle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`,
   prompt: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
   activity: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
