@@ -8,6 +8,13 @@ use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
+fn normalize_typed_text(raw: &str) -> String {
+    raw.replace("\r\n", "\n")
+        .replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\t", "    ")
+}
+
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     for b in input.as_bytes() {
@@ -153,6 +160,61 @@ impl DesktopExecutor {
 
     pub fn is_stopped(&self) -> bool {
         self.stop_flag.load(Ordering::SeqCst)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn active_window_anchor(&self, fx: f64, fy: f64, fallback_x: f64, fallback_y: f64) -> (f64, f64) {
+        use std::process::Command;
+
+        let script = r#"
+            try
+                tell application "System Events"
+                    set p to first application process whose frontmost is true
+                    set w to front window of p
+                    set pos to position of w
+                    set sz to size of w
+                    return (item 1 of pos as text) & "," & (item 2 of pos as text) & "," & (item 1 of sz as text) & "," & (item 2 of sz as text)
+                end tell
+            on error
+                return ""
+            end try
+        "#;
+        if let Ok(out) = Command::new("osascript").args(["-e", script]).output() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            let parts: Vec<f64> = txt
+                .trim()
+                .split(',')
+                .filter_map(|s| s.trim().parse::<f64>().ok())
+                .collect();
+            if parts.len() == 4 && parts[2] > 60.0 && parts[3] > 60.0 {
+                let x = parts[0] + parts[2] * fx.clamp(0.08, 0.92);
+                let y = parts[1] + parts[3] * fy.clamp(0.08, 0.92);
+                return (x.max(24.0), y.max(24.0));
+            }
+        }
+        (fallback_x, fallback_y)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn active_window_anchor(&self, fx: f64, fy: f64, fallback_x: f64, fallback_y: f64) -> (f64, f64) {
+        use noname_os_adapter::OsAdapter;
+
+        if let Ok(wins) = self.win_adapter.list_windows() {
+            if let Some(fg) = wins.into_iter().find(|w| w.is_foreground) {
+                if fg.bounds.w > 60 && fg.bounds.h > 60 {
+                    let scale = self.overlay_scale_factor();
+                    let x = (fg.bounds.x as f64 + fg.bounds.w as f64 * fx.clamp(0.08, 0.92)) / scale;
+                    let y = (fg.bounds.y as f64 + fg.bounds.h as f64 * fy.clamp(0.08, 0.92)) / scale;
+                    return (x.max(24.0), y.max(24.0));
+                }
+            }
+        }
+        (fallback_x, fallback_y)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn active_window_anchor(&self, _fx: f64, _fy: f64, fallback_x: f64, fallback_y: f64) -> (f64, f64) {
+        (fallback_x, fallback_y)
     }
 
     fn show_cursor(&self, x: f64, y: f64, label: &str, bounds: Option<UiRect>) {
@@ -385,6 +447,13 @@ impl DesktopExecutor {
         let res = self.browser.call("extract", json!({}))?;
         let kind = res.get("kind").and_then(Value::as_str).unwrap_or("web");
         let title = res.get("title").and_then(Value::as_str).unwrap_or("Page web");
+        let (ax, ay) = self.active_window_anchor(0.46, 0.34, 480.0, 260.0);
+        self.show_cursor(
+            ax,
+            ay,
+            &format!("Lecture DOM · {}", &title.chars().take(24).collect::<String>()),
+            None,
+        );
         let url = res.get("url").and_then(Value::as_str).unwrap_or("");
         let summary = res.get("summary").and_then(Value::as_str).unwrap_or("");
         let cookie_banner = res
@@ -611,6 +680,8 @@ impl DesktopExecutor {
         }
 
         thread::sleep(Duration::from_millis(280));
+        let (ax, ay) = self.active_window_anchor(0.48, 0.30, 520.0, 240.0);
+        self.show_cursor(ax, ay, &format!("Ouverture · {normalized}"), None);
         Ok(format!(
             "Application '{normalized}' ouverte et mise au premier plan (document prêt)."
         ))
@@ -770,9 +841,12 @@ impl DesktopExecutor {
     fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
         use noname_os_adapter::OsAdapter;
 
-        self.show_cursor(420.0, 220.0, &format!("Ouverture · {app_name}"), None);
+        let (ax, ay) = self.active_window_anchor(0.48, 0.30, 520.0, 240.0);
+        self.show_cursor(ax, ay, &format!("Ouverture · {app_name}"), None);
         self.win_adapter.launch_app(app_name, &[])?;
         thread::sleep(Duration::from_millis(320));
+        let (ax2, ay2) = self.active_window_anchor(0.48, 0.30, 520.0, 240.0);
+        self.show_cursor(ax2, ay2, &format!("Actif · {app_name}"), None);
         Ok(format!("Application '{app_name}' ouverte sur Windows."))
     }
 
@@ -1328,8 +1402,9 @@ if (procs.length === 0) {
 
     fn scroll(&mut self, direction: &str, amount: i32) -> Result<String, String> {
         let dir = direction.trim().to_lowercase();
+        let (ax, ay) = self.active_window_anchor(0.50, 0.52, 640.0, 420.0);
         if self.last_tree_from_browser && self.browser.is_connected() {
-            self.show_cursor(640.0, 420.0, &format!("Scroll DOM · {dir}"), None);
+            self.show_cursor(ax, ay, &format!("Scroll DOM · {dir}"), None);
             if self.browser.call("scroll", json!({ "direction": dir })).is_ok() {
                 thread::sleep(Duration::from_millis(320));
                 return Ok(format!("Défilement page web ({dir}) effectué"));
@@ -1342,8 +1417,9 @@ if (procs.length === 0) {
     fn scroll_native(&mut self, dir: &str, amount: i32) -> Result<String, String> {
         let lines = amount.clamp(1, 20);
         let delta = if dir == "up" { lines } else { -lines };
-        self.show_cursor(640.0, 420.0, &format!("Scroll · {dir}"), None);
-        macos_cg::scroll_vertical(640.0, 420.0, delta);
+        let (ax, ay) = self.active_window_anchor(0.50, 0.52, 640.0, 420.0);
+        self.show_cursor(ax, ay, &format!("Scroll · {dir}"), None);
+        macos_cg::scroll_vertical(ax, ay, delta);
         thread::sleep(Duration::from_millis(240));
         Ok(format!("Défilement {dir} ({lines} crans) effectué"))
     }
@@ -1540,24 +1616,35 @@ if (procs.length === 0) {
     }
 
     fn type_text(&mut self, text: &str, id: Option<u32>, submit: bool) -> Result<String, String> {
+        let clean = normalize_typed_text(text);
+        let preview: String = clean
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(24)
+            .collect();
+
         if let Some(target_id) = id {
             if self.last_tree_from_browser && self.browser.is_connected() {
                 let res = self.browser.call(
                     "type",
-                    json!({ "id": target_id, "text": text, "submit": submit }),
+                    json!({ "id": target_id, "text": clean, "submit": submit }),
                 )?;
                 if let Some(b) = res.get("bounds").cloned().and_then(|v| serde_json::from_value::<UiRect>(v).ok()) {
                     let cx = b.x + b.w / 2.0;
                     let cy = b.y + b.h / 2.0;
-                    self.show_cursor(cx, cy, &format!("Saisie DOM · {}", &text.chars().take(22).collect::<String>()), Some(b));
+                    self.show_cursor(cx, cy, &format!("Saisie DOM · {preview}"), Some(b));
                 }
                 thread::sleep(Duration::from_millis(240));
-                return Ok(format!("Texte saisi dans champ DOM [{target_id}] : \"{text}\" (submit={submit})"));
+                return Ok(format!("Texte saisi dans champ DOM [{target_id}] : \"{clean}\" (submit={submit})"));
             }
             let _ = self.click_element(Some(target_id), None, None, "left", false)?;
         }
-        self.show_cursor(520.0, 260.0, &format!("Clavier · {}", &text.chars().take(24).collect::<String>()), None);
-        self.type_text_native(text, submit)
+        let (ax, ay) = self.active_window_anchor(0.44, 0.36, 520.0, 260.0);
+        self.show_cursor(ax, ay, &format!("Clavier · {preview}"), None);
+        thread::sleep(Duration::from_millis(180));
+        self.type_text_native(&clean, submit)
     }
 
     #[cfg(target_os = "macos")]
@@ -1595,7 +1682,8 @@ if (procs.length === 0) {
         }
 
         let label = format!("Raccourci · {}", keys.join("+"));
-        self.show_cursor(480.0, 240.0, &label, None);
+        let (ax, ay) = self.active_window_anchor(0.50, 0.26, 480.0, 240.0);
+        self.show_cursor(ax, ay, &label, None);
 
         let mut modifiers = Vec::new();
         let mut main_key: Option<String> = None;
@@ -1660,7 +1748,8 @@ if (procs.length === 0) {
             return Err("Liste keys vide".into());
         }
         let label = format!("Raccourci · {}", keys.join("+"));
-        self.show_cursor(480.0, 240.0, &label, None);
+        let (ax, ay) = self.active_window_anchor(0.50, 0.26, 480.0, 240.0);
+        self.show_cursor(ax, ay, &label, None);
         self.win_adapter.press_hotkey(keys)?;
         thread::sleep(Duration::from_millis(120));
         Ok(format!("Raccourci exécuté sur Windows : {}", keys.join("+")))
@@ -1853,17 +1942,20 @@ mod macos_cg {
                         CGEventPost(CG_HID_EVENT_TAP, down);
                         CFRelease(down);
                     }
-                    thread::sleep(Duration::from_millis(4));
+                    thread::sleep(Duration::from_millis(6));
                     if !up.is_null() {
                         CGEventKeyboardSetUnicodeString(up, slice.len(), slice.as_ptr());
                         CGEventPost(CG_HID_EVENT_TAP, up);
                         CFRelease(up);
                     }
                 }
-                thread::sleep(Duration::from_millis(8));
+                // Légère pause supplémentaire après les espaces/ponctuations pour éviter les espaces avalés dans Word
+                let pause_ms = if ch == ' ' || ch == '.' || ch == ',' { 16 } else { 11 };
+                thread::sleep(Duration::from_millis(pause_ms));
             }
             if idx + 1 < lines.len() {
                 post_return_key();
+                thread::sleep(Duration::from_millis(16));
             }
         }
     }
@@ -1884,6 +1976,20 @@ mod macos_cg {
                 CFRelease(ev);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod common_tests {
+    use super::normalize_typed_text;
+
+    #[test]
+    fn normalize_typed_text_unescapes_literal_newlines_and_tabs() {
+        assert_eq!(
+            normalize_typed_text("Titre\\n\\nParagraphe 1\\n\\tPuce"),
+            "Titre\n\nParagraphe 1\n    Puce"
+        );
+        assert_eq!(normalize_typed_text("A\r\nB\\r\\nC"), "A\nB\nC");
     }
 }
 
