@@ -1,4 +1,4 @@
-# Rapport de Benchmarks — NoNameProject (`noname-mcp-server`)
+# Rapport de Benchmarks — Cluser (`noname-mcp-server`)
 
 > Généré automatiquement par `node benchmarks/bench.mjs` le **2026-12-23T11:56:37.433Z**.
 

@@ -481,13 +481,15 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
 }
 
 fn is_instant_mouse_enabled() -> bool {
-    std::env::var("NONAME_INSTANT_MOUSE")
+    std::env::var("CLUSER_INSTANT_MOUSE")
+        .or_else(|_| std::env::var("NONAME_INSTANT_MOUSE"))
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false)
 }
 
 fn is_cursor_restore_disabled() -> bool {
-    std::env::var("NONAME_KEEP_CURSOR")
+    std::env::var("CLUSER_KEEP_CURSOR")
+        .or_else(|_| std::env::var("NONAME_KEEP_CURSOR"))
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false)
 }

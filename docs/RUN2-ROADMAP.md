@@ -223,7 +223,7 @@ flowchart TD
   - Rédiger `SECURITY.md` (modèle de menace, politique fail-closed, stockage local des clés, procédure de signalement) et `docs/ADAPTER-GUIDE.md` (comment contribuer un adaptateur Linux AT-SPI2).
   - **Critère de fin :** codebase `core/` irréprochable pour des contributeurs externes.
 
-- [ ] **A16 — Rebranding Final `core/`** (`feat/r2-a16-rebrand-core`)
+- [x] **A16 — Rebranding Final `core/`** (`feat/r2-a16-cluser-core-rebrand`)
   - Appliquer le **nom officiel** choisi ensemble dans `core/` (noms de binaire, logs, `--help`, `Cargo.toml`) en vérifiant toute la suite de tests.
   - **Critère de fin :** aucune trace résiduelle de `NoNameProject` côté `core/`.
 

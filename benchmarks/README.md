@@ -1,4 +1,4 @@
-# Benchmarks — NoNameProject (`benchmarks/`)
+# Benchmarks — Cluser (`benchmarks/`)
 
 Suite reproductible et sans dépendance externe permettant de mesurer les gains réels de `noname-mcp-server` (latence, tokens, RAM, taille du binaire) sur **Windows** et **macOS**.
 
