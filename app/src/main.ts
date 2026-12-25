@@ -3357,9 +3357,9 @@ function render(): void {
           <div class="sidebar-top-row">
             <div class="workspace-brand">
               <div class="brand-mark">${ICONS.brand}</div>
-              <div>
-                <div class="brand-name">Cluser</div>
-                <div class="brand-ver">v0.1 · Bureau IA</div>
+              <div class="brand-inline">
+                <span class="brand-name">Cluser</span>
+                <span class="brand-ver-pill">0.1</span>
               </div>
             </div>
             <button class="sidebar-toggle-btn" data-toggle-sidebar title="Masquer la barre latérale (Cmd+B)">
@@ -3380,7 +3380,6 @@ function render(): void {
             <button class="nav-item ${activeTab === "extensions" ? "active" : ""}" data-tab="extensions">
               <span class="nav-left">${ICONS.extensions}<span>${dict.nav.extensions}</span></span>
             </button>
-            <div class="nav-divider"></div>
             <button class="nav-item ${activeTab === "settings" ? "active" : ""}" data-tab="settings">
               <span class="nav-left">${ICONS.settings}<span>${dict.nav.settings}</span></span>
             </button>
@@ -3424,12 +3423,20 @@ function render(): void {
         </div>
 
         <div class="sidebar-footer">
-          <div class="engine-status">
-            <span class="status-dot ${dotClass}"></span>
-            <span>${statusText}</span>
-          </div>
-          <div class="theme-row">
-            <span class="os-label">${runtimeInfo.platform} · ${locale.toUpperCase()}</span>
+          <div class="footer-compact-row">
+            <div class="footer-status-col">
+              <div class="engine-status">
+                <span class="status-dot ${dotClass}"></span>
+                <span class="engine-status-label">${statusText}</span>
+              </div>
+              <span class="os-label">${
+                runtimeInfo.platform === "macos"
+                  ? "macOS"
+                  : runtimeInfo.platform === "windows"
+                  ? "Windows"
+                  : runtimeInfo.platform
+              } · ${locale.toUpperCase()}</span>
+            </div>
             <button id="btn-theme" class="icon-btn" title="${dict.status.toggleTheme}">
               ${effectiveDark ? ICONS.sun : ICONS.moon}
             </button>

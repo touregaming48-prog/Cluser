@@ -74,6 +74,25 @@ body,
   user-select: none;
 }
 
+/* Scrollbars fines et discrètes (macOS WebKit + Windows WebView2) */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
 .layout {
   display: flex;
   height: 100vh;
@@ -82,8 +101,8 @@ body,
 }
 
 .sidebar {
-  width: 216px;
-  flex: 0 0 216px;
+  width: 236px;
+  flex: 0 0 236px;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   height: 100vh;
@@ -96,11 +115,11 @@ body,
 }
 
 .sidebar-inner {
-  width: 216px;
+  width: 236px;
   height: 100vh;
   display: flex;
   flex-direction: column;
-  padding: 18px 12px 14px;
+  padding: 12px 10px 10px;
   opacity: 1;
   transform: translateX(0);
   will-change: transform, opacity;
@@ -131,7 +150,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 4px 16px 8px;
+  padding: 2px 2px 10px 4px;
 }
 
 .sidebar-top-row .workspace-brand {
@@ -226,11 +245,28 @@ body,
   height: 30px;
 }
 
+.brand-inline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
 .brand-name {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   color: var(--text-primary);
+}
+
+.brand-ver-pill {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+  border-radius: 999px;
+  line-height: 1.4;
 }
 
 .brand-ver {
@@ -241,7 +277,7 @@ body,
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .nav-item {
@@ -250,8 +286,8 @@ body,
   justify-content: space-between;
   gap: 9px;
   width: 100%;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
+  padding: 7px 9px;
+  border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -289,20 +325,38 @@ body,
 }
 
 .sidebar-footer {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.footer-compact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px;
+}
+
+.footer-status-col {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  gap: 2px;
+  min-width: 0;
 }
 
 .engine-status {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 7px;
+  padding: 0;
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.engine-status-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .status-dot {
@@ -1431,8 +1485,8 @@ body,
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin-top: 12px;
-  padding-top: 12px;
+  margin-top: 10px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
   overflow: hidden;
 }
@@ -1441,13 +1495,13 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 8px 8px;
+  padding: 0 6px 6px;
 }
 
 .history-label {
   font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--text-tertiary);
 }
@@ -1477,6 +1531,29 @@ body,
   flex-direction: column;
   gap: 2px;
   padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.history-list:hover {
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.history-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.history-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.history-list::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+
+.history-list:hover::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
 }
 
 .history-item {
@@ -1907,15 +1984,16 @@ body,
 /* B11-B12: History search, 1-click prompt templates & open windows list */
 .history-search-input {
   width: 100%;
-  margin: 0 0 8px;
-  padding: 6px 9px;
+  height: 30px;
+  margin: 0 0 7px;
+  padding: 0 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--surface-subtle);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
   outline: none;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
 .history-search-input:focus {
