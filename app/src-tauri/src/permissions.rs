@@ -81,7 +81,7 @@ impl PermissionGate {
     pub fn scope_for_tool(tool: &str) -> &'static str {
         match tool {
             "get_ui_tree" | "wait_ms" | "browser_extract" | "browser_list_tabs" => "read_ui_tree",
-            "launch_app" | "open_url" | "open_search" => "launch_app",
+            "launch_app" | "close_app" | "open_url" | "open_search" => "launch_app",
             "manage_desktop" => "manage_desktop",
             "click_element"
             | "type_text"
@@ -242,6 +242,7 @@ mod tests {
         assert_eq!(PermissionGate::scope_for_tool("get_ui_tree"), "read_ui_tree");
         assert_eq!(PermissionGate::scope_for_tool("browser_extract"), "read_ui_tree");
         assert_eq!(PermissionGate::scope_for_tool("launch_app"), "launch_app");
+        assert_eq!(PermissionGate::scope_for_tool("close_app"), "launch_app");
         assert_eq!(PermissionGate::scope_for_tool("open_search"), "launch_app");
         assert_eq!(PermissionGate::scope_for_tool("click_element"), "mouse_keyboard");
         assert_eq!(PermissionGate::scope_for_tool("manage_desktop"), "manage_desktop");

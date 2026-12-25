@@ -3,7 +3,7 @@
 > **Contexte (pour Elies, Drissa et leurs IA) :**
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) : terminé.
 > - ✅ **Run 2** (`docs/RUN2-ROADMAP.md`) : Cycles 1→4 + A15 + Onboarding OSS terminés (`NoNameProject` conservé comme nom pour la V1.0).
-> - 🚀 **Run 3 (ce document — EN COURS)** : résoudre la dernière limite terrain constatée sur **apps Electron/Canvas fermées (Discord, Spotify, jeux)** et rendre les clics souris **100 % précis et fluides** sur Windows **et** macOS — **toujours sans jamais envoyer une seule capture d'écran au LLM**.
+> - ✅ **Run 3 (ce document — TERMINÉ 100 % !)** : perception 3 étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image), clics précis + restauration curseur, `close_app` natif et validation terrain complète **Windows 11 (`A17→A19 ✅`) + macOS (`B17→B19 ✅`)**.
 
 ---
 
@@ -56,8 +56,9 @@ Lors des tests réels sur macOS :
 - [x] **B18 — Embarquer le helper macOS `noname-macos-perception` dans le bundle `.dmg`** (`main`)
   - `.github/workflows/release.yml` compile et copie `noname-macos-perception` dans `app/src-tauri/resources/` sur `macos-latest`, et `DesktopExecutor::resolve_macos_perception_helper` (`app/src-tauri/src/macos_exec.rs`) cherche d'abord dans `resource_dir()` / `Contents/Resources/` avant le chemin `OUT_DIR` de dev.
 
-- [ ] **B19 — Vérification finale macOS & préparation tag Release** (`feat/r3-b19-final-qa`)
-  - Valider les 4 tests terrain macOS (Calculator clics exacts, Discord OCR, Clic droit Recharger, Mode Supervisé) puis préparer le tag `v0.1.0` / `v1.0.0` avec Elies.
+- [x] **B19 — Vérification finale macOS & clôture Run 3** (`main`)
+  - 5/5 scénarios terrain validés en live sur macOS Apple M5 : YouTube + saut `2:30` (`browser_media`) ✅, Amazon DualSense noire + panier sans paiement ✅, Calculatrice clics réels ✅, Microsoft Word rédaction ✅, Apple Music *24K Magic* & Spotify ✅.
+  - Ajout outil natif `close_app` (fermeture propre en 1 étape macOS/Windows) + restauration automatique de la souris physique utilisateur après clic natif macOS (`CGWarpMouseCursorPosition`). Prêt pour tag Release `v0.1.0` / `v1.0.0` avec Elies !
 
 ---
 

@@ -150,6 +150,17 @@ fn canonical_tools() -> Vec<CanonicalTool> {
             }),
         },
         CanonicalTool {
+            name: "close_app",
+            description: "Ferme proprement une application en 1 seule étape (ex: Apple Music / Music, Spotify, Calculator, Word, Chrome) sans avoir besoin de l'ouvrir ni de faire Cmd+Q.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Nom de l'application à fermer (ex: Music, Apple Music, Spotify, Calculator, Word)." }
+                },
+                "required": ["name"]
+            }),
+        },
+        CanonicalTool {
             name: "open_search",
             description: "Ouvre directement une recherche vérifiée (jamais de 404) sur wikipedia, amazon, youtube, google ou github. TOUJOURS utiliser cet outil en premier pour toute recherche sur un site !",
             schema: json!({
@@ -260,7 +271,7 @@ fn canonical_tools() -> Vec<CanonicalTool> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "tool": { "type": "string", "description": "Nom de l'outil: launch_app, press_hotkey, type_text, click_element, wait_ms" },
+                                "tool": { "type": "string", "description": "Nom de l'outil: launch_app, close_app, press_hotkey, type_text, click_element, wait_ms" },
                                 "args": { "type": "object", "description": "Arguments JSON de l'outil" }
                             },
                             "required": ["tool", "args"]
@@ -1835,7 +1846,7 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 16);
+        assert_eq!(count, 17);
 
         let gemini = gemini_tool_declarations();
         let g_decls = gemini[0]["functionDeclarations"].as_array().unwrap();

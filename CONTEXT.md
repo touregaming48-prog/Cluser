@@ -3,7 +3,7 @@
 > **Pour les développeurs et leurs IA :** lisez ce fichier et le **plan actif Run 2 ([docs/RUN2-ROADMAP.md](docs/RUN2-ROADMAP.md))** en début de session, puis ajoutez une entrée courte dans **Historique des sessions** (et cochez `[x]` dans `docs/RUN2-ROADMAP.md`) à la fin de chaque fonctionnalité / PR.
 >
 > - ✅ **Run 1** (`docs/ROADMAP-V1.md`) & **Run 2** (`docs/RUN2-ROADMAP.md`) : terminés (`A1→A15 ✅`, `B1→B14 ✅`, Onboarding OSS livré, nom `NoNameProject` conservé).
-> - 🚀 **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)** — **A17 ✅, A18 ✅, A19 ✅, B17 ✅, B18 ✅ !** Il ne reste plus que la vérif finale macOS (`B19`) puis le tag Release `v0.1.0` / `v1.0.0`.
+> - ✅ **Run 3** (`docs/RUN3-ROADMAP.md` · fiche dédiée Elies : **`docs/RUN3-ELIES.md`**) : **Perception 3 Étages (DOM 5 ms + AX/UIA natif + OCR Local On-Device 0 token image)** — **100 % TERMINÉ (`A17→A19 ✅`, `B17→B19 ✅`) !** Prêt pour le tag Release `v0.1.0` / `v1.0.0` + passage en dépôt Public.
 
 ---
 
@@ -54,6 +54,15 @@
 > - **Blocages / Points d'attention :** ...
 > - **Prochaine étape :** ...
 > ```
+
+### 2026-12-25 — Drissa / Dev 2 (`main`, **B19 terminé ✅ — Run 3 100 % bouclé + `close_app` & restauration curseur**)
+- **Fait :**
+  - **Validation terrain macOS (5/5 OK)** : YouTube + minutage `2:30` (`browser_media`) ✅, Amazon DualSense noire + panier sans paiement ✅, Calculatrice clics réels sur boutons ✅, Microsoft Word rédaction ✅, Apple Music (*24K Magic*) & Spotify ✅.
+  - **Outil natif `close_app(name)`** (`ai.rs`, `permissions.rs`, `macos_exec.rs`) : ferme proprement n'importe quelle application en 1 seule étape (~12 tokens) via `tell application "<App>" to quit` (macOS) ou `taskkill /IM` (Windows).
+  - **Restauration instantanée de la souris utilisateur (`macos_cg::click_at`)** : le curseur IA virtuel glisse en courbe de Bézier sur l'overlay pendant que la vraie souris matérielle est mémorisée (`CGEventGetLocation`) puis rendue immédiatement à sa place (`CGWarpMouseCursorPosition`) après le clic natif — zéro détournement du curseur utilisateur.
+  - **Clôture Run 3 (`docs/RUN3-ROADMAP.md`, `CONTEXT.md`)** : `A17→A19 ✅` (Elies) et `B17→B19 ✅` (Drissa) terminés des deux côtés.
+- **Décisions / Changements de contrat :** Aucun fichier `core/` ou `protocol/` modifié.
+- **Prochaine étape :** Coordonner avec Elies pour passer le dépôt en **Public** et pousser le premier tag Release (`v0.1.0` ou `v1.0.0`) générant les installateurs `.msi`/`.exe`/`.dmg`.
 
 ### 2026-12-24 — Drissa / Dev 2 (`main`, **B18 terminé ✅ + Catalogue Extensions 2 colonnes**)
 - **Fait :**

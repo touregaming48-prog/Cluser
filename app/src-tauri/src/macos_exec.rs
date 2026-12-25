@@ -87,6 +87,10 @@ impl DesktopExecutor {
                 "Lancer l'application \"{}\"",
                 args.get("name").and_then(Value::as_str).unwrap_or("?")
             ),
+            "close_app" => format!(
+                "Fermer l'application \"{}\"",
+                args.get("name").and_then(Value::as_str).unwrap_or("?")
+            ),
             "open_url" => format!(
                 "Ouvrir l'URL {}",
                 args.get("url").and_then(Value::as_str).unwrap_or("?")
@@ -230,6 +234,14 @@ impl DesktopExecutor {
                     self.last_tree_from_browser = false;
                 }
                 self.launch_app(app_name)
+            }
+            "close_app" => {
+                let app_name = args
+                    .get("name")
+                    .or_else(|| args.get("app_name"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Paramètre manquant: name".to_string())?;
+                self.close_app(app_name)
             }
             "open_url" => {
                 self.prefer_browser_dom = true;
@@ -514,10 +526,8 @@ impl DesktopExecutor {
     }
 
     #[cfg(target_os = "macos")]
-    fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
-        use std::process::Command;
-
-        let normalized = match app_name.trim().to_lowercase().as_str() {
+    fn normalize_macos_app_name(app_name: &str) -> &str {
+        match app_name.trim().to_lowercase().as_str() {
             "word" | "ms word" | "microsoft word" => "Microsoft Word",
             "excel" | "ms excel" | "microsoft excel" => "Microsoft Excel",
             "powerpoint" | "ms powerpoint" | "microsoft powerpoint" => "Microsoft PowerPoint",
@@ -534,7 +544,14 @@ impl DesktopExecutor {
             "musique" | "music" | "apple music" | "apple musique" | "itunes" => "Music",
             "aperçu" | "apercu" | "preview" => "Preview",
             _ => app_name.trim(),
-        };
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
+        use std::process::Command;
+
+        let normalized = Self::normalize_macos_app_name(app_name);
 
         self.show_cursor(420.0, 220.0, &format!("Ouverture · {normalized}"), None);
 
@@ -597,6 +614,32 @@ impl DesktopExecutor {
         Ok(format!(
             "Application '{normalized}' ouverte et mise au premier plan (document prêt)."
         ))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn close_app(&mut self, app_name: &str) -> Result<String, String> {
+        use std::process::Command;
+
+        let normalized = Self::normalize_macos_app_name(app_name);
+        if normalized.eq_ignore_ascii_case("finder") {
+            return Err("Finder ne peut pas être quitté sur macOS.".into());
+        }
+
+        self.show_cursor(420.0, 220.0, &format!("Fermeture · {normalized}"), None);
+        let safe_app = normalized.replace('"', "\\\"");
+        let script = format!("tell application \"{safe_app}\" to quit");
+        let output = Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("Impossible de fermer {normalized} : {e}"))?;
+
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!("Échec fermeture '{normalized}' : {err}"));
+        }
+
+        thread::sleep(Duration::from_millis(220));
+        Ok(format!("Application '{normalized}' fermée proprement."))
     }
 
     #[cfg(target_os = "windows")]
@@ -733,9 +776,51 @@ impl DesktopExecutor {
         Ok(format!("Application '{app_name}' ouverte sur Windows."))
     }
 
+    #[cfg(target_os = "windows")]
+    fn close_app(&mut self, app_name: &str) -> Result<String, String> {
+        use std::process::Command;
+
+        let exe = match app_name.trim().to_lowercase().as_str() {
+            "spotify" => "Spotify.exe",
+            "music" | "apple music" | "apple musique" | "musique" => "AppleMusic.exe",
+            "discord" => "Discord.exe",
+            "chrome" | "google chrome" => "chrome.exe",
+            "edge" | "microsoft edge" => "msedge.exe",
+            "word" | "microsoft word" => "WINWORD.EXE",
+            "notepad" | "bloc-notes" => "Notepad.exe",
+            "calculator" | "calculatrice" | "calc" => "CalculatorApp.exe",
+            other if other.ends_with(".exe") => app_name.trim(),
+            _ => {
+                let cleaned = app_name.trim();
+                self.show_cursor(420.0, 220.0, &format!("Fermeture · {cleaned}"), None);
+                let _ = Command::new("taskkill")
+                    .args(["/IM", &format!("{cleaned}.exe")])
+                    .output();
+                return Ok(format!("Fermeture demandée pour '{cleaned}'."));
+            }
+        };
+
+        self.show_cursor(420.0, 220.0, &format!("Fermeture · {exe}"), None);
+        let output = Command::new("taskkill")
+            .args(["/IM", exe])
+            .output()
+            .map_err(|e| format!("Impossible de fermer {exe} : {e}"))?;
+
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!("Impossible de fermer '{exe}' : {err}"));
+        }
+        Ok(format!("Application '{exe}' fermée proprement."))
+    }
+
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
         Err(format!("launch_app('{app_name}') non supporté sur cet OS"))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn close_app(&mut self, app_name: &str) -> Result<String, String> {
+        Err(format!("close_app('{app_name}') non supporté sur cet OS"))
     }
 
     fn open_search(&mut self, site: &str, query: &str, browser: Option<&str>) -> Result<String, String> {
@@ -1638,6 +1723,9 @@ mod macos_cg {
             wheel_count: u32,
             wheel1: i32,
         ) -> *mut c_void;
+        fn CGEventCreate(source: *const c_void) -> *mut c_void;
+        fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
         fn CGEventPost(tap: u32, event: *mut c_void);
     }
 
@@ -1646,56 +1734,22 @@ mod macos_cg {
         fn CFRelease(cf: *const c_void);
     }
 
-    pub fn click_at(x: f64, y: f64, button: &str, double_click: bool) {
-        use std::sync::Mutex;
-        static LAST_POS: Mutex<Option<(f64, f64)>> = Mutex::new(None);
-
-        let (start_x, start_y) = {
-            let guard = LAST_POS.lock().ok();
-            guard
-                .and_then(|g| *g)
-                .unwrap_or(((x - 90.0).max(20.0), (y + 60.0).max(20.0)))
-        };
-
-        // Glissement fluide en léger arc de Bézier pour le pointeur système macOS
-        let dx = x - start_x;
-        let dy = y - start_y;
-        let dist = (dx * dx + dy * dy).sqrt();
-        if dist > 4.0 {
-            let steps: usize = ((dist / 35.0).round() as usize).clamp(8, 22);
-            let arc = (dist * 0.14).clamp(14.0, 70.0);
-            let ctrl_x = (start_x + x) * 0.5 - (dy / dist) * arc;
-            let ctrl_y = (start_y + y) * 0.5 + (dx / dist) * arc;
-
-            for i in 1..=steps {
-                let raw_t = i as f64 / steps as f64;
-                let t = if raw_t < 0.5 {
-                    4.0 * raw_t * raw_t * raw_t
-                } else {
-                    1.0 - (-2.0 * raw_t + 2.0).powi(3) / 2.0
-                };
-                let inv = 1.0 - t;
-                let px = inv * inv * start_x + 2.0 * inv * t * ctrl_x + t * t * x;
-                let py = inv * inv * start_y + 2.0 * inv * t * ctrl_y + t * t * y;
-                unsafe {
-                    let mv = CGEventCreateMouseEvent(
-                        std::ptr::null(),
-                        CG_EVENT_MOUSE_MOVED,
-                        CGPoint { x: px, y: py },
-                        CG_MOUSE_BUTTON_LEFT,
-                    );
-                    if !mv.is_null() {
-                        CGEventPost(CG_HID_EVENT_TAP, mv);
-                        CFRelease(mv);
-                    }
-                }
-                thread::sleep(Duration::from_millis(10));
+    fn current_cursor_location() -> Option<CGPoint> {
+        unsafe {
+            let ev = CGEventCreate(std::ptr::null());
+            if ev.is_null() {
+                return None;
             }
+            let pt = CGEventGetLocation(ev);
+            CFRelease(ev);
+            Some(pt)
         }
+    }
 
-        if let Ok(mut g) = LAST_POS.lock() {
-            *g = Some((x, y));
-        }
+    pub fn click_at(x: f64, y: f64, button: &str, double_click: bool) {
+        // Mémoriser la vraie souris de l'utilisateur pour la lui rendre intacte après le clic :
+        // seul le curseur virtuel IA glisse sur l'overlay, sans emporter la souris physique !
+        let saved_user_pos = current_cursor_location();
 
         let pt = CGPoint { x, y };
         unsafe {
@@ -1704,7 +1758,7 @@ mod macos_cg {
                 CGEventPost(CG_HID_EVENT_TAP, mv);
                 CFRelease(mv);
             }
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(Duration::from_millis(22));
 
             let (ev_down, ev_up, cg_btn) = match button {
                 "right" => (
@@ -1741,6 +1795,25 @@ mod macos_cg {
                 }
                 if double_click && i == 1 {
                     thread::sleep(Duration::from_millis(55));
+                }
+            }
+
+            // Rendre immédiatement le curseur matériel à sa position d'origine
+            if let Some(orig) = saved_user_pos {
+                let dist = ((orig.x - x).powi(2) + (orig.y - y).powi(2)).sqrt();
+                if dist > 6.0 {
+                    thread::sleep(Duration::from_millis(45));
+                    let _ = CGWarpMouseCursorPosition(orig);
+                    let restore = CGEventCreateMouseEvent(
+                        std::ptr::null(),
+                        CG_EVENT_MOUSE_MOVED,
+                        orig,
+                        CG_MOUSE_BUTTON_LEFT,
+                    );
+                    if !restore.is_null() {
+                        CGEventPost(CG_HID_EVENT_TAP, restore);
+                        CFRelease(restore);
+                    }
                 }
             }
         }
