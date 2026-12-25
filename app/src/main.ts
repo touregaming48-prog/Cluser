@@ -519,7 +519,7 @@ let runtimeInfo: AppStatus = {
 };
 
 const ICONS = {
-  brand: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l7.07 17 2.51-7.39L21 11.07z"/></svg>`,
+  brand: `<img src="/cluser-logo.png" class="brand-logo-img" alt="Cluser" />`,
   sidebarToggle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`,
   prompt: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
   activity: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
@@ -3349,8 +3349,8 @@ function render(): void {
             <div class="workspace-brand">
               <div class="brand-mark">${ICONS.brand}</div>
               <div>
-                <div class="brand-name">NoNameProject</div>
-                <div class="brand-ver">v0.1 · V1 UI</div>
+                <div class="brand-name">Cluser</div>
+                <div class="brand-ver">v0.1 · Bureau IA</div>
               </div>
             </div>
             <button class="sidebar-toggle-btn" data-toggle-sidebar title="Masquer la barre latérale (Cmd+B)">

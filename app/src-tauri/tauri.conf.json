@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "NoNameProject",
+  "productName": "Cluser",
   "version": "0.1.0",
-  "identifier": "com.nonameproject.desktop",
+  "identifier": "com.cluser.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "NoNameProject — Bureau IA",
+        "title": "Cluser — Bureau IA",
         "width": 980,
         "height": 660,
         "minWidth": 780,
@@ -58,6 +58,7 @@
     "active": true,
     "targets": "all",
     "icon": [
+      "icons/icon.icns",
       "icons/icon.png",
       "icons/icon.ico"
     ],
