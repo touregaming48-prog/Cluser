@@ -97,5 +97,5 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           gh release create "$TAG" release-files/* \
             --draft \
-            --title "NoNameProject $TAG" \
+            --title "Cluser $TAG" \
             --notes "Release Candidate générée automatiquement (installateurs Windows .msi/.exe, macOS .dmg, sidecar noname-mcp-server et extension browser-bridge.zip)."

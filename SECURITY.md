@@ -1,6 +1,6 @@
-# Politique de sécurité — NoNameProject
+# Politique de sécurité — Cluser
 
-> **Résumé :** NoNameProject est conçu pour rester **100 % local**, **fail-closed** et **contrôlé en direct par l'utilisateur**. Aucun serveur cloud tiers n'est interposé entre votre machine et le modèle IA choisi.
+> **Résumé :** Cluser est conçu pour rester **100 % local**, **fail-closed** et **contrôlé en direct par l'utilisateur**. Aucun serveur cloud tiers n'est interposé entre votre machine et le modèle IA choisi.
 
 ---
 

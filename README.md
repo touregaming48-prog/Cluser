@@ -49,7 +49,7 @@ Mesures reproductibles via `node benchmarks/bench.mjs` ([voir le rapport complet
 
 1. Télécharge l'installateur depuis [**GitHub Releases**](../../releases) :
    - **Windows** : `.msi` ou `.exe` (inclut l'app + le sidecar MCP + l'extension `browser-bridge`)
-   - **macOS** : `.dmg` (inclut l'app + le helper natif `noname-macos-perception` + `browser-bridge`)
+   - **macOS** : `.dmg` (inclut l'app + le helper natif `noname-macos-perception` + `browser-bridge`) — *si macOS affiche un avertissement d'app open source non notarisée au premier lancement, exécute `xattr -cr /Applications/Cluser.app` puis ouvre l'app.*
 2. Lance **Cluser** et suis le guide de bienvenue (30 s).
 3. Choisis ton moteur IA dans **Paramètres → Modèles & API** :
    - **Gratuit & 100 % local (recommandé pour tester sans limite) :** installe [Ollama](https://ollama.com) puis lance `ollama pull qwen2.5:7b` → choisis **Ollama (Local)** dans l'app.

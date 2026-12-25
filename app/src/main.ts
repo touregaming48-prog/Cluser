@@ -727,7 +727,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           history: recentHistory,
           disabled_extensions: Array.from(disabledExtensions),
           system_prompt:
-            "Tu es l'agent desktop NoNameProject. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, wait_ms) sans jamais utiliser de captures d'écran.",
+            "Tu es l'agent desktop Cluser. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, close_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, wait_ms) sans jamais utiliser de captures d'écran.",
         },
       });
       recordUsage(model, resp.input_tokens, resp.output_tokens, resp.api_calls);
@@ -852,8 +852,8 @@ function submitPrompt(rawText: string): void {
 function cliSnippets(): Array<{ key: string; title: string; code: string }> {
   const defaultFallback =
     runtimeInfo.platform === "windows"
-      ? "C:\\\\Program Files\\\\NoNameProject\\\\noname-mcp-server.exe"
-      : "/Applications/NoNameProject.app/Contents/Resources/noname-mcp-server";
+      ? "C:\\\\Program Files\\\\Cluser\\\\noname-mcp-server.exe"
+      : "/Applications/Cluser.app/Contents/Resources/noname-mcp-server";
   const binPath = mcpBinaryInfo.path || defaultFallback;
   const tomlPath = binPath.replace(/\\/g, "\\\\");
 

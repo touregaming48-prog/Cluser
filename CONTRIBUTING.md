@@ -1,4 +1,4 @@
-# Contribuer à NoNameProject
+# Contribuer à Cluser
 
 Merci de vouloir contribuer ! Ce guide permet à n'importe quel développeur (Windows ou macOS) de lancer le projet, exécuter tous les tests et proposer une Pull Request propre en **moins de 5 minutes**.
 
@@ -19,8 +19,8 @@ Merci de vouloir contribuer ! Ce guide permet à n'importe quel développeur (Wi
 ## 2. Démarrage en 1 commande
 
 ```bash
-git clone https://github.com/touregaming48-prog/NoNameProject.git
-cd NoNameProject
+git clone https://github.com/touregaming48-prog/Cluser.git
+cd Cluser
 ```
 
 - **Sur macOS :**

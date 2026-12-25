@@ -496,7 +496,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       protocolDesc: "Model Context Protocol (MCP) · perception par arbre UI sans screenshots.",
     },
     onboarding: {
-      step1Title: "Bienvenue sur NoNameProject",
+      step1Title: "Bienvenue sur Cluser",
       step1Sub: "Choisis ta langue, ton thème et ta couleur d'accentuation.",
       step2Title: "Contrôle transparent & sécurisé",
       step2Sub:
@@ -776,7 +776,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       protocolDesc: "Model Context Protocol (MCP) · screenshot-free UI tree perception.",
     },
     onboarding: {
-      step1Title: "Welcome to NoNameProject",
+      step1Title: "Welcome to Cluser",
       step1Sub: "Pick your language, theme, and accent color.",
       step2Title: "Transparent & safe control",
       step2Sub:
@@ -1055,7 +1055,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       protocolDesc: "Model Context Protocol（MCP）· 基于 UI 树的无截图感知。",
     },
     onboarding: {
-      step1Title: "欢迎使用 NoNameProject",
+      step1Title: "欢迎使用 Cluser",
       step1Sub: "选择你的语言、外观主题与强调色。",
       step2Title: "透明且安全的系统控制",
       step2Sub: "AI 通过 UI 树操作（零截图）并显示可见光标。随时按下 Ctrl+Alt+Esc 立即紧急停止。",
