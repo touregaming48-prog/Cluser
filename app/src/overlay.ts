@@ -30,11 +30,18 @@ const rippleLayer = document.querySelector<HTMLDivElement>("#ripple-layer")!;
 let hasPosition = false;
 let currentX = window.innerWidth * 0.5;
 let currentY = window.innerHeight * 0.45;
-let animFrame: number | null = null;
+let animTimer: number | null = null;
 let arcSign = 1;
 
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function stopAnim(): void {
+  if (animTimer !== null) {
+    window.clearInterval(animTimer);
+    animTimer = null;
+  }
 }
 
 function renderCursorAt(x: number, y: number): void {
@@ -44,19 +51,17 @@ function renderCursorAt(x: number, y: number): void {
 }
 
 /// Déplacement fluide en courbe de Bézier quadratique (arc naturel + vitesse proportionnelle à la distance).
+/// Utilise un timer 12 ms plutôt que requestAnimationFrame seul afin de ne JAMAIS être mis en pause
+/// par macOS WebKit lorsqu'une autre app (Calculatrice, Chrome, Terminal) est au premier plan.
 function animateCursorTo(targetX: number, targetY: number): void {
-  if (animFrame !== null) {
-    cancelAnimationFrame(animFrame);
-    animFrame = null;
-  }
+  stopAnim();
 
   cursorEl.classList.remove("hidden");
 
   if (!hasPosition) {
     hasPosition = true;
-    // Départ doux depuis un point proche pour éviter une téléportation brutale au 1er affichage
-    const startX = Math.max(40, Math.min(window.innerWidth - 40, targetX - 110));
-    const startY = Math.max(40, Math.min(window.innerHeight - 40, targetY + 75));
+    const startX = Math.max(40, Math.min(window.innerWidth - 40, targetX - 130));
+    const startY = Math.max(40, Math.min(window.innerHeight - 40, targetY + 90));
     renderCursorAt(startX, startY);
   }
 
@@ -71,12 +76,11 @@ function animateCursorTo(targetX: number, targetY: number): void {
     return;
   }
 
-  // Vitesse naturelle proportionnelle à la distance (entre 260 ms et 680 ms)
-  const duration = Math.max(260, Math.min(680, 230 + dist * 0.42));
+  // Durée synchronisée avec click_node_native (~360 ms) pour arriver pile au clic
+  const duration = Math.max(210, Math.min(360, 180 + dist * 0.28));
 
-  // Point de contrôle perpendiculaire pour créer un léger mouvement en arc organique
   arcSign = -arcSign;
-  const arcMagnitude = Math.max(18, Math.min(88, dist * 0.16));
+  const arcMagnitude = Math.max(20, Math.min(82, dist * 0.16));
   const nx = -dy / dist;
   const ny = dx / dist;
   const ctrlX = (startX + targetX) / 2 + nx * arcMagnitude * arcSign;
@@ -84,25 +88,23 @@ function animateCursorTo(targetX: number, targetY: number): void {
 
   const startTime = performance.now();
 
-  const step = (now: number) => {
-    const rawT = Math.min(1, (now - startTime) / duration);
+  const tick = () => {
+    const rawT = Math.min(1, (performance.now() - startTime) / duration);
     const t = easeInOutCubic(rawT);
     const inv = 1 - t;
 
-    // Courbe de Bézier quadratique : B(t) = (1-t)² P0 + 2(1-t)t P1 + t² P2
     const x = inv * inv * startX + 2 * inv * t * ctrlX + t * t * targetX;
     const y = inv * inv * startY + 2 * inv * t * ctrlY + t * t * targetY;
     renderCursorAt(x, y);
 
-    if (rawT < 1) {
-      animFrame = requestAnimationFrame(step);
-    } else {
-      animFrame = null;
+    if (rawT >= 1) {
+      stopAnim();
       renderCursorAt(targetX, targetY);
     }
   };
 
-  animFrame = requestAnimationFrame(step);
+  tick();
+  animTimer = window.setInterval(tick, 12);
 }
 
 function spawnRipple(x: number, y: number): void {
@@ -144,10 +146,7 @@ async function initOverlay(): Promise<void> {
   });
 
   await listen("ai-cursor-hide", () => {
-    if (animFrame !== null) {
-      cancelAnimationFrame(animFrame);
-      animFrame = null;
-    }
+    stopAnim();
     hasPosition = false;
     cursorEl.classList.add("hidden");
     targetBoxEl.classList.remove("visible");

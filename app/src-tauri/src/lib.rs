@@ -158,9 +158,9 @@ fn resolve_mcp_binary_info(app: &AppHandle) -> McpBinaryInfo {
     McpBinaryInfo {
         found: false,
         path: if cfg!(target_os = "windows") {
-            "C:\\Program Files\\NoNameProject\\noname-mcp-server.exe".to_string()
+            "C:\\Program Files\\Cluser\\noname-mcp-server.exe".to_string()
         } else {
-            "/Applications/NoNameProject.app/Contents/Resources/noname-mcp-server".to_string()
+            "/Applications/Cluser.app/Contents/Resources/noname-mcp-server".to_string()
         },
         source: "fallback".to_string(),
     }
@@ -187,6 +187,10 @@ fn configure_overlay_window(app: &AppHandle) -> Result<ScreenSize, String> {
     let _ = overlay.set_visible_on_all_workspaces(true);
     let _ = overlay.set_always_on_top(true);
     let _ = overlay.set_ignore_cursor_events(true);
+    // Garder la fenêtre overlay transparente montée (0 % opaque, 100 % click-through) :
+    // évite le délai de réveil WebKit sur macOS lorsque le curseur IA s'anime.
+    let _ = overlay.show();
+    let _ = overlay.set_ignore_cursor_events(true);
 
     Ok(ScreenSize {
         width: logical_w,
@@ -199,9 +203,6 @@ fn execute_emergency_stop(app: &AppHandle, state: &SharedState, reason: &str) {
     state.perm_gate.cancel_all();
     hide_hud(app);
     let _ = app.emit_to("overlay", "ai-cursor-hide", ());
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.hide();
-    }
     state.ipc.send_command(&json!({
         "type": "emergency_stop",
         "reason": reason
@@ -227,14 +228,11 @@ async fn send_ai_prompt(
     .await
     .map_err(|e| format!("Erreur tâche agent: {e}"))?;
     hide_hud(&app);
-    // Masquer proprement le curseur IA après la dernière action pour éviter qu'il ne reste figé à l'écran
+    // Masquer proprement le curseur IA (sans démonter la fenêtre overlay transparente)
     let app_hide = app.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(750));
         let _ = app_hide.emit_to("overlay", "ai-cursor-hide", ());
-        if let Some(overlay) = app_hide.get_webview_window("overlay") {
-            let _ = overlay.hide();
-        }
     });
     res
 }

@@ -74,9 +74,7 @@ impl IpcBridge {
                 if let Ok(mut c) = conn_clone.lock() {
                     *c = false;
                 }
-                if let Some(overlay) = app.get_webview_window("overlay") {
-                    let _ = overlay.hide();
-                }
+                let _ = app.emit_to("overlay", "ai-cursor-hide", ());
                 if let Some(hud) = app.get_webview_window("hud") {
                     let _ = hud.hide();
                 }
