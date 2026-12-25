@@ -486,6 +486,18 @@ fn is_instant_mouse_enabled() -> bool {
         .unwrap_or(false)
 }
 
+fn is_cursor_restore_disabled() -> bool {
+    std::env::var("NONAME_KEEP_CURSOR")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+/// Indique s'il faut rendre la souris matérielle à l'utilisateur après un clic natif
+/// (parité macOS B19 : évite de détourner le curseur sur un déplacement réel `> 6 px`).
+pub(crate) fn should_restore_cursor(orig: (i32, i32), target: (i32, i32)) -> bool {
+    ((orig.0 - target.0) as f64).hypot((orig.1 - target.1) as f64) > 6.0
+}
+
 /// Calcule une trajectoire courbe (arc de Bézier quadratique + ease-in-out cubique)
 /// entre `start` et `end` (10 à 18 étapes), avec arrivée exacte sur `end`.
 pub(crate) fn compute_bezier_glide_points(start: (i32, i32), end: (i32, i32)) -> Vec<(i32, i32)> {
@@ -2107,6 +2119,14 @@ impl OsAdapter for WindowsAdapter {
         button: MouseButton,
         double_click: bool,
     ) -> Result<(), String> {
+        ensure_dpi_aware();
+        let orig_cursor = if !is_cursor_restore_disabled() {
+            let mut pt = POINT::default();
+            unsafe { GetCursorPos(&mut pt) }.ok().map(|()| (pt.x, pt.y))
+        } else {
+            None
+        };
+
         self.glide_mouse_to(x, y)?;
         thread::sleep(Duration::from_millis(10));
 
@@ -2123,6 +2143,14 @@ impl OsAdapter for WindowsAdapter {
         if matches!(button, MouseButton::Right) && !is_instant_mouse_enabled() {
             // Laisse le temps au popup menu Win32/XAML/navigateur de s'ouvrir avant le snapshot suivant.
             thread::sleep(Duration::from_millis(60));
+        } else if !is_instant_mouse_enabled() {
+            thread::sleep(Duration::from_millis(45));
+        }
+        if let Some(orig) = orig_cursor {
+            if should_restore_cursor(orig, (x, y)) {
+                let _ = unsafe { SetCursorPos(orig.0, orig.1) };
+                self.last_cursor_pos = Some(orig);
+            }
         }
         Ok(())
     }
@@ -3496,6 +3524,14 @@ mod tests {
         // L'arc doit dévier de la ligne droite horizontale y = 200
         let max_dev = pts.iter().map(|p| (p.1 - 200).abs()).max().unwrap_or(0);
         assert!(max_dev >= 8, "expected curved arc deviation, got {max_dev}");
+    }
+
+    #[test]
+    fn should_restore_cursor_skips_tiny_deltas_and_triggers_on_real_moves() {
+        assert!(!should_restore_cursor((100, 100), (103, 104))); // distance = 5.0 px
+        assert!(!should_restore_cursor((100, 100), (100, 100)));
+        assert!(should_restore_cursor((100, 100), (200, 100)));
+        assert!(should_restore_cursor((500, 300), (505, 305))); // distance ~= 7.07 px
     }
 
     #[test]
