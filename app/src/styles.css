@@ -75,21 +75,55 @@ body,
 }
 
 .layout {
-  display: grid;
-  grid-template-columns: 216px 1fr;
+  display: flex;
   height: 100vh;
-  transition: grid-template-columns 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  width: 100vw;
+  overflow: hidden;
 }
 
-.layout.sidebar-collapsed {
-  grid-template-columns: 0px 1fr;
+.sidebar {
+  width: 216px;
+  flex: 0 0 216px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
+  height: 100vh;
+  overflow: hidden;
+  will-change: width, opacity;
+  transition:
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    flex-basis 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.2s ease;
+}
+
+.sidebar-inner {
+  width: 216px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 12px 14px;
+  opacity: 1;
+  transform: translateX(0);
+  will-change: transform, opacity;
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease;
 }
 
 .layout.sidebar-collapsed .sidebar {
-  padding: 0;
-  border-right: none;
-  opacity: 0;
+  width: 0;
+  flex-basis: 0;
+  border-right-color: transparent;
   pointer-events: none;
+}
+
+.layout.sidebar-collapsed .sidebar-inner {
+  transform: translateX(-18px);
+  opacity: 0;
+}
+
+.main {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .sidebar-top-row {
@@ -116,13 +150,44 @@ body,
   color: var(--text-secondary);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease,
+    border-color 0.14s ease,
+    width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    margin 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sidebar-toggle-btn:hover {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
   border-color: var(--border);
+}
+
+.sidebar-toggle-btn:active {
+  transform: scale(0.92);
+}
+
+.sidebar-reveal-btn {
+  width: 0;
+  opacity: 0;
+  margin-right: -10px;
+  transform: scale(0.84);
+  pointer-events: none;
+  overflow: hidden;
+  border: none;
+  padding: 0;
+}
+
+.layout.sidebar-collapsed .sidebar-reveal-btn {
+  width: 28px;
+  opacity: 1;
+  margin-right: 0;
+  transform: scale(1);
+  pointer-events: auto;
+  border: 1px solid transparent;
 }
 
 .header-left-group {
@@ -132,16 +197,6 @@ body,
 }
 
 /* ───────── Sidebar (Cursor × Apple Finder style) ───────── */
-.sidebar {
-  background: var(--bg-sidebar);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  padding: 18px 12px 14px;
-  height: 100vh;
-  overflow: hidden;
-}
-
 .workspace-brand {
   display: flex;
   align-items: center;

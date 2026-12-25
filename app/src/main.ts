@@ -981,8 +981,18 @@ function renderModelPopover(): string {
 }
 
 function renderCollapsedSidebarBtn(): string {
-  if (!sidebarCollapsed) return "";
-  return `<button class="sidebar-toggle-btn" data-toggle-sidebar title="Afficher la barre latérale (Cmd+B)">${ICONS.sidebarToggle}</button>`;
+  return `<button class="sidebar-toggle-btn sidebar-reveal-btn" data-toggle-sidebar title="Afficher la barre latérale (Cmd+B)">${ICONS.sidebarToggle}</button>`;
+}
+
+function toggleSidebar(): void {
+  sidebarCollapsed = !sidebarCollapsed;
+  localStorage.setItem("noname_sidebar_collapsed", sidebarCollapsed ? "1" : "0");
+  const layoutEl = document.querySelector<HTMLDivElement>(".layout");
+  if (layoutEl) {
+    layoutEl.classList.toggle("sidebar-collapsed", sidebarCollapsed);
+  } else {
+    render();
+  }
 }
 
 function renderPromptPage(): string {
@@ -2472,9 +2482,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLButtonElement>("[data-toggle-sidebar]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      sidebarCollapsed = !sidebarCollapsed;
-      localStorage.setItem("noname_sidebar_collapsed", sidebarCollapsed ? "1" : "0");
-      render();
+      toggleSidebar();
     });
   });
 
@@ -3344,6 +3352,7 @@ function render(): void {
   root.innerHTML = `
     <div class="layout ${sidebarCollapsed ? "sidebar-collapsed" : ""}">
       <aside class="sidebar">
+        <div class="sidebar-inner">
         <div>
           <div class="sidebar-top-row">
             <div class="workspace-brand">
@@ -3426,6 +3435,7 @@ function render(): void {
             </button>
           </div>
         </div>
+        </div>
       </aside>
 
       <main class="main ${activeTab === "prompt" ? "prompt-mode" : ""}">
@@ -3445,9 +3455,7 @@ function render(): void {
 window.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
     e.preventDefault();
-    sidebarCollapsed = !sidebarCollapsed;
-    localStorage.setItem("noname_sidebar_collapsed", sidebarCollapsed ? "1" : "0");
-    render();
+    toggleSidebar();
   }
 });
 
