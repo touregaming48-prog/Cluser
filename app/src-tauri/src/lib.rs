@@ -615,9 +615,69 @@ fn run_cursor_demo(app: AppHandle, state: State<SharedState>) -> Result<(), Stri
     Ok(())
 }
 
+fn show_main_window(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+}
+
+fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let open_item = MenuItem::with_id(app, "tray_open", "Ouvrir Cluser", true, None::<&str>)?;
+    let stop_item = MenuItem::with_id(
+        app,
+        "tray_stop",
+        "Arrêt d'urgence (Ctrl+Alt+Esc)",
+        true,
+        None::<&str>,
+    )?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", "Quitter Cluser", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open_item, &stop_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id("cluser-tray")
+        .menu(&menu)
+        .tooltip("Cluser — Agent Bureau IA (Ctrl+Alt+Esc pour stopper)")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray_open" => show_main_window(app),
+            "tray_stop" => {
+                let state = app.state::<SharedState>();
+                execute_emergency_stop(app, &state, "Arrêt d'urgence depuis la barre de menu");
+            }
+            "tray_quit" => {
+                let state = app.state::<SharedState>();
+                execute_emergency_stop(app, &state, "Fermeture Cluser");
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let emergency_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Escape);
+    let start_in_background = std::env::args().any(|a| a == "--background" || a == "--tray");
 
     tauri::Builder::default()
         .plugin(
@@ -640,8 +700,30 @@ pub fn run() {
                 perm_gate: PermissionGate::new(),
             });
             let _ = configure_overlay_window(&app.handle());
+            let _ = setup_system_tray(app);
             let _ = app.global_shortcut().register(emergency_shortcut);
+
+            // Mode arrière-plan transparent (--background / --tray) :
+            // pas de grosse fenêtre au démarrage, mais icône Tray + pont MCP + curseur/HUD prêts.
+            if start_in_background {
+                if let Some(main) = app.get_webview_window("main") {
+                    let _ = main.hide();
+                }
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let state = window.app_handle().state::<SharedState>();
+                    // Si un CLI externe (agy, Claude Code...) est connecté via MCP, masquer dans la barre
+                    // de menu plutôt que couper la session en cours.
+                    if state.ipc.is_connected() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             send_ai_prompt,
@@ -665,5 +747,5 @@ pub fn run() {
             open_skills_folder
         ])
         .run(tauri::generate_context!())
-        .expect("error while running NoNameProject Tauri application");
+        .expect("error while running Cluser Tauri application");
 }

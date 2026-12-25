@@ -55,6 +55,14 @@
 > - **Prochaine étape :** ...
 > ```
 
+### 2026-12-25 — Drissa / Dev 2 (`main`, **Identité officielle Cluser + Logo OS + Mode Arrière-Plan Tray transparent ✅**)
+- **Fait :**
+  - **Identité Cluser & Logos natifs** : logo obsidienne `#05060A` détouré en variantes dédiées macOS (`icon.icns` squircle + `icon.png`), Windows (`icon.ico` multi-résolutions `16→256 px`), glyphe vectoriel minimaliste dans la sidebar, icônes extension `browser-bridge`, hero logo `README.md` et assets GitHub (`docs/assets/cluser-avatar-github.png`, `cluser-social-preview.png`).
+  - **UX & fluidité** : transition GPU 240 ms de la barre latérale sans re-render DOM, scrollbars fines cross-OS, pied de barre compact.
+  - **Mode Arrière-Plan transparent & System Tray (`app/src-tauri/src/lib.rs`, `ipc.rs`, `Cargo.toml`)** : icône permanente dans la barre de menu macOS / System Tray Windows (*Ouvrir Cluser / Arrêt d'urgence Ctrl+Alt+Esc / Quitter*), flag `--background` / `--tray` (zéro fenêtre principale encombrante mais curseur IA + HUD Pause/Stop + affichage auto de la fenêtre en cas de demande de permission MCP).
+  - **Audit pré-Public** : 0 secret, 0 `.env` dans l'historique Git, 0 chemin personnel, `66/66` tests verts sur macOS.
+- **Note pour Elies (optionnel v0.2) :** `Cluser --background` est désormais prêt dans `app/` si tu veux que `core/mcp-server` puisse réveiller Cluser en arrière-plan automatiquement quand `127.0.0.1:47890` ne répond pas.
+
 ### 2026-12-25 — Elies / Dev 1 (`feat/r3-windows-cursor-restore`, **Validation Windows B18/B19 + parité restauration curseur ✅**)
 - **Fait :**
   - **Validation Windows 11 des commits `B18` + `B19` d'Idrissa** : `app/` `npm.cmd run build` ✅ (`568 ms`), `app/src-tauri` `cargo test` (**9/9 passés** ✅, `close_app` Windows compile et passe), `core/` **83/83 passés**, **0 warning `clippy`**.

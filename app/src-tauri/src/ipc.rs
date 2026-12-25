@@ -74,6 +74,12 @@ impl IpcBridge {
                 if let Ok(mut c) = conn_clone.lock() {
                     *c = false;
                 }
+                if let Some(overlay) = app.get_webview_window("overlay") {
+                    let _ = overlay.hide();
+                }
+                if let Some(hud) = app.get_webview_window("hud") {
+                    let _ = hud.hide();
+                }
                 let _ = app.emit_to("main", "ipc-connection", false);
             }
         });
@@ -103,10 +109,22 @@ fn dispatch_core_event(app: &AppHandle, event: &Value) {
                 let _ = overlay.show();
                 let _ = overlay.set_ignore_cursor_events(true);
             }
+            if let Some(hud) = app.get_webview_window("hud") {
+                let _ = hud.show();
+            }
             let _ = app.emit_to("overlay", "ai-cursor-move", event);
         }
         "cursor_click" => {
             let _ = app.emit_to("overlay", "ai-cursor-click", event);
+        }
+        "permission_request" => {
+            // Si Cluser tourne en mode arrière-plan (--background / Tray), afficher la fenêtre
+            // pour que l'utilisateur voie toujours la demande de confirmation clairement.
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
         }
         _ => {}
     }
