@@ -121,6 +121,23 @@ async function handleCommand(cmd) {
       return { req_id, ok: true, result: { message: "Page précédente chargée." } };
     }
 
+    if (action === "capture_canvas") {
+      const tab = await getActiveTab();
+      if (!tab || !tab.id) throw new Error("No active browser tab detected.");
+      if (!tab.url || !(tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
+        throw new Error("Active tab is not a web page (http/https).");
+      }
+      const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+        format: "jpeg",
+        quality: 75,
+      });
+      const resp = await sendToTab(tab.id, {
+        action: "downscale_image",
+        args: { data_url: dataUrl, max_dim: Number(args.max_dim || 640), quality: 0.68 },
+      });
+      return { req_id, ok: Boolean(resp?.ok), result: resp?.result, error: resp?.error };
+    }
+
     const tab = await getActiveTab();
     if (!tab || !tab.id) {
       throw new Error("Aucun onglet navigateur actif détecté.");

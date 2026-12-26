@@ -1,5 +1,5 @@
 use crate::browser_bridge::BrowserBridge;
-use crate::macos_exec::DesktopExecutor;
+use crate::macos_exec::{CapturedImage, DesktopExecutor};
 use crate::permissions::{PermissionGate, PermissionPolicies};
 use crate::skills::match_skills_for_prompt;
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,7 @@ struct ExecutedToolResult {
     name: String,
     ok: bool,
     output: String,
+    image: Option<CapturedImage>,
 }
 
 enum HttpPostError {
@@ -401,6 +402,44 @@ fn canonical_tools() -> Vec<CanonicalTool> {
                 "required": ["action"]
             }),
         },
+        CanonicalTool {
+            name: "drag_mouse",
+            description: "Smooth click-and-drag across the active window or 3D/WebGL canvas (orbit camera, rotate 3D object, pan map, drag slider). Uses normalized 0.0..1.0 ratios inside the active canvas/window (e.g. from_x=0.5, from_y=0.5 to to_x=0.78, to_y=0.5 orbits right; button=\"right\" pans).",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "from_x": { "type": "number", "description": "Start X ratio in 0.0..1.0 (0.5 = canvas center)." },
+                    "from_y": { "type": "number", "description": "Start Y ratio in 0.0..1.0 (0.5 = canvas center)." },
+                    "to_x": { "type": "number", "description": "End X ratio in 0.0..1.0 (e.g. 0.78 = drag right, 0.22 = drag left)." },
+                    "to_y": { "type": "number", "description": "End Y ratio in 0.0..1.0 (e.g. 0.30 = drag up, 0.70 = drag down)." },
+                    "button": { "type": "string", "description": "Mouse button: \"left\" (default, orbit/rotate), \"right\" (pan), or \"middle\"." },
+                    "duration_ms": { "type": "integer", "description": "Smooth drag duration in ms (120..2000, default 450)." }
+                },
+                "required": ["from_x", "from_y", "to_x", "to_y"]
+            }),
+        },
+        CanonicalTool {
+            name: "hold_key",
+            description: "Press and hold a movement/control key continuously for duration_ms (50..3000 ms) — essential for walking, flying, or driving in interactive 3D websites (Three.js, Spline, Matterport, WebGL worlds). Keys: w, a, s, d, q, e, up, down, left, right, space, shift.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Key to hold (e.g. \"w\", \"a\", \"s\", \"d\", \"up\", \"down\", \"left\", \"right\", \"space\", \"shift\")." },
+                    "duration_ms": { "type": "integer", "description": "Hold duration in ms (50..3000, e.g. 700)." }
+                },
+                "required": ["key", "duration_ms"]
+            }),
+        },
+        CanonicalTool {
+            name: "inspect_canvas",
+            description: "Captures a single compact bounded JPEG frame (<=640px) of an interactive 3D/WebGL <canvas> viewport ONLY when visual scene inspection is needed (Three.js, Spline, Sketchfab, Google Maps/Earth 3D, Matterport). NEVER use on normal text/HTML websites (use browser_extract or get_ui_tree instead).",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "max_dim": { "type": "integer", "description": "Max width/height in pixels (240..640, default 640)." }
+                }
+            }),
+        },
     ]
 }
 
@@ -594,7 +633,10 @@ fn execute_tool_batch(
     let mut results = Vec::with_capacity(calls.len());
 
     for call in calls {
-        if call.name == "get_ui_tree" || call.name == "browser_extract" {
+        if call.name == "get_ui_tree"
+            || call.name == "browser_extract"
+            || call.name == "inspect_canvas"
+        {
             has_new_tree = true;
         }
         emit_agent_status(app, &format!("Exécution · {}", call.name));
@@ -675,11 +717,19 @@ fn execute_tool_batch(
             }),
         );
 
+        let captured_img = if ok && call.name == "inspect_canvas" {
+            executor.take_pending_image()
+        } else {
+            let _ = executor.take_pending_image();
+            None
+        };
+
         results.push(ExecutedToolResult {
             id: call.id,
             name: call.name,
             ok,
             output: output_str,
+            image: captured_img,
         });
     }
 
@@ -725,6 +775,8 @@ fn has_mutating_trace(traces: &[ExecutedTrace]) -> bool {
                 | "manage_desktop"
                 | "batch_actions"
                 | "browser_media"
+                | "drag_mouse"
+                | "hold_key"
         )
     })
 }
@@ -819,14 +871,21 @@ fn finalize_agent_response(
     }
 }
 
-/// Remplace les anciens snapshots `get_ui_tree` dans l'historique Gemini (-60 à -75 % de tokens).
+/// Remplace les anciens snapshots `get_ui_tree` et frames 3D dans l'historique Gemini (-60 à -75 % de tokens).
 fn prune_old_ui_trees_gemini(contents: &mut [Value]) {
     for turn in contents.iter_mut() {
         if let Some(parts) = turn.get_mut("parts").and_then(Value::as_array_mut) {
             for part in parts.iter_mut() {
+                if part.get("inlineData").is_some() {
+                    *part = json!({ "text": "[previous 3D viewport frame pruned]" });
+                    continue;
+                }
                 if let Some(fr) = part.get_mut("functionResponse") {
                     let fname = fr.get("name").and_then(Value::as_str);
-                    if fname == Some("get_ui_tree") || fname == Some("browser_extract") {
+                    if fname == Some("get_ui_tree")
+                        || fname == Some("browser_extract")
+                        || fname == Some("inspect_canvas")
+                    {
                         if let Some(resp) = fr.get_mut("response") {
                             *resp = json!({
                                 "ok": true,
@@ -865,20 +924,52 @@ fn prune_old_ui_trees_claude(messages: &mut [Value], ui_tree_ids: &HashSet<Strin
     }
 }
 
-/// Remplace les anciens snapshots `get_ui_tree` dans l'historique OpenAI / DeepSeek / Mistral / OpenRouter / Ollama.
+/// Remplace les anciens snapshots `get_ui_tree` et frames 3D dans l'historique OpenAI / DeepSeek / Mistral / OpenRouter / Ollama.
 fn prune_old_ui_trees_openai(messages: &mut [Value]) {
     for msg in messages.iter_mut() {
-        if msg.get("role").and_then(Value::as_str) != Some("tool") {
+        let role = msg.get("role").and_then(Value::as_str);
+        if role == Some("user") {
+            let has_image_array = msg
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("image_url")));
+            if has_image_array {
+                msg["content"] = Value::String("[previous 3D viewport frame pruned]".to_string());
+                continue;
+            }
+            if msg.get("images").is_some() {
+                if let Some(obj) = msg.as_object_mut() {
+                    obj.remove("images");
+                }
+                msg["content"] = Value::String("[previous 3D viewport frame pruned]".to_string());
+                continue;
+            }
+        }
+        if role != Some("tool") {
             continue;
         }
         let tool_name = msg
             .get("name")
             .or_else(|| msg.get("tool_name"))
             .and_then(Value::as_str);
-        if tool_name == Some("get_ui_tree") || tool_name == Some("browser_extract") {
+        if tool_name == Some("get_ui_tree")
+            || tool_name == Some("browser_extract")
+            || tool_name == Some("inspect_canvas")
+        {
             msg["content"] = Value::String(PRUNED_UI_TREE_NOTE.to_string());
         }
     }
+}
+
+fn ollama_model_supports_vision(model: &str) -> bool {
+    let m = model.to_lowercase();
+    m.contains("vl")
+        || m.contains("vision")
+        || m.contains("llava")
+        || m.contains("minicpm")
+        || m.contains("gemma3")
+        || m.contains("pixtral")
+        || m.contains("moondream")
 }
 
 pub fn call_provider(
@@ -1145,20 +1236,26 @@ fn call_gemini_agent_loop(
             prune_old_ui_trees_gemini(&mut contents);
         }
 
-        let response_parts: Vec<Value> = results
-            .into_iter()
-            .map(|r| {
-                json!({
-                    "functionResponse": {
-                        "name": r.name,
-                        "response": {
-                            "ok": r.ok,
-                            "result": r.output
-                        }
+        let mut response_parts: Vec<Value> = Vec::with_capacity(results.len() + 1);
+        for r in results {
+            response_parts.push(json!({
+                "functionResponse": {
+                    "name": r.name,
+                    "response": {
+                        "ok": r.ok,
+                        "result": r.output
                     }
-                })
-            })
-            .collect();
+                }
+            }));
+            if let Some(img) = r.image {
+                response_parts.push(json!({
+                    "inlineData": {
+                        "mimeType": img.mime_type,
+                        "data": img.base64
+                    }
+                }));
+            }
+        }
 
         contents.push(json!({
             "role": "user",
@@ -1385,13 +1482,28 @@ fn call_claude_agent_loop(
 
         let mut tool_result_blocks: Vec<Value> = Vec::with_capacity(results.len());
         for r in results {
-            if r.name == "get_ui_tree" || r.name == "browser_extract" {
+            if r.name == "get_ui_tree" || r.name == "browser_extract" || r.name == "inspect_canvas" {
                 ui_tree_tool_ids.insert(r.id.clone());
             }
+            let content_val = if let Some(img) = r.image {
+                json!([
+                    { "type": "text", "text": r.output },
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.mime_type,
+                            "data": img.base64
+                        }
+                    }
+                ])
+            } else {
+                Value::String(r.output)
+            };
             tool_result_blocks.push(json!({
                 "type": "tool_result",
                 "tool_use_id": r.id,
-                "content": r.output,
+                "content": content_val,
                 "is_error": !r.ok
             }));
         }
@@ -1646,7 +1758,11 @@ fn call_openai_agent_loop(
             prune_old_ui_trees_openai(&mut messages);
         }
 
+        let mut attached_images: Vec<CapturedImage> = Vec::new();
         for r in results {
+            if let Some(img) = r.image {
+                attached_images.push(img);
+            }
             let content = if r.ok {
                 r.output
             } else {
@@ -1657,6 +1773,21 @@ fn call_openai_agent_loop(
                 "tool_call_id": r.id,
                 "name": r.name,
                 "content": content
+            }));
+        }
+        for img in attached_images {
+            messages.push(json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": format!("3D/Canvas viewport frame ({}x{}) from inspect_canvas:", img.width, img.height) },
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:{};base64,{}", img.mime_type, img.base64),
+                            "detail": "low"
+                        }
+                    }
+                ]
             }));
         }
     }
@@ -1910,16 +2041,34 @@ fn call_ollama_agent_loop(
             prune_old_ui_trees_openai(&mut messages);
         }
 
+        let supports_vision = ollama_model_supports_vision(&active_model);
+        let mut attached_images: Vec<CapturedImage> = Vec::new();
         for r in results {
-            let content = if r.ok {
+            let mut content = if r.ok {
                 r.output
             } else {
                 format!("ERROR: {}", r.output)
             };
+            if let Some(img) = r.image {
+                if supports_vision {
+                    attached_images.push(img);
+                } else {
+                    content.push_str(
+                        " [Note: this local Ollama model is text-only; you can still navigate with drag_mouse, hold_key, and scroll, or use a vision model like Gemini / Claude / qwen2.5vl to see 3D frames.]",
+                    );
+                }
+            }
             messages.push(json!({
                 "role": "tool",
                 "tool_name": r.name,
                 "content": content
+            }));
+        }
+        for img in attached_images {
+            messages.push(json!({
+                "role": "user",
+                "content": format!("3D/Canvas viewport frame ({}x{}) from inspect_canvas:", img.width, img.height),
+                "images": [img.base64]
             }));
         }
     }
@@ -1936,7 +2085,7 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 17);
+        assert_eq!(count, 20);
 
         let gemini = gemini_tool_declarations();
         let g_decls = gemini[0]["functionDeclarations"].as_array().unwrap();
@@ -2020,5 +2169,38 @@ mod tests {
         assert!(format_friendly_api_error("Google Gemini", "HTTP 429 quota exceeded").contains("Ollama"));
         assert!(format_friendly_api_error("Anthropic Claude", "401 invalid api key").contains("clé API"));
         assert!(format_friendly_api_error("Ollama", "connection refused").contains("ollama serve"));
+    }
+
+    #[test]
+    fn pruning_strips_old_3d_canvas_frames() {
+        let mut gemini = vec![json!({
+            "role": "user",
+            "parts": [
+                { "functionResponse": { "name": "inspect_canvas", "response": { "ok": true, "result": "frame" } } },
+                { "inlineData": { "mimeType": "image/jpeg", "data": "BASE64DATA" } }
+            ]
+        })];
+        prune_old_ui_trees_gemini(&mut gemini);
+        assert!(gemini[0]["parts"][1].get("inlineData").is_none());
+
+        let mut openai = vec![
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "3D frame" },
+                    { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,ABC" } }
+                ]
+            }),
+            json!({
+                "role": "user",
+                "content": "3D frame",
+                "images": ["ABC"]
+            }),
+        ];
+        prune_old_ui_trees_openai(&mut openai);
+        assert!(openai[0]["content"].is_string());
+        assert!(openai[1].get("images").is_none());
+        assert!(ollama_model_supports_vision("qwen2.5vl:7b"));
+        assert!(!ollama_model_supports_vision("qwen2.5:7b"));
     }
 }

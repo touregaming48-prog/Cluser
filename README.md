@@ -36,7 +36,8 @@ Traditional Computer Use agents stream full-screen screenshots to cloud vision m
 - **Fail-Closed Security by Design**: Supervised approval modal (*Allow Once / Session / Deny*), hard-coded Rust + DOM blocks on password/credit-card/2FA fields and payment/delete buttons, and a global **`Ctrl+Alt+Esc` emergency stop** (< 50 ms) that returns you to your main desktop.
 - **Works With Any Model or Coding Agent**: Native **MCP stdio server** for Claude Code, Cursor, Codex CLI, Gemini CLI, and Antigravity — plus a built-in desktop chat supporting **100% free local Ollama (`qwen2.5:7b`)**, Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral, and OpenRouter.
 - **Dedicated AI Virtual Desktops**: Create and manage isolated Windows virtual desktops and macOS Spaces (`manage_desktop`).
-- **Lightweight App Skills (`skills/*.md`)**: ~1 KB Markdown playbooks for Apple Music, Spotify, Discord, Notion, Figma, Obsidian, and VS Code — installable in one click inside the app.
+- **Interactive 3D & WebGL Navigation**: Automatically detects Three.js / Spline / Sketchfab / Matterport / Google Earth `<canvas>` scenes, orbits & pans via smooth native `drag_mouse`, walks via hardware `hold_key` (`WASD` / Arrows), zooms with canvas `WheelEvent`, and uses on-demand bounded (`≤ 640 px`) canvas inspection with automatic frame pruning.
+- **Lightweight App Skills (`skills/*.md`)**: ~1 KB Markdown playbooks for Apple Music, Spotify, Discord, Notion, Figma, Obsidian, VS Code, and 3D WebGL — installable in one click inside the app.
 
 ---
 

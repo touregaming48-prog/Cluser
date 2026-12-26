@@ -96,6 +96,14 @@ pub struct CachedNode {
     pub bounds: UiRect,
 }
 
+#[derive(Debug, Clone)]
+pub struct CapturedImage {
+    pub mime_type: String,
+    pub base64: String,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub struct DesktopExecutor {
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
@@ -106,6 +114,7 @@ pub struct DesktopExecutor {
     last_nodes: Vec<CachedNode>,
     last_tree_from_browser: bool,
     prefer_browser_dom: bool,
+    pending_image: Option<CapturedImage>,
     #[cfg(target_os = "windows")]
     win_adapter: noname_os_adapter::windows::WindowsAdapter,
     #[cfg(target_os = "windows")]
@@ -131,11 +140,16 @@ impl DesktopExecutor {
             last_nodes: Vec::new(),
             last_tree_from_browser: false,
             prefer_browser_dom: true,
+            pending_image: None,
             #[cfg(target_os = "windows")]
             win_adapter: noname_os_adapter::windows::WindowsAdapter::default(),
             #[cfg(target_os = "windows")]
             last_win_snapshot: None,
         }
+    }
+
+    pub fn take_pending_image(&mut self) -> Option<CapturedImage> {
+        self.pending_image.take()
     }
 
     fn describe_tool_action(name: &str, args: &Value) -> String {
@@ -182,9 +196,19 @@ impl DesktopExecutor {
                 format!("Exécuter le raccourci {keys}")
             }
             "scroll" => format!(
-                "Faire défiler vers {}",
+                "Scroll {}",
                 args.get("direction").and_then(Value::as_str).unwrap_or("down")
             ),
+            "drag_mouse" => format!(
+                "Drag mouse ({}) for 3D orbit/pan",
+                args.get("button").and_then(Value::as_str).unwrap_or("left")
+            ),
+            "hold_key" => format!(
+                "Hold key \"{}\" for {} ms",
+                args.get("key").and_then(Value::as_str).unwrap_or("?"),
+                args.get("duration_ms").and_then(Value::as_u64).unwrap_or(500)
+            ),
+            "inspect_canvas" => "Inspect 3D/WebGL viewport frame (<=640px)".to_string(),
             "manage_desktop" => format!(
                 "Gérer le bureau virtuel ({})",
                 args.get("action").and_then(Value::as_str).unwrap_or("?")
@@ -466,6 +490,42 @@ impl DesktopExecutor {
                 self.browser_history(direction)
             }
             "browser_media" => self.browser_media(args),
+            "drag_mouse" => {
+                let from_x = args.get("from_x").and_then(Value::as_f64).unwrap_or(0.5);
+                let from_y = args.get("from_y").and_then(Value::as_f64).unwrap_or(0.5);
+                let to_x = args.get("to_x").and_then(Value::as_f64).unwrap_or(0.75);
+                let to_y = args.get("to_y").and_then(Value::as_f64).unwrap_or(0.5);
+                let button = args
+                    .get("button")
+                    .and_then(Value::as_str)
+                    .unwrap_or("left");
+                let duration_ms = args
+                    .get("duration_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(450)
+                    .clamp(120, 2000);
+                self.drag_mouse(from_x, from_y, to_x, to_y, button, duration_ms)
+            }
+            "hold_key" => {
+                let key = args
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing parameter: key".to_string())?;
+                let duration_ms = args
+                    .get("duration_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(600)
+                    .clamp(50, 3000);
+                self.hold_key(key, duration_ms)
+            }
+            "inspect_canvas" => {
+                let max_dim = args
+                    .get("max_dim")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(640)
+                    .clamp(240, 640) as u32;
+                self.inspect_canvas(max_dim)
+            }
             "manage_desktop" => {
                 let action = args
                     .get("action")
@@ -523,7 +583,16 @@ impl DesktopExecutor {
 
         let mut out = format!("EXTRACT[{kind}] \"{title}\" ({url})\n");
         if cookie_banner {
-            out.push_str("[Note: bandeau cookies détecté]\n");
+            out.push_str("[Note: cookie banner detected]\n");
+        }
+        if let Some(c3d) = res.get("canvas3d").filter(|v| !v.is_null()) {
+            let cid = c3d.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let cw = c3d.get("width").and_then(Value::as_u64).unwrap_or(0);
+            let ch = c3d.get("height").and_then(Value::as_u64).unwrap_or(0);
+            let pct = c3d.get("viewport_pct").and_then(Value::as_u64).unwrap_or(0);
+            out.push_str(&format!(
+                "[3D/WEBGL CANVAS DETECTED] [{cid}] {cw}x{ch} ({pct}% viewport) — call inspect_canvas() to see the 3D scene, click_element({cid}) to focus, drag_mouse() to orbit/pan, hold_key(w/a/s/d/arrows) to walk, scroll() to zoom.\n"
+            ));
         }
         if !summary.is_empty() {
             out.push_str(&format!("RÉSUMÉ: {summary}\n"));
@@ -1835,17 +1904,295 @@ if (procs.length === 0) {
         Ok(format!("Raccourci exécuté sur Windows : {}", keys.join("+")))
     }
 
+    fn resolve_drag_point(&self, raw_x: f64, raw_y: f64) -> (f64, f64) {
+        if (0.0..=1.0).contains(&raw_x) && (0.0..=1.0).contains(&raw_y) {
+            let fx = raw_x.clamp(0.05, 0.95);
+            let fy = raw_y.clamp(0.08, 0.92);
+            // If we have a detected 3D canvas cached in last_nodes, anchor inside the canvas bounds!
+            if let Some(canvas) = self
+                .last_nodes
+                .iter()
+                .find(|n| n.role == "canvas3d" || n.name.contains("Interactive 3D Canvas"))
+            {
+                let x = canvas.bounds.x + canvas.bounds.w * fx;
+                let y = canvas.bounds.y + canvas.bounds.h * fy;
+                return (x, y);
+            }
+            self.active_window_anchor(fx, fy, 640.0, 420.0)
+        } else {
+            (raw_x, raw_y)
+        }
+    }
+
+    fn inspect_canvas(&mut self, max_dim: u32) -> Result<String, String> {
+        if !self.browser.is_connected() {
+            return Err(
+                "Browser Bridge extension is not connected — connect extensions/browser-bridge to inspect 3D/WebGL canvases.".into(),
+            );
+        }
+        let res = self
+            .browser
+            .call("capture_canvas", json!({ "max_dim": max_dim.clamp(240, 640) }))?;
+        let base64 = res
+            .get("base64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Canvas capture returned no image data.".to_string())?
+            .to_string();
+        let mime_type = res
+            .get("mime_type")
+            .and_then(Value::as_str)
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let width = res.get("width").and_then(Value::as_u64).unwrap_or(640) as u32;
+        let height = res.get("height").and_then(Value::as_u64).unwrap_or(360) as u32;
+        let viewport_pct = res.get("viewport_pct").and_then(Value::as_u64).unwrap_or(0);
+
+        if let Some(b) = res
+            .get("canvas_bounds")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<UiRect>(v).ok())
+        {
+            self.show_cursor(
+                b.x + b.w / 2.0,
+                b.y + b.h / 2.0,
+                &format!("3D Vision · {width}x{height}"),
+                Some(b),
+            );
+        } else {
+            let (ax, ay) = self.active_window_anchor(0.5, 0.5, 640.0, 400.0);
+            self.show_cursor(ax, ay, &format!("3D Vision · {width}x{height}"), None);
+        }
+
+        self.pending_image = Some(CapturedImage {
+            mime_type,
+            base64,
+            width,
+            height,
+        });
+
+        Ok(format!(
+            "Captured 3D/Canvas viewport ({width}x{height} JPEG, canvas={viewport_pct}% viewport). Image attached for this turn — use drag_mouse(from_x, from_y, to_x, to_y) to orbit/pan, hold_key(w/a/s/d/arrows, duration_ms) to walk, or scroll(up/down) to zoom."
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn drag_mouse(
+        &mut self,
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        button: &str,
+        duration_ms: u64,
+    ) -> Result<String, String> {
+        let (sx, sy) = self.resolve_drag_point(from_x, from_y);
+        let (ex, ey) = self.resolve_drag_point(to_x, to_y);
+        self.show_cursor(sx, sy, &format!("3D Drag ({button})"), None);
+        thread::sleep(Duration::from_millis(120));
+        if self.is_stopped() {
+            return Err("Emergency stop".into());
+        }
+
+        let app_clone = self.app.clone();
+        let stop = self.stop_flag.clone();
+        macos_cg::drag_mouse((sx, sy), (ex, ey), button, duration_ms, &stop, |cx, cy| {
+            let _ = app_clone.emit_to(
+                "overlay",
+                "cursor-move",
+                json!({
+                    "x": cx,
+                    "y": cy,
+                    "label": format!("3D Orbit ({button})"),
+                    "bounds": null
+                }),
+            );
+        })?;
+        thread::sleep(Duration::from_millis(60));
+        Ok(format!(
+            "Dragged mouse ({button}) from ({sx:.0}, {sy:.0}) to ({ex:.0}, {ey:.0}) over {duration_ms} ms"
+        ))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn drag_mouse(
+        &mut self,
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        button: &str,
+        duration_ms: u64,
+    ) -> Result<String, String> {
+        let (sx, sy) = self.resolve_drag_point(from_x, from_y);
+        let (ex, ey) = self.resolve_drag_point(to_x, to_y);
+        let scale = self.overlay_scale_factor();
+        self.show_cursor(sx / scale, sy / scale, &format!("3D Drag ({button})"), None);
+        thread::sleep(Duration::from_millis(120));
+        if self.is_stopped() {
+            return Err("Emergency stop".into());
+        }
+
+        let app_clone = self.app.clone();
+        let stop = self.stop_flag.clone();
+        win32_3d::drag_mouse((sx, sy), (ex, ey), button, duration_ms, &stop, |cx, cy| {
+            let _ = app_clone.emit_to(
+                "overlay",
+                "cursor-move",
+                json!({
+                    "x": cx / scale,
+                    "y": cy / scale,
+                    "label": format!("3D Orbit ({button})"),
+                    "bounds": null
+                }),
+            );
+        })?;
+        thread::sleep(Duration::from_millis(60));
+        Ok(format!(
+            "Dragged mouse ({button}) from ({sx:.0}, {sy:.0}) to ({ex:.0}, {ey:.0}) over {duration_ms} ms"
+        ))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn drag_mouse(
+        &mut self,
+        _from_x: f64,
+        _from_y: f64,
+        _to_x: f64,
+        _to_y: f64,
+        _button: &str,
+        _duration_ms: u64,
+    ) -> Result<String, String> {
+        Err("drag_mouse is not supported on this OS".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hold_key(&mut self, key: &str, duration_ms: u64) -> Result<String, String> {
+        let vk = macos_virtual_keycode(key)
+            .ok_or_else(|| format!("Unsupported key for hold_key: \"{key}\""))?;
+        let (ax, ay) = self.resolve_drag_point(0.5, 0.5);
+        self.show_cursor(ax, ay, &format!("3D Move · {} ({duration_ms} ms)", key.to_uppercase()), None);
+        macos_cg::hold_key(vk, duration_ms, &self.stop_flag)?;
+        Ok(format!("Held key \"{key}\" for {duration_ms} ms"))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn hold_key(&mut self, key: &str, duration_ms: u64) -> Result<String, String> {
+        let vk = windows_virtual_keycode(key)
+            .ok_or_else(|| format!("Unsupported key for hold_key: \"{key}\""))?;
+        let (ax, ay) = self.resolve_drag_point(0.5, 0.5);
+        let scale = self.overlay_scale_factor();
+        self.show_cursor(
+            ax / scale,
+            ay / scale,
+            &format!("3D Move · {} ({duration_ms} ms)", key.to_uppercase()),
+            None,
+        );
+        win32_3d::hold_key(vk, duration_ms, &self.stop_flag)?;
+        Ok(format!("Held key \"{key}\" for {duration_ms} ms"))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn hold_key(&mut self, _key: &str, _duration_ms: u64) -> Result<String, String> {
+        Err("hold_key is not supported on this OS".into())
+    }
+
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn press_hotkey(&mut self, _keys: &[String]) -> Result<String, String> {
         Err("press_hotkey non supporté sur cet OS".into())
     }
 }
 
+fn macos_virtual_keycode(key: &str) -> Option<u16> {
+    match key.trim().to_lowercase().as_str() {
+        "a" => Some(0),
+        "s" => Some(1),
+        "d" => Some(2),
+        "f" => Some(3),
+        "h" => Some(4),
+        "g" => Some(5),
+        "z" => Some(6),
+        "x" => Some(7),
+        "c" => Some(8),
+        "v" => Some(9),
+        "b" => Some(11),
+        "q" => Some(12),
+        "w" => Some(13),
+        "e" => Some(14),
+        "r" => Some(15),
+        "y" => Some(16),
+        "t" => Some(17),
+        "1" => Some(18),
+        "2" => Some(19),
+        "3" => Some(20),
+        "4" => Some(21),
+        "6" => Some(22),
+        "5" => Some(23),
+        "=" | "+" => Some(24),
+        "9" => Some(25),
+        "7" => Some(26),
+        "-" => Some(27),
+        "8" => Some(28),
+        "0" => Some(29),
+        "o" => Some(31),
+        "u" => Some(32),
+        "i" => Some(34),
+        "p" => Some(35),
+        "enter" | "return" => Some(36),
+        "l" => Some(37),
+        "j" => Some(38),
+        "k" => Some(40),
+        "n" => Some(45),
+        "m" => Some(46),
+        "tab" => Some(48),
+        "space" | " " => Some(49),
+        "escape" | "esc" => Some(53),
+        "shift" => Some(56),
+        "alt" | "option" => Some(58),
+        "ctrl" | "control" => Some(59),
+        "left" | "arrowleft" => Some(123),
+        "right" | "arrowright" => Some(124),
+        "down" | "arrowdown" => Some(125),
+        "up" | "arrowup" => Some(126),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_virtual_keycode(key: &str) -> Option<u16> {
+    let lower = key.trim().to_lowercase();
+    if lower.len() == 1 {
+        let b = lower.as_bytes()[0];
+        if b.is_ascii_lowercase() {
+            return Some((b - b'a' + 0x41) as u16);
+        }
+        if b.is_ascii_digit() {
+            return Some(b as u16);
+        }
+    }
+    match lower.as_str() {
+        "enter" | "return" => Some(0x0D),
+        "tab" => Some(0x09),
+        "shift" => Some(0x10),
+        "ctrl" | "control" => Some(0x11),
+        "alt" | "option" => Some(0x12),
+        "escape" | "esc" => Some(0x1B),
+        "space" | " " => Some(0x20),
+        "left" | "arrowleft" => Some(0x25),
+        "up" | "arrowup" => Some(0x26),
+        "right" | "arrowright" => Some(0x27),
+        "down" | "arrowdown" => Some(0x28),
+        "+" | "=" => Some(0xBB),
+        "-" => Some(0xBD),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos_cg {
     use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1859,8 +2206,11 @@ mod macos_cg {
     const CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
     const CG_EVENT_RIGHT_MOUSE_UP: u32 = 4;
     const CG_EVENT_MOUSE_MOVED: u32 = 5;
+    const CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
+    const CG_EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
     const CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
     const CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
+    const CG_EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
     const CG_MOUSE_BUTTON_LEFT: u32 = 0;
     const CG_MOUSE_BUTTON_RIGHT: u32 = 1;
     const CG_MOUSE_BUTTON_CENTER: u32 = 2;
@@ -2057,11 +2407,401 @@ mod macos_cg {
             }
         }
     }
+
+    pub fn drag_mouse<F: Fn(f64, f64)>(
+        start: (f64, f64),
+        end: (f64, f64),
+        button: &str,
+        duration_ms: u64,
+        stop_flag: &AtomicBool,
+        on_step: F,
+    ) -> Result<(), String> {
+        let (sx, sy) = start;
+        let (ex, ey) = end;
+        let saved_user_pos = current_cursor_location();
+        let (ev_down, ev_drag, ev_up, cg_btn) = match button {
+            "right" => (
+                CG_EVENT_RIGHT_MOUSE_DOWN,
+                CG_EVENT_RIGHT_MOUSE_DRAGGED,
+                CG_EVENT_RIGHT_MOUSE_UP,
+                CG_MOUSE_BUTTON_RIGHT,
+            ),
+            "middle" => (
+                CG_EVENT_OTHER_MOUSE_DOWN,
+                CG_EVENT_OTHER_MOUSE_DRAGGED,
+                CG_EVENT_OTHER_MOUSE_UP,
+                CG_MOUSE_BUTTON_CENTER,
+            ),
+            _ => (
+                CG_EVENT_LEFT_MOUSE_DOWN,
+                CG_EVENT_LEFT_MOUSE_DRAGGED,
+                CG_EVENT_LEFT_MOUSE_UP,
+                CG_MOUSE_BUTTON_LEFT,
+            ),
+        };
+
+        let start_pt = CGPoint { x: sx, y: sy };
+        let steps = ((duration_ms / 16).clamp(10, 60)) as usize;
+        let step_ms = (duration_ms / steps as u64).max(10);
+        let mut last_pt = start_pt;
+
+        unsafe {
+            let mv = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_MOUSE_MOVED, start_pt, CG_MOUSE_BUTTON_LEFT);
+            if !mv.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, mv);
+                CFRelease(mv);
+            }
+            thread::sleep(Duration::from_millis(20));
+
+            let down = CGEventCreateMouseEvent(std::ptr::null(), ev_down, start_pt, cg_btn);
+            if !down.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, down);
+                CFRelease(down);
+            }
+            thread::sleep(Duration::from_millis(18));
+
+            for i in 1..=steps {
+                if stop_flag.load(Ordering::Relaxed) {
+                    let up = CGEventCreateMouseEvent(std::ptr::null(), ev_up, last_pt, cg_btn);
+                    if !up.is_null() {
+                        CGEventPost(CG_HID_EVENT_TAP, up);
+                        CFRelease(up);
+                    }
+                    return Err("Emergency stop".into());
+                }
+                let t = i as f64 / steps as f64;
+                // Smooth ease-in-out cubic so 3D camera inertia feels natural
+                let eased = if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                };
+                let cx = sx + (ex - sx) * eased;
+                let cy = sy + (ey - sy) * eased;
+                last_pt = CGPoint { x: cx, y: cy };
+                let drag = CGEventCreateMouseEvent(std::ptr::null(), ev_drag, last_pt, cg_btn);
+                if !drag.is_null() {
+                    CGEventPost(CG_HID_EVENT_TAP, drag);
+                    CFRelease(drag);
+                }
+                if i % 2 == 0 || i == steps {
+                    on_step(cx, cy);
+                }
+                thread::sleep(Duration::from_millis(step_ms));
+            }
+
+            let up = CGEventCreateMouseEvent(std::ptr::null(), ev_up, last_pt, cg_btn);
+            if !up.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, up);
+                CFRelease(up);
+            }
+
+            if let Some(orig) = saved_user_pos {
+                thread::sleep(Duration::from_millis(35));
+                let _ = CGWarpMouseCursorPosition(orig);
+                let restore = CGEventCreateMouseEvent(
+                    std::ptr::null(),
+                    CG_EVENT_MOUSE_MOVED,
+                    orig,
+                    CG_MOUSE_BUTTON_LEFT,
+                );
+                if !restore.is_null() {
+                    CGEventPost(CG_HID_EVENT_TAP, restore);
+                    CFRelease(restore);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn hold_key(vk: u16, duration_ms: u64, stop_flag: &AtomicBool) -> Result<(), String> {
+        let start = Instant::now();
+        let target = Duration::from_millis(duration_ms.clamp(50, 3000));
+        unsafe {
+            let down = CGEventCreateKeyboardEvent(std::ptr::null(), vk, true);
+            if !down.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, down);
+                CFRelease(down);
+            }
+        }
+        let mut last_pulse = Instant::now();
+        let mut aborted = false;
+        while start.elapsed() < target {
+            if stop_flag.load(Ordering::Relaxed) {
+                aborted = true;
+                break;
+            }
+            // Re-pulse keyDown every 65 ms so both key-state loops and keydown listeners move smoothly
+            if last_pulse.elapsed() >= Duration::from_millis(65) {
+                unsafe {
+                    let rep = CGEventCreateKeyboardEvent(std::ptr::null(), vk, true);
+                    if !rep.is_null() {
+                        CGEventPost(CG_HID_EVENT_TAP, rep);
+                        CFRelease(rep);
+                    }
+                }
+                last_pulse = Instant::now();
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        unsafe {
+            let up = CGEventCreateKeyboardEvent(std::ptr::null(), vk, false);
+            if !up.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, up);
+                CFRelease(up);
+            }
+        }
+        if aborted {
+            Err("Emergency stop".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win32_3d {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
+    const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+    const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
+    const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
+    const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
+    const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+    const KEYEVENTF_SCANCODE: u32 = 0x0008;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const SM_CYVIRTUALSCREEN: i32 = 79;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MOUSEINPUT {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KEYBDINPUT {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct HARDWAREINPUT {
+        u_msg: u32,
+        w_param_l: u16,
+        w_param_h: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union INPUT_UNION {
+        mi: MOUSEINPUT,
+        ki: KEYBDINPUT,
+        hi: HARDWAREINPUT,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct INPUT {
+        r#type: u32,
+        u: INPUT_UNION,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn GetCursorPos(lp_point: *mut POINT) -> i32;
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn MapVirtualKeyW(u_code: u32, u_map_type: u32) -> u32;
+    }
+
+    fn to_abs(x: f64, y: f64) -> (i32, i32) {
+        unsafe {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN) as f64;
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN) as f64;
+            let vw = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1) - 1).max(1) as f64;
+            let vh = (GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) - 1).max(1) as f64;
+            let nx = (((x - vx) * 65535.0) / vw).round() as i32;
+            let ny = (((y - vy) * 65535.0) / vh).round() as i32;
+            (nx, ny)
+        }
+    }
+
+    fn send_mouse(dx: i32, dy: i32, flags: u32) {
+        let inp = INPUT {
+            r#type: INPUT_MOUSE,
+            u: INPUT_UNION {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouse_data: 0,
+                    dw_flags: flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        unsafe {
+            let _ = SendInput(1, &inp, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    pub fn drag_mouse<F: Fn(f64, f64)>(
+        start: (f64, f64),
+        end: (f64, f64),
+        button: &str,
+        duration_ms: u64,
+        stop_flag: &AtomicBool,
+        on_step: F,
+    ) -> Result<(), String> {
+        let (sx, sy) = start;
+        let (ex, ey) = end;
+        let mut orig = POINT { x: 0, y: 0 };
+        let has_orig = unsafe { GetCursorPos(&mut orig) != 0 };
+
+        let (down_flag, up_flag) = match button {
+            "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+            _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        };
+
+        let (ax0, ay0) = to_abs(sx, sy);
+        send_mouse(ax0, ay0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+        thread::sleep(Duration::from_millis(20));
+        send_mouse(ax0, ay0, down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+        thread::sleep(Duration::from_millis(18));
+
+        let steps = ((duration_ms / 16).clamp(10, 60)) as usize;
+        let step_ms = (duration_ms / steps as u64).max(10);
+        let mut last_abs = (ax0, ay0);
+
+        for i in 1..=steps {
+            if stop_flag.load(Ordering::Relaxed) {
+                send_mouse(last_abs.0, last_abs.1, up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+                return Err("Emergency stop".into());
+            }
+            let t = i as f64 / steps as f64;
+            let eased = if t < 0.5 {
+                4.0 * t * t * t
+            } else {
+                1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+            };
+            let cx = sx + (ex - sx) * eased;
+            let cy = sy + (ey - sy) * eased;
+            last_abs = to_abs(cx, cy);
+            send_mouse(
+                last_abs.0,
+                last_abs.1,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            );
+            if i % 2 == 0 || i == steps {
+                on_step(cx, cy);
+            }
+            thread::sleep(Duration::from_millis(step_ms));
+        }
+
+        send_mouse(last_abs.0, last_abs.1, up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+        if has_orig {
+            thread::sleep(Duration::from_millis(35));
+            unsafe {
+                let _ = SetCursorPos(orig.x, orig.y);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn hold_key(vk: u16, duration_ms: u64, stop_flag: &AtomicBool) -> Result<(), String> {
+        let scan = unsafe { MapVirtualKeyW(vk as u32, 0) as u16 };
+        let send_k = |up: bool| {
+            let mut flags = if up { KEYEVENTF_KEYUP } else { 0 };
+            if scan != 0 {
+                flags |= KEYEVENTF_SCANCODE;
+            }
+            let inp = INPUT {
+                r#type: INPUT_KEYBOARD,
+                u: INPUT_UNION {
+                    ki: KEYBDINPUT {
+                        w_vk: vk,
+                        w_scan: scan,
+                        dw_flags: flags,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            };
+            unsafe {
+                let _ = SendInput(1, &inp, std::mem::size_of::<INPUT>() as i32);
+            }
+        };
+
+        let start = Instant::now();
+        let target = Duration::from_millis(duration_ms.clamp(50, 3000));
+        send_k(false);
+        let mut last_pulse = Instant::now();
+        let mut aborted = false;
+        while start.elapsed() < target {
+            if stop_flag.load(Ordering::Relaxed) {
+                aborted = true;
+                break;
+            }
+            if last_pulse.elapsed() >= Duration::from_millis(65) {
+                send_k(false);
+                last_pulse = Instant::now();
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        send_k(true);
+        if aborted {
+            Err("Emergency stop".into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
 mod common_tests {
-    use super::{is_dangerous_click_label, is_sensitive_field_label, normalize_typed_text};
+    use super::{
+        is_dangerous_click_label, is_sensitive_field_label, macos_virtual_keycode,
+        normalize_typed_text, windows_virtual_keycode,
+    };
+
+    #[test]
+    fn key_mappings_cover_3d_navigation_keys() {
+        for k in ["w", "a", "s", "d", "q", "e", "up", "down", "left", "right", "space", "shift"] {
+            assert!(macos_virtual_keycode(k).is_some(), "missing macOS vk for {k}");
+            assert!(windows_virtual_keycode(k).is_some(), "missing Windows vk for {k}");
+        }
+        assert!(macos_virtual_keycode("unknown_key_xyz").is_none());
+    }
 
     #[test]
     fn normalize_typed_text_unescapes_literal_newlines_and_tabs() {

@@ -137,6 +137,88 @@
     return false;
   }
 
+  function detectCanvas3D() {
+    const canvases = Array.from(document.querySelectorAll("canvas"));
+    let best = null;
+    let bestArea = 0;
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    for (const c of canvases) {
+      if (!isVisible(c)) continue;
+      const r = c.getBoundingClientRect();
+      if (r.width < 200 || r.height < 150) continue;
+      const area = r.width * r.height;
+      if (area > bestArea) {
+        bestArea = area;
+        best = { el: c, rect: r };
+      }
+    }
+    if (!best) return null;
+    const viewportPct = Math.min(100, Math.round((bestArea / (vw * vh)) * 100));
+    const host = location.hostname.toLowerCase();
+    const known3d =
+      host.includes("sketchfab") ||
+      host.includes("spline") ||
+      host.includes("threejs") ||
+      host.includes("matterport") ||
+      host.includes("earth.google") ||
+      host.includes("maps.google") ||
+      host.includes("mapbox") ||
+      host.includes("cesium") ||
+      host.includes("babylonjs") ||
+      host.includes("playcanvas") ||
+      host.includes("figma") ||
+      host.includes("neal.fun") ||
+      host.includes("bruno-simon") ||
+      host.includes("lusion");
+    const style = window.getComputedStyle(best.el);
+    const cursorHint = ["grab", "grabbing", "move", "pointer", "crosshair"].includes(style.cursor);
+    if (!known3d && viewportPct < 24 && !cursorHint) return null;
+    return {
+      el: best.el,
+      width: Math.round(best.rect.width),
+      height: Math.round(best.rect.height),
+      viewport_pct: viewportPct,
+      bounds: toScreenBounds(best.rect),
+      hint: "Interactive 3D/WebGL canvas detected: click_element(id) to focus, inspect_canvas to see the 3D scene, drag_mouse to orbit/pan, hold_key(w/a/s/d/arrows) to move, scroll to zoom.",
+    };
+  }
+
+  function downscaleImageDataUrl(dataUrl, maxDim = 640, quality = 0.68) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const cap = Math.max(240, Math.min(640, Number(maxDim) || 640));
+        const scale = Math.min(1, cap / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const tmp = document.createElement("canvas");
+        tmp.width = w;
+        tmp.height = h;
+        const ctx = tmp.getContext("2d");
+        if (!ctx) {
+          reject(new Error("2D canvas context unavailable for downscale."));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const outUrl = tmp.toDataURL("image/jpeg", quality);
+        const comma = outUrl.indexOf(",");
+        const base64 = comma >= 0 ? outUrl.slice(comma + 1) : outUrl;
+        const c3d = detectCanvas3D();
+        resolve({
+          mime_type: "image/jpeg",
+          width: w,
+          height: h,
+          base64,
+          canvas_bounds: c3d ? c3d.bounds : null,
+          viewport_pct: c3d ? c3d.viewport_pct : 0,
+        });
+      };
+      img.onerror = () => reject(new Error("Failed to decode captured viewport frame."));
+      img.src = dataUrl;
+    });
+  }
+
   function takeSnapshot(filterRaw) {
     const filter = (filterRaw || "").trim().toLowerCase();
     const selector = [
@@ -209,10 +291,32 @@
       nodes.push(entry);
     }
 
+    const canvas3d = detectCanvas3D();
+    let canvasInfo = null;
+    if (canvas3d) {
+      const cid = nodes.length + 1;
+      nodeMap.set(cid, canvas3d.el);
+      nodes.push({
+        id: cid,
+        role: "canvas3d",
+        name: `Interactive 3D Canvas (${canvas3d.width}x${canvas3d.height}, ${canvas3d.viewport_pct}% viewport)`,
+        bounds: canvas3d.bounds,
+      });
+      canvasInfo = {
+        id: cid,
+        width: canvas3d.width,
+        height: canvas3d.height,
+        viewport_pct: canvas3d.viewport_pct,
+        bounds: canvas3d.bounds,
+        hint: canvas3d.hint,
+      };
+    }
+
     return {
       url: location.href,
       title: cleanText(document.title, 80),
       cookie_banner: detectCookieBanner(),
+      canvas3d: canvasInfo,
       nodes,
     };
   }
@@ -356,11 +460,33 @@
       summary = cleanText(mainText, 320);
     }
 
+    const canvas3d = detectCanvas3D();
+    let canvasInfo = null;
+    if (canvas3d) {
+      if (kind === "generic" && canvas3d.viewport_pct >= 30) {
+        kind = "canvas3d";
+      }
+      pushClickable(
+        canvas3d.el,
+        `Interactive 3D Canvas (${canvas3d.width}x${canvas3d.height})`,
+        `${canvas3d.viewport_pct}% viewport — drag_mouse / hold_key / inspect_canvas`
+      );
+      canvasInfo = {
+        id: items[items.length - 1].id,
+        width: canvas3d.width,
+        height: canvas3d.height,
+        viewport_pct: canvas3d.viewport_pct,
+        bounds: canvas3d.bounds,
+        hint: canvas3d.hint,
+      };
+    }
+
     return {
       kind,
       url: location.href,
       title: cleanText(document.title, 80),
       cookie_banner: detectCookieBanner(),
+      canvas3d: canvasInfo,
       summary,
       items,
     };
@@ -500,9 +626,41 @@
       } else if (action === "type") {
         sendResponse({ ok: true, result: typeIntoNode(args.id, args.text || "", args.submit) });
       } else if (action === "scroll") {
-        const delta = (args.direction === "up" ? -1 : 1) * Math.round(window.innerHeight * 0.72);
-        window.scrollBy({ top: delta, behavior: "smooth" });
-        sendResponse({ ok: true, result: { scrolled: delta } });
+        const amount = Math.max(1, Math.min(20, Number(args.amount || 6)));
+        const dirSign = args.direction === "up" ? -1 : 1;
+        const c3d = detectCanvas3D();
+        const nonScrollablePage =
+          document.documentElement.scrollHeight <= window.innerHeight + 24;
+        if (c3d && (c3d.viewport_pct >= 35 || nonScrollablePage)) {
+          const rect = c3d.el.getBoundingClientRect();
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          const deltaY = dirSign * amount * 80;
+          for (let i = 0; i < 3; i++) {
+            c3d.el.dispatchEvent(
+              new WheelEvent("wheel", {
+                deltaY: deltaY / 3,
+                deltaMode: 0,
+                bubbles: true,
+                cancelable: true,
+                clientX: cx,
+                clientY: cy,
+              })
+            );
+          }
+          sendResponse({
+            ok: true,
+            result: { scrolled: deltaY, target: "canvas3d", bounds: c3d.bounds },
+          });
+        } else {
+          const delta = dirSign * Math.round(window.innerHeight * 0.72);
+          window.scrollBy({ top: delta, behavior: "smooth" });
+          sendResponse({ ok: true, result: { scrolled: delta, target: "window" } });
+        }
+      } else if (action === "downscale_image") {
+        downscaleImageDataUrl(args.data_url, args.max_dim || 640, args.quality || 0.68)
+          .then((result) => sendResponse({ ok: true, result }))
+          .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
       } else {
         sendResponse({ ok: false, error: `Action inconnue: ${action}` });
       }

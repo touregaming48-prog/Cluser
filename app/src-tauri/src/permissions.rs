@@ -80,13 +80,17 @@ impl PermissionGate {
     /// Mappe un nom d'outil bureau vers sa catégorie de permission.
     pub fn scope_for_tool(tool: &str) -> &'static str {
         match tool {
-            "get_ui_tree" | "wait_ms" | "browser_extract" | "browser_list_tabs" => "read_ui_tree",
+            "get_ui_tree" | "wait_ms" | "browser_extract" | "browser_list_tabs" | "inspect_canvas" => {
+                "read_ui_tree"
+            }
             "launch_app" | "close_app" | "open_url" | "open_search" => "launch_app",
             "manage_desktop" => "manage_desktop",
             "click_element"
             | "type_text"
             | "press_hotkey"
             | "scroll"
+            | "drag_mouse"
+            | "hold_key"
             | "browser_switch_tab"
             | "browser_history"
             | "browser_media" => "mouse_keyboard",
