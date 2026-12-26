@@ -41,7 +41,7 @@ impl ServerState {
             }
             #[cfg(target_os = "macos")]
             {
-                Box::new(noname_os_adapter::macos::MacosAdapter::default())
+                Box::new(noname_os_adapter::macos::MacosAdapter)
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
@@ -948,7 +948,7 @@ fn create_adapter(use_mock: bool) -> Box<dyn OsAdapter> {
         }
         #[cfg(target_os = "macos")]
         {
-            Box::new(noname_os_adapter::macos::MacosAdapter::default())
+            Box::new(noname_os_adapter::macos::MacosAdapter)
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
