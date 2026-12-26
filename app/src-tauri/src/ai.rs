@@ -264,15 +264,15 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "click_element",
-            description: "Déplace le curseur IA fluide en arc sur un élément (par id) ou sur une zone (x, y) et effectue un clic gauche, clic droit (menu contextuel : ex. button=\"right\" puis get_ui_tree() pour lire \"Actualiser\" / \"Recharger\" / \"Copier\" et cliquer dessus) ou double-clic.",
+            description: "Moves the smooth Bézier AI cursor onto an element (by id) or onto a visual point (x, y) and performs a left click, right click (context menu), or double-click. Supports normalized 0.0..1.0 ratios matching the exact viewport captured by inspect_canvas() (where x=0 is left, x=1 is right, y=0 is top, y=1 is bottom) so you can click ANY icon, search bar, button, or 3D hotspot inside any WebGL/canvas/iframe app!",
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "integer", "description": "ID numérique de l'élément issu de get_ui_tree (optionnel pour un clic droit dans la fenêtre active)." },
-                    "button": { "type": "string", "description": "Bouton souris : \"left\" (défaut), \"right\" (clic droit / menu contextuel) ou \"middle\"." },
-                    "double_click": { "type": "boolean", "description": "Effectuer un double clic gauche." },
-                    "x": { "type": "number", "description": "Position X optionnelle (si pas d'id)." },
-                    "y": { "type": "number", "description": "Position Y optionnelle (si pas d'id)." }
+                    "id": { "type": "integer", "description": "Numeric element ID from get_ui_tree / browser_extract (omit when clicking a visual point in a canvas/3D scene)." },
+                    "button": { "type": "string", "description": "Mouse button: \"left\" (default), \"right\" (context menu), or \"middle\"." },
+                    "double_click": { "type": "boolean", "description": "Perform a double left-click." },
+                    "x": { "type": "number", "description": "Optional X position: normalized 0.0..1.0 across the captured viewport/canvas (e.g. 0.05 = left edge, 0.5 = center), or absolute screen pixels if > 1." },
+                    "y": { "type": "number", "description": "Optional Y position: normalized 0.0..1.0 across the captured viewport/canvas (e.g. 0.12 = near top, 0.5 = center), or absolute screen pixels if > 1." }
                 }
             }),
         },

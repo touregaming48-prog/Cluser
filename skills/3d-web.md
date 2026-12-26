@@ -2,23 +2,24 @@
 id: 3d-web
 name: 3D & WebGL Sites
 category: Web & 3D
-description: Orbit, pan, zoom, and walk inside interactive 3D websites (Three.js, Spline, Sketchfab, Matterport, Google Earth/Maps 3D) with bounded canvas vision.
-keywords: 3d, webgl, three.js, threejs, spline, sketchfab, matterport, google earth, maps 3d, canvas, visite virtuelle, virtual tour, walkthrough, showroom, orbiter, orbit, balade, explorer, tourner, rotation
+description: Universal navigation for ANY interactive 3D, WebGL, canvas, or iframe website (Three.js, Spline, Sketchfab, Matterport, Google Earth, Unity/Flutter Web, virtual tours).
+keywords: 3d, webgl, three.js, threejs, spline, sketchfab, matterport, google earth, maps, map, globe, canvas, visite virtuelle, virtual tour, walkthrough, showroom, orbiter, orbit, balade, explorer, tourner, rotation, jeu, game, unity, figma
 ---
-[EXT 3D & WEBGL NAVIGATION]
-When navigating an interactive 3D/WebGL website (`<canvas>` detected by `browser_extract` or `get_ui_tree`):
-1) **Focus the 3D canvas first**: call `click_element(id=<canvas_id>)` (or dismiss any welcome/cookie overlay button first) so keyboard and wheel events reach the 3D engine.
-2) **See the scene on demand**: call `inspect_canvas()` to capture ONE compact <=640px JPEG frame of the 3D viewport. (Never spam `inspect_canvas()` — call it only after moving/orbiting to observe the new angle.)
-3) **Orbit / Rotate / Look around (CRITICAL OrbitControls axis convention!)**:
-   In Three.js, Sketchfab, Spline, Google Earth, and standard 3D OrbitControls, dragging moves the **object** under your cursor (so the camera orbits the opposite way):
-   - **To see the TOP / roof / bird's-eye view (vue de dessus)** → **Drag DOWN** (`from_x=0.5, from_y=0.28, to_x=0.5, to_y=0.82` — `to_y > from_y`).
-   - **To see the BOTTOM / underside (vue de dessous)** → **Drag UP** (`from_x=0.5, from_y=0.78, to_x=0.5, to_y=0.22` — `to_y < from_y`).
-   - **To turn around to the RIGHT side of the model** → **Drag LEFT** (`from_x=0.75, from_y=0.5, to_x=0.25, to_y=0.5`).
-   - **To turn around to the LEFT side of the model** → **Drag RIGHT** (`from_x=0.25, from_y=0.5, to_x=0.75, to_y=0.5`).
-   - **To see the BACK (180°)** → do 2 horizontal drags in the same direction (`0.80 → 0.20` twice).
-   - **To PAN sideways/vertically** → use `button="right"`.
-   - Note: `y=0.0` is the TOP of the screen and `y=1.0` is the BOTTOM of the screen.
-4) **Walk / Drive / Fly**: use `hold_key(key="w"|"a"|"s"|"d"|"up"|"down"|"left"|"right"|"space", duration_ms=700)` for continuous movement inside walkthroughs, 3D portfolios (e.g. bruno-simon.com), and Matterport/WebGL worlds.
-5) **Zoom in / out**: use `scroll(direction="up", amount=6)` to zoom in or `scroll(direction="down", amount=6)` to zoom out — Browser Bridge dispatches real `WheelEvent` ticks directly onto the 3D `<canvas>`.
-6) **Google Earth 3D fast-flight tip**: to fly directly to any country, city, or landmark on Google Earth without hunting for the canvas search bar, call `open_url(url="https://earth.google.com/web/search/<URL_ENCODED_PLACE>")` (e.g. `https://earth.google.com/web/search/Brazil`), wait `wait_ms(4500)` for the 3D globe fly-in animation to settle, then `inspect_canvas()` (and optionally `drag_mouse` to orbit/tilt).
-7) After dragging or moving, ALWAYS call `inspect_canvas()` once to visually verify the camera actually shows the requested angle (top vs underside vs back); if inverted, immediately perform the opposite drag!
+[EXT UNIVERSAL 3D & CANVAS NAVIGATION]
+Works on **ANY** interactive 3D, WebGL, `<canvas>`, Flutter Web, Unity WebGL, or `<iframe>` site:
+1) **Inspect visually on demand**: call `inspect_canvas()` to see ONE bounded <=640px JPEG of the live viewport (including `<canvas>` and cross-origin `<iframe>` content). Never spam screenshots — call it only to orient yourself or verify after acting.
+2) **Click ANY visual UI control, search bar, button, or 3D hotspot inside the canvas/iframe**:
+   - Look at where the button/icon/object sits in the `inspect_canvas()` image as normalized `(x, y)` ratios (`0.0` = top/left edge, `0.5` = center, `1.0` = bottom/right edge).
+   - Call `click_element(x=<0..1>, y=<0..1>)` — Cluser maps it with pixel-exact precision onto the captured viewport!
+   - After clicking a canvas search bar or text input, immediately call `type_text(text="...", submit=true)` to search or submit (works on any WebGL/Flutter/iframe search UI).
+3) **Orbit / Rotate / Look around (OrbitControls axis convention)**:
+   In standard 3D OrbitControls (Three.js, Sketchfab, Spline, Google Earth, Blender-web), dragging moves the **object** under your cursor (camera orbits the opposite way):
+   - **See the TOP / roof / bird's-eye view (vue de dessus)** → **Drag DOWN** (`from_x=0.5, from_y=0.28, to_x=0.5, to_y=0.82` — `to_y > from_y`).
+   - **See the BOTTOM / underside (vue de dessous)** → **Drag UP** (`from_x=0.5, from_y=0.78, to_x=0.5, to_y=0.22` — `to_y < from_y`).
+   - **Orbit to the RIGHT side of the model** → **Drag LEFT** (`from_x=0.75, from_y=0.5, to_x=0.25, to_y=0.5`).
+   - **Orbit to the LEFT side of the model** → **Drag RIGHT** (`from_x=0.25, from_y=0.5, to_x=0.75, to_y=0.5`).
+   - **See the BACK (180°)** → do 2 horizontal drags in the same direction (`0.80 → 0.20` twice).
+   - **PAN sideways/vertically** → use `button="right"`.
+4) **Walk / Drive / Fly**: click the canvas center first (`click_element(x=0.5, y=0.5)`) to ensure keyboard focus, then use `hold_key(key="w"|"a"|"s"|"d"|"up"|"down"|"left"|"right"|"space"|"shift", duration_ms=700)`.
+5) **Zoom in / out**: use `scroll(direction="up", amount=6)` to zoom in or `scroll(direction="down", amount=6)` to zoom out.
+6) **Closed-loop verification**: after 1–2 actions, call `inspect_canvas()` once to visually verify the result; if the camera angle or target is off, adjust with a corrective drag/click.

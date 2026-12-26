@@ -153,7 +153,31 @@
         best = { el: c, rect: r };
       }
     }
-    if (!best) return null;
+    if (!best) {
+      // Fallback: detect large interactive 3D/WebGL iframes (e.g. Three.js examples, Sketchfab, Spline embeds)
+      const iframes = Array.from(document.querySelectorAll("iframe"));
+      for (const f of iframes) {
+        if (!isVisible(f)) continue;
+        const r = f.getBoundingClientRect();
+        if (r.width < 360 || r.height < 260) continue;
+        const area = r.width * r.height;
+        const pct = Math.min(100, Math.round((area / (vw * vh)) * 100));
+        if (pct >= 35 && area > bestArea) {
+          bestArea = area;
+          best = { el: f, rect: r, isIframe: true };
+        }
+      }
+      if (!best) return null;
+      return {
+        el: best.el,
+        is_iframe: true,
+        width: Math.round(best.rect.width),
+        height: Math.round(best.rect.height),
+        viewport_pct: Math.min(100, Math.round((bestArea / (vw * vh)) * 100)),
+        bounds: toScreenBounds(best.rect),
+        hint: "Interactive embedded 3D/iframe viewport detected: call inspect_canvas() to see it, click_element(x=0..1, y=0..1) to click any visual UI/hotspot inside it, drag_mouse() to orbit/pan, hold_key(w/a/s/d/arrows) to walk, scroll() to zoom.",
+      };
+    }
     const viewportPct = Math.min(100, Math.round((bestArea / (vw * vh)) * 100));
     const host = location.hostname.toLowerCase();
     const known3d =
@@ -205,13 +229,20 @@
         const comma = outUrl.indexOf(",");
         const base64 = comma >= 0 ? outUrl.slice(comma + 1) : outUrl;
         const c3d = detectCanvas3D();
+        const viewportBounds = toScreenBounds({
+          left: 0,
+          top: 0,
+          width: window.innerWidth,
+          height: window.innerHeight,
+        });
         resolve({
           mime_type: "image/jpeg",
           width: w,
           height: h,
           base64,
-          canvas_bounds: c3d ? c3d.bounds : null,
-          viewport_pct: c3d ? c3d.viewport_pct : 0,
+          viewport_bounds: viewportBounds,
+          canvas_bounds: c3d ? c3d.bounds : viewportBounds,
+          viewport_pct: c3d ? c3d.viewport_pct : 100,
         });
       };
       img.onerror = () => reject(new Error("Failed to decode captured viewport frame."));
@@ -631,7 +662,10 @@
         const c3d = detectCanvas3D();
         const nonScrollablePage =
           document.documentElement.scrollHeight <= window.innerHeight + 24;
-        if (c3d && (c3d.viewport_pct >= 35 || nonScrollablePage)) {
+        if (c3d && c3d.is_iframe) {
+          // Cross-origin 3D iframes ignore parent WheelEvents — tell native executor to send hardware wheel!
+          sendResponse({ ok: false, error: "IFRAME_USE_NATIVE_WHEEL" });
+        } else if (c3d && (c3d.viewport_pct >= 35 || nonScrollablePage)) {
           const rect = c3d.el.getBoundingClientRect();
           const cx = rect.left + rect.width / 2;
           const cy = rect.top + rect.height / 2;

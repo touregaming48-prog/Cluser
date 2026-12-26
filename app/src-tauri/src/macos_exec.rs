@@ -143,6 +143,7 @@ pub struct DesktopExecutor {
     last_tree_from_browser: bool,
     prefer_browser_dom: bool,
     pending_image: Option<CapturedImage>,
+    last_viewport_bounds: Option<UiRect>,
     #[cfg(target_os = "windows")]
     win_adapter: noname_os_adapter::windows::WindowsAdapter,
     #[cfg(target_os = "windows")]
@@ -169,6 +170,7 @@ impl DesktopExecutor {
             last_tree_from_browser: false,
             prefer_browser_dom: true,
             pending_image: None,
+            last_viewport_bounds: None,
             #[cfg(target_os = "windows")]
             win_adapter: noname_os_adapter::windows::WindowsAdapter::default(),
             #[cfg(target_os = "windows")]
@@ -1671,8 +1673,10 @@ if (procs.length === 0) {
             }
             found
         } else {
-            let cx = x.unwrap_or(640.0);
-            let cy = y.unwrap_or(380.0);
+            let (cx, cy) = match (x, y) {
+                (Some(rx), Some(ry)) => self.resolve_viewport_point(rx, ry),
+                _ => self.active_window_anchor(0.5, 0.5, 640.0, 380.0),
+            };
             CachedNode {
                 id: 0,
                 role: "point".to_string(),
@@ -1945,21 +1949,34 @@ if (procs.length === 0) {
         Ok(format!("Raccourci exécuté sur Windows : {}", keys.join("+")))
     }
 
-    fn resolve_drag_point(&self, raw_x: f64, raw_y: f64) -> (f64, f64) {
+    fn resolve_viewport_point(&self, raw_x: f64, raw_y: f64) -> (f64, f64) {
         if (0.0..=1.0).contains(&raw_x) && (0.0..=1.0).contains(&raw_y) {
-            let fx = raw_x.clamp(0.05, 0.95);
-            let fy = raw_y.clamp(0.08, 0.92);
-            // If we have a detected 3D canvas cached in last_nodes, anchor inside the canvas bounds!
+            let fx = raw_x.clamp(0.01, 0.99);
+            let fy = raw_y.clamp(0.01, 0.99);
+            // 1. Exact browser viewport captured by the latest inspect_canvas() frame (pixel-exact for any 3D/canvas/iframe button!)
+            if let Some(vp) = &self.last_viewport_bounds {
+                if vp.w > 100.0 && vp.h > 100.0 {
+                    return (vp.x + vp.w * fx, vp.y + vp.h * fy);
+                }
+            }
+            // 2. Detected 3D canvas bounds from DOM snapshot
             if let Some(canvas) = self
                 .last_nodes
                 .iter()
                 .find(|n| n.role == "canvas3d" || n.name.contains("Interactive 3D Canvas"))
             {
-                let x = canvas.bounds.x + canvas.bounds.w * fx;
-                let y = canvas.bounds.y + canvas.bounds.h * fy;
-                return (x, y);
+                return (canvas.bounds.x + canvas.bounds.w * fx, canvas.bounds.y + canvas.bounds.h * fy);
             }
+            // 3. Active native window anchor
             self.active_window_anchor(fx, fy, 640.0, 420.0)
+        } else {
+            (raw_x, raw_y)
+        }
+    }
+
+    fn resolve_drag_point(&self, raw_x: f64, raw_y: f64) -> (f64, f64) {
+        if (0.0..=1.0).contains(&raw_x) && (0.0..=1.0).contains(&raw_y) {
+            self.resolve_viewport_point(raw_x.clamp(0.05, 0.95), raw_y.clamp(0.08, 0.92))
         } else {
             (raw_x, raw_y)
         }
@@ -1988,6 +2005,14 @@ if (procs.length === 0) {
         let height = res.get("height").and_then(Value::as_u64).unwrap_or(360) as u32;
         let viewport_pct = res.get("viewport_pct").and_then(Value::as_u64).unwrap_or(0);
 
+        if let Some(vp) = res
+            .get("viewport_bounds")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<UiRect>(v).ok())
+        {
+            self.last_viewport_bounds = Some(vp);
+        }
+
         if let Some(b) = res
             .get("canvas_bounds")
             .cloned()
@@ -2012,7 +2037,7 @@ if (procs.length === 0) {
         });
 
         Ok(format!(
-            "Captured 3D/Canvas viewport ({width}x{height} JPEG, canvas={viewport_pct}% viewport). Image attached for this turn — use drag_mouse(from_x, from_y, to_x, to_y) to orbit/pan, hold_key(w/a/s/d/arrows, duration_ms) to walk, or scroll(up/down) to zoom."
+            "Captured 3D/Canvas viewport ({width}x{height} JPEG, canvas={viewport_pct}% viewport). Image attached for this turn — you can click ANY visual button/icon/hotspot in this image with click_element(x=0.0..1.0, y=0.0..1.0), drag_mouse(from_x, from_y, to_x, to_y) to orbit/pan, hold_key(w/a/s/d/arrows, duration_ms) to walk, or scroll(up/down) to zoom."
         ))
     }
 
