@@ -1,14 +1,23 @@
 {
   "manifest_version": 3,
   "name": "Cluser Browser Bridge",
-  "version": "0.2.1",
-  "description": "Pont DOM v2 ultra-léger (5 ms, extraction structurée ~80 tok, gestion d'onglets & garde-fous sécurité) entre Comet/Chrome/Edge et Cluser.",
+  "version": "0.3.0",
+  "description": "Pont DOM ultra-léger (5 ms, extraction structurée ~80 tok, onglets, contrôle média & garde-fous sécurité) entre Chrome/Comet/Edge et Cluser.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["activeTab", "tabs", "scripting", "alarms"],
+  "action": {
+    "default_title": "Cluser Browser Bridge",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "permissions": ["activeTab", "tabs", "scripting", "alarms", "storage"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"

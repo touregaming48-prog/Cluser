@@ -72,6 +72,7 @@ interface ChatMessage {
   modelLabel?: string;
   traces?: Array<{ tool: string; tokens: number }>;
   isLive?: boolean;
+  needsSetup?: boolean;
 }
 
 interface ConversationThread {
@@ -298,6 +299,7 @@ let demoRunning = false;
 let sendingPrompt = false;
 let workingStatusText = "";
 let liveWorkingTraces: Array<{ tool: string; tokens: number }> = [];
+let setupCardDismissed = localStorage.getItem("noname_setup_card_dismissed") === "1";
 let copiedKey: string | null = null;
 let toastMessage: string | null = null;
 let onboardingStep: number | null = onboardingDone ? null : 1;
@@ -786,31 +788,17 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
     return;
   }
 
-  // Fallback simulation propre si aucune clé API n'est renseignée
-  const traces = [
-    { tool: "get_ui_tree", tokens: 58 },
-    { tool: "click_element", tokens: 18 },
-    { tool: "get_ui_tree (delta)", tokens: 19 },
-  ];
-  recordUsage(model, 58, 37);
-  pushActionLog("get_ui_tree", `${model.name} · UI tree`, 58);
-  pushActionLog("click_element", text.slice(0, 46), 18);
-
-  const modeNote =
-    controlMode === "supervised"
-      ? dict.prompt.modeSupervisedNote
-      : dict.prompt.modeAutonomousNote;
-
+  // Aucune clé API renseignée : guider clairement l'utilisateur au lieu d'une simulation trompeuse
   messages = [
     ...messages,
     {
       id: msgSeq++,
       role: "assistant",
-      text: `${dict.prompt.planPrefix(model.providerLabel, model.name)} ${modeNote}`,
+      text: `Aucune clé API n'est encore configurée pour ${model.providerLabel} — Cluser n'a donc pas encore exécuté d'action réelle sur ton écran. Colle ta clé API gratuite (Google AI Studio) ou passe en 1 clic sur Ollama Local (0 €).`,
       timestamp: Date.now(),
-      modelLabel: `${model.providerLabel} · ${model.name}`,
+      modelLabel: `${model.providerLabel} · Configuration requise`,
       isLive: false,
-      traces,
+      needsSetup: true,
     },
   ];
   syncActiveConversation();
@@ -1051,8 +1039,62 @@ function renderPromptPage(): string {
                 .join("")}
             </div>
             ${
-              !ready
-                ? `<button id="btn-goto-keys" class="text-btn" style="margin-top: 6px;">${dict.prompt.addKeyHint} →</button>`
+              (!ready || !runtimeInfo.browser_connected) && !setupCardDismissed
+                ? `
+                  <div class="setup-guide-card">
+                    <div class="setup-guide-head">
+                      <span class="setup-guide-title">Démarrage rapide (2 min)</span>
+                      <div style="display:flex; align-items:center; gap:8px;">
+                        <button class="text-btn" data-setup-action="replay-onboarding">Tuto guidé</button>
+                        <button id="btn-dismiss-setup" class="text-btn" title="Masquer">×</button>
+                      </div>
+                    </div>
+                    <div class="setup-guide-row">
+                      <div class="setup-guide-left">
+                        <span class="setup-step-dot ${ready ? "done" : ""}">${ready ? "✓" : "1"}</span>
+                        <div>
+                          <div class="setup-step-name">Moteur IA (${ready ? `${escapeHtml(model.name)} prêt` : "clé API requise ou Ollama local"})</div>
+                          <div class="setup-step-sub">${ready ? "Prêt pour des actions réelles sur ton bureau." : "Sans clé API, Cluser ne peut pas encore piloter ton écran."}</div>
+                        </div>
+                      </div>
+                      ${
+                        ready
+                          ? `<span class="badge-ok">Prêt</span>`
+                          : `<div class="actions-bar">
+                              <button class="btn" data-setup-action="use-ollama">Ollama Local</button>
+                              <button class="btn btn-primary" data-setup-action="goto-keys">Clé API →</button>
+                            </div>`
+                      }
+                    </div>
+                    <div class="setup-guide-row">
+                      <div class="setup-guide-left">
+                        <span class="setup-step-dot ${runtimeInfo.browser_connected ? "done" : ""}">${runtimeInfo.browser_connected ? "✓" : "2"}</span>
+                        <div>
+                          <div class="setup-step-name">Extension Navigateur (Chrome / Comet / Edge)</div>
+                          <div class="setup-step-sub">${runtimeInfo.browser_connected ? "Connectée · Lecture DOM en 5 ms active." : "Recommandée pour Wikipédia, YouTube, Amazon & Google en 5 ms."}</div>
+                        </div>
+                      </div>
+                      ${
+                        runtimeInfo.browser_connected
+                          ? `<span class="badge-ok">DOM 5 ms</span>`
+                          : `<div class="actions-bar">
+                              <button class="btn" data-setup-action="open-browser-tuto">Tuto 10 s</button>
+                              <button class="btn btn-primary" data-open-ext-folder>Ouvrir dossier</button>
+                            </div>`
+                      }
+                    </div>
+                    <div class="setup-guide-row">
+                      <div class="setup-guide-left">
+                        <span class="setup-step-dot done">3</span>
+                        <div>
+                          <div class="setup-step-name">Extensions d'applications</div>
+                          <div class="setup-step-sub">Installe Discord, Spotify, Apple Music, Notion, Figma ou VS Code en 1 clic.</div>
+                        </div>
+                      </div>
+                      <button class="btn" data-setup-action="goto-extensions">Catalogue →</button>
+                    </div>
+                  </div>
+                `
                 : ""
             }
           </div>`
@@ -1062,6 +1104,15 @@ function renderPromptPage(): string {
               <div class="msg-row ${msg.role}">
                 <div class="msg-bubble">
                   <div>${escapeHtml(msg.text)}</div>
+                  ${
+                    msg.needsSetup
+                      ? `<div class="setup-inline-actions">
+                          <button class="btn btn-primary" data-setup-action="goto-keys">Coller ma clé API</button>
+                          <button class="btn" data-setup-action="use-ollama">Passer sur Ollama Local (0 €)</button>
+                          <button class="text-btn" data-setup-action="replay-onboarding">Tuto guidé</button>
+                        </div>`
+                      : ""
+                  }
                   ${
                     msg.traces
                       ? `<div class="trace-list">
@@ -2409,6 +2460,9 @@ function renderOnboardingModal(): string {
   if (onboardingStep === null) return "";
   const dict = t();
   const locales: Locale[] = ["fr", "en", "zh"];
+  const model = getSelectedModel();
+  const aiReady = isProviderConfigured(model.provider);
+  const geminiReady = Boolean(apiKeys.gemini.trim());
 
   let title = dict.onboarding.step1Title;
   let sub = dict.onboarding.step1Sub;
@@ -2445,42 +2499,98 @@ function renderOnboardingModal(): string {
   `;
 
   if (onboardingStep === 2) {
-    title = dict.onboarding.step2Title;
-    sub = dict.onboarding.step2Sub;
+    title = "Connecte ton moteur IA";
+    sub = "Cluser a besoin d'une clé API (gratuit via Google AI Studio) ou d'Ollama en local pour exécuter de vraies actions.";
     body = `
-      <div class="modal-detail">
+      <div class="modal-detail" style="display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <strong>Option 1 · Google Gemini (Recommandé)</strong>
+          <span class="${geminiReady ? "badge-ok" : "nav-badge"}">${geminiReady ? "Clé prête ✓" : "Gratuit AI Studio"}</span>
+        </div>
+        <div style="font-size:11.5px; color:var(--text-secondary);">
+          Crée une clé gratuite sur <code>aistudio.google.com/apikey</code> puis colle-la ici (stockée uniquement sur ton PC) :
+        </div>
+        <input
+          id="onb-gemini-key"
+          class="field-input"
+          type="password"
+          value="${escapeHtml(apiKeys.gemini)}"
+          placeholder="AIzaSy..."
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div style="height:1px; background:var(--border); margin:2px 0;"></div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div>
+            <strong>Option 2 · Ollama 100 % Local (0 €)</strong>
+            <div style="font-size:11.5px; color:var(--text-secondary);">Aucune clé requise · <code>ollama pull qwen2.5:7b</code></div>
+          </div>
+          <button id="btn-onb-use-ollama" class="btn ${model.provider === "ollama" ? "btn-primary" : ""}">
+            ${model.provider === "ollama" ? "Sélectionné ✓" : "Choisir Ollama"}
+          </button>
+        </div>
+      </div>
+    `;
+  } else if (onboardingStep === 3) {
+    title = "Installe l'extension navigateur (10 s)";
+    sub = "Permet à Cluser de lire Wikipédia, YouTube, Amazon et Google en 5 ms sans capture d'écran.";
+    body = `
+      <div class="modal-detail" style="display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong>Cluser Browser Bridge (Chrome / Comet / Edge)</strong>
+          <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${
+            runtimeInfo.browser_connected ? "Connectée · DOM 5 ms ✓" : "Non connectée"
+          }</span>
+        </div>
+        <div style="font-size:12px; color:var(--text-secondary); line-height:1.5;">
+          <strong>1.</strong> Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code> / <code>edge://extensions</code>) et active <strong>Mode développeur</strong>.<br/>
+          <strong>2.</strong> Clique <strong>Ouvrir le dossier</strong> ci-dessous puis glisse-dépose <code>browser-bridge</code> dans la page.<br/>
+          <strong>3.</strong> Reviens ici : le voyant passe au vert instantanément !
+        </div>
+        <div class="actions-bar" style="margin-top:4px;">
+          <button data-open-ext-folder class="btn btn-primary">Ouvrir le dossier browser-bridge</button>
+          <button data-copy-ext-path class="btn">${copiedKey === "ext-path" ? "Copié !" : "Copier chemin"}</button>
+        </div>
+      </div>
+    `;
+  } else if (onboardingStep === 4) {
+    title = "Sécurité & Prêt à piloter !";
+    sub = "Tu gardes le contrôle total à chaque instant — et tu peux installer Discord, Spotify ou Apple Music dans Extensions.";
+    body = `
+      <div class="modal-detail" style="display:flex; flex-direction:column; gap:8px;">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <span>${dict.permissions.shortcutCard}</span>
           <span class="kbd">${runtimeInfo.emergency_shortcut}</span>
         </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
           <span>${dict.settings.defaultModeTitle}</span>
           <div class="segmented">
             <button class="seg-btn ${controlMode === "supervised" ? "active" : ""}" data-mode="supervised">${dict.prompt.supervised}</button>
             <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">${dict.prompt.autonomous}</button>
           </div>
         </div>
-      </div>
-    `;
-  } else if (onboardingStep === 3) {
-    title = dict.onboarding.step3Title;
-    sub = dict.onboarding.step3Sub;
-    body = `
-      <div class="modal-detail">
-        <div><strong>Default Model</strong> · ${escapeHtml(getSelectedModel().name)}</div>
-        <div style="color: var(--text-secondary);">MCP Bridge · <code>${runtimeInfo.ipc_endpoint}</code></div>
+        <div style="height:1px; background:var(--border); margin:2px 0;"></div>
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
+          <span>Moteur IA · <strong>${escapeHtml(model.name)}</strong></span>
+          <span class="${aiReady ? "badge-ok" : "nav-badge"}">${aiReady ? "Prêt ✓" : "Clé à ajouter"}</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
+          <span>Extension Navigateur</span>
+          <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${runtimeInfo.browser_connected ? "Connectée ✓" : "Optionnelle"}</span>
+        </div>
       </div>
     `;
   }
 
   return `
     <div class="modal-backdrop">
-      <div class="modal-sheet">
+      <div class="modal-sheet ext-modal-sheet">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <div class="step-dots">
             <span class="step-dot ${onboardingStep === 1 ? "active" : ""}"></span>
             <span class="step-dot ${onboardingStep === 2 ? "active" : ""}"></span>
             <span class="step-dot ${onboardingStep === 3 ? "active" : ""}"></span>
+            <span class="step-dot ${onboardingStep === 4 ? "active" : ""}"></span>
           </div>
           <button id="btn-onb-skip" class="text-btn">${dict.onboarding.skip}</button>
         </div>
@@ -2490,7 +2600,7 @@ function renderOnboardingModal(): string {
         <div class="modal-actions">
           ${onboardingStep > 1 ? `<button id="btn-onb-back" class="btn">${dict.onboarding.back}</button>` : ""}
           <button id="btn-onb-next" class="btn btn-primary">
-            ${onboardingStep < 3 ? dict.onboarding.next : dict.onboarding.finish}
+            ${onboardingStep < 4 ? dict.onboarding.next : dict.onboarding.finish}
           </button>
         </div>
       </div>
@@ -2783,7 +2893,7 @@ function bindEvents(): void {
     render();
   });
 
-  // Onboarding navigation
+  // Onboarding navigation & interactive setup actions
   const closeOnboarding = () => {
     onboardingStep = null;
     localStorage.setItem("noname_onboarding_done", "1");
@@ -2797,12 +2907,59 @@ function bindEvents(): void {
     }
   });
   document.querySelector("#btn-onb-next")?.addEventListener("click", () => {
-    if (onboardingStep && onboardingStep < 3) {
+    if (onboardingStep && onboardingStep < 4) {
       onboardingStep += 1;
       render();
     } else {
       closeOnboarding();
     }
+  });
+
+  document.querySelector<HTMLInputElement>("#onb-gemini-key")?.addEventListener("input", (e) => {
+    apiKeys.gemini = (e.target as HTMLInputElement).value.trim();
+    saveApiKeys();
+  });
+
+  document.querySelector("#btn-onb-use-ollama")?.addEventListener("click", () => {
+    const ollamaModel = MODELS.find((m) => m.provider === "ollama");
+    if (ollamaModel) {
+      selectedModelId = ollamaModel.id;
+      showToast(`Modèle local ${ollamaModel.name} sélectionné !`);
+      render();
+    }
+  });
+
+  document.querySelector("#btn-dismiss-setup")?.addEventListener("click", () => {
+    setupCardDismissed = true;
+    localStorage.setItem("noname_setup_card_dismissed", "1");
+    render();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-setup-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.setupAction;
+      if (action === "goto-keys") {
+        activeTab = "settings";
+        settingsSubTab = "models";
+        render();
+      } else if (action === "use-ollama") {
+        const ollamaModel = MODELS.find((m) => m.provider === "ollama");
+        if (ollamaModel) {
+          selectedModelId = ollamaModel.id;
+          showToast(`${ollamaModel.name} activé (100 % local gratuit) !`);
+          render();
+        }
+      } else if (action === "open-browser-tuto") {
+        extDetailId = "browser-bridge";
+        render();
+      } else if (action === "goto-extensions") {
+        activeTab = "extensions";
+        render();
+      } else if (action === "replay-onboarding") {
+        onboardingStep = 1;
+        render();
+      }
+    });
   });
 
   // Permissions

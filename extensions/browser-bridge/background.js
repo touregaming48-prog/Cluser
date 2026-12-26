@@ -1,7 +1,28 @@
-// Service Worker Manifest V3 — NoNameProject Browser Bridge v2 (ws://127.0.0.1:47891)
+// Service Worker Manifest V3 — Cluser Browser Bridge v0.3.0 (ws://127.0.0.1:47891)
 const WS_URL = "ws://127.0.0.1:47891";
 let ws = null;
 let reconnectTimer = null;
+let bridgePaused = false;
+let lastActionAt = null;
+let commandsCount = 0;
+
+function updateBadge() {
+  if (!chrome.action) return;
+  if (bridgePaused) {
+    chrome.action.setBadgeText({ text: "II" });
+    chrome.action.setBadgeBackgroundColor({ color: "#f59e0b" });
+  } else if (ws && ws.readyState === WebSocket.OPEN) {
+    chrome.action.setBadgeText({ text: "ON" });
+    chrome.action.setBadgeBackgroundColor({ color: "#16a34a" });
+  } else {
+    chrome.action.setBadgeText({ text: "" });
+  }
+}
+
+chrome.storage?.local?.get(["cluser_bridge_paused"], (res) => {
+  bridgePaused = Boolean(res?.cluser_bridge_paused);
+  updateBadge();
+});
 
 function scheduleReconnect() {
   if (reconnectTimer) return;
@@ -20,7 +41,6 @@ async function sendToTab(tabId, message) {
   try {
     return await chrome.tabs.sendMessage(tabId, message);
   } catch {
-    // Injecter content.js si l'onglet était déjà ouvert avant l'installation de l'extension
     await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
     return await chrome.tabs.sendMessage(tabId, message);
   }
@@ -28,6 +48,15 @@ async function sendToTab(tabId, message) {
 
 async function handleCommand(cmd) {
   const { req_id, action, args = {} } = cmd;
+  if (bridgePaused) {
+    return {
+      req_id,
+      ok: false,
+      error: "Extension Cluser Browser Bridge en pause (réactive-la depuis l'icône Cluser du navigateur).",
+    };
+  }
+  commandsCount += 1;
+  lastActionAt = Date.now();
   try {
     if (action === "navigate") {
       const url = args.url;
@@ -104,19 +133,29 @@ async function handleCommand(cmd) {
   }
 }
 
-function connect() {
+function connect(force = false) {
+  if (force && ws) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
   try {
     ws = new WebSocket(WS_URL);
   } catch {
+    updateBadge();
     scheduleReconnect();
     return;
   }
 
   ws.onopen = () => {
-    ws.send(JSON.stringify({ type: "hello", version: "0.2.0", browser: navigator.userAgent }));
+    ws.send(JSON.stringify({ type: "hello", version: "0.3.0", browser: navigator.userAgent }));
+    updateBadge();
   };
 
   ws.onmessage = async (event) => {
@@ -135,6 +174,7 @@ function connect() {
 
   ws.onclose = () => {
     ws = null;
+    updateBadge();
     scheduleReconnect();
   };
 
@@ -146,6 +186,71 @@ function connect() {
     }
   };
 }
+
+// Messages provenant de popup.html (statut, pause, reconnexion, test DOM live)
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || typeof msg !== "object") return false;
+
+  if (msg.type === "popup_status") {
+    getActiveTab().then((tab) => {
+      sendResponse({
+        connected: Boolean(ws && ws.readyState === WebSocket.OPEN),
+        paused: bridgePaused,
+        commandsCount,
+        lastActionAt,
+        tabTitle: tab?.title || "",
+        tabUrl: tab?.url || "",
+      });
+    });
+    return true;
+  }
+
+  if (msg.type === "popup_toggle_pause") {
+    bridgePaused = !bridgePaused;
+    chrome.storage?.local?.set({ cluser_bridge_paused: bridgePaused });
+    updateBadge();
+    sendResponse({ paused: bridgePaused });
+    return false;
+  }
+
+  if (msg.type === "popup_reconnect") {
+    connect(true);
+    setTimeout(() => {
+      sendResponse({ connected: Boolean(ws && ws.readyState === WebSocket.OPEN) });
+    }, 350);
+    return true;
+  }
+
+  if (msg.type === "popup_test_dom") {
+    const t0 = Date.now();
+    getActiveTab()
+      .then(async (tab) => {
+        if (!tab || !tab.id) throw new Error("Aucun onglet web actif.");
+        if (!tab.url || !(tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
+          throw new Error("Ouvre une page web (https://...) pour tester le DOM.");
+        }
+        const resp = await sendToTab(tab.id, { action: "extract", args: {} });
+        const ms = Date.now() - t0;
+        if (!resp?.ok) throw new Error(resp?.error || "Extraction impossible sur cette page.");
+        const items = Array.isArray(resp.result?.items) ? resp.result.items.length : 0;
+        const summaryLen = (resp.result?.summary || "").length;
+        const approxTok = Math.max(18, Math.round((items * 26 + summaryLen) / 4));
+        sendResponse({
+          ok: true,
+          kind: resp.result?.kind || "web",
+          items,
+          approxTok,
+          ms,
+        });
+      })
+      .catch((err) => {
+        sendResponse({ ok: false, error: String(err?.message || err) });
+      });
+    return true;
+  }
+
+  return false;
+});
 
 connect();
 setInterval(() => {
@@ -160,8 +265,8 @@ setInterval(() => {
   }
 }, 5000);
 
-// Réveil automatique MV3 si Comet a été ouvert avant l'app NoNameProject
-chrome.alarms?.create("noname-keepalive", { periodInMinutes: 0.4 });
+// Réveil automatique MV3 si le navigateur a été ouvert avant Cluser
+chrome.alarms?.create("cluser-keepalive", { periodInMinutes: 0.4 });
 chrome.alarms?.onAlarm.addListener(() => connect());
 chrome.tabs.onActivated.addListener(() => connect());
 chrome.tabs.onUpdated.addListener((_id, info) => {
