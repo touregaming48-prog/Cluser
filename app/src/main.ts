@@ -247,7 +247,7 @@ function loadApiKeys(): Record<ProviderId, string> {
 function loadUsageStore(): UsageStore {
   const fresh: UsageStore = {
     date: todayKey(),
-    dailyTokenLimit: 100_000,
+    dailyTokenLimit: 500_000,
     maxActionsPerPrompt: 25,
     hardStopOnLimit: true,
     byProvider: emptyUsageByProvider(),
@@ -860,12 +860,18 @@ function submitPrompt(rawText: string): void {
 
   const dict = t();
   const model = getSelectedModel();
+  const providerTokensToday = usageStore.byProvider[model.provider]?.totalTokens ?? 0;
   if (
     model.provider !== "ollama" &&
     usageStore.hardStopOnLimit &&
-    totalTokensToday() >= usageStore.dailyTokenLimit
+    providerTokensToday >= usageStore.dailyTokenLimit
   ) {
-    showToast(dict.prompt.quotaBlocked);
+    showToast(
+      L(
+        `Limite quotidienne atteinte pour ${model.providerLabel} (${formatNumber(providerTokensToday)} / ${formatNumber(usageStore.dailyTokenLimit)} tok). Change de modèle ou ajuste le quota dans Paramètres → Consommation.`,
+        `Daily token limit reached for ${model.providerLabel} (${formatNumber(providerTokensToday)} / ${formatNumber(usageStore.dailyTokenLimit)} tok). Switch provider or raise the quota in Settings → Usage & Limits.`
+      )
+    );
     return;
   }
 
@@ -1216,7 +1222,7 @@ function renderPromptPage(): string {
                   <span>${formatTime(msg.timestamp)}</span>
                   ${
                     msg.role === "user"
-                      ? `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-pin-prompt="${escapeHtml(msg.text)}">+ Modèle</button>`
+                      ? `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-pin-prompt="${escapeHtml(msg.text)}">${L("+ Modèle", "+ Model")}</button>`
                       : ""
                   }
                 </div>

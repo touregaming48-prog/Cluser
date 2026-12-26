@@ -130,27 +130,45 @@ impl HttpPostError {
 
 fn format_friendly_api_error(provider: &str, raw: &str) -> String {
     let lower = raw.to_lowercase();
-    if lower.contains("401") || lower.contains("403") || lower.contains("api_key_invalid") || lower.contains("invalid api key") {
+    if lower.contains("402")
+        || lower.contains("insufficient balance")
+        || lower.contains("insufficient_quota")
+        || lower.contains("credit balance is too low")
+        || lower.contains("billing")
+    {
         return format!(
-            "{provider} : clé API invalide ou refusée. Vérifie ta clé dans Paramètres → Modèles & API."
+            "{provider}: insufficient API credits (HTTP 402). Top up your {provider} billing account, or switch to Gemini / free local Ollama."
         );
     }
-    if lower.contains("429") || lower.contains("quota") || lower.contains("rate limit") || lower.contains("resource_exhausted") {
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("api_key_invalid")
+        || lower.contains("invalid api key")
+    {
         return format!(
-            "{provider} : limite de requêtes atteinte (429). Patiente ~30 s ou bascule sur Ollama (Local) gratuit et illimité."
+            "{provider}: invalid or rejected API key. Check your key in Settings → Models & API."
+        );
+    }
+    if lower.contains("429")
+        || lower.contains("quota")
+        || lower.contains("rate limit")
+        || lower.contains("resource_exhausted")
+    {
+        return format!(
+            "{provider}: rate limit reached (HTTP 429). Wait ~30s or switch to free unlimited Ollama (Local)."
         );
     }
     if provider.eq_ignore_ascii_case("ollama")
         && (lower.contains("connection refused") || lower.contains("connect") || lower.contains("dns"))
     {
-        return "Ollama local n'est pas démarré (127.0.0.1:11434). Lance l'app Ollama ou `ollama serve` dans un terminal, puis réessaie.".to_string();
+        return "Local Ollama is not running (127.0.0.1:11434). Launch the Ollama app or run `ollama serve`, then retry.".to_string();
     }
     if provider.eq_ignore_ascii_case("ollama") && lower.contains("not found") {
-        return "Modèle Ollama introuvable en local. Télécharge-le avec `ollama pull qwen2.5:7b` puis réessaie.".to_string();
+        return "Ollama model not found locally. Download it with `ollama pull qwen2.5:7b` and retry.".to_string();
     }
     if lower.contains("timed out") || lower.contains("timeout") {
         return format!(
-            "{provider} a mis trop de temps à répondre (timeout). Vérifie ta connexion ou clique sur Réessayer."
+            "{provider} timed out. Check your internet connection or click Retry."
         );
     }
     raw.to_string()
@@ -2181,7 +2199,8 @@ mod tests {
     #[test]
     fn friendly_api_errors_translate_common_failures() {
         assert!(format_friendly_api_error("Google Gemini", "HTTP 429 quota exceeded").contains("Ollama"));
-        assert!(format_friendly_api_error("Anthropic Claude", "401 invalid api key").contains("clé API"));
+        assert!(format_friendly_api_error("Anthropic Claude", "401 invalid api key").contains("API key"));
+        assert!(format_friendly_api_error("DeepSeek", "DeepSeek (402) : Insufficient Balance").contains("402"));
         assert!(format_friendly_api_error("Ollama", "connection refused").contains("ollama serve"));
     }
 
