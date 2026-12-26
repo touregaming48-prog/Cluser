@@ -404,14 +404,14 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "drag_mouse",
-            description: "Smooth click-and-drag across the active window or 3D/WebGL canvas (orbit camera, rotate 3D object, pan map, drag slider). Uses normalized 0.0..1.0 ratios inside the active canvas/window (e.g. from_x=0.5, from_y=0.5 to to_x=0.78, to_y=0.5 orbits right; button=\"right\" pans).",
+            description: "Smooth click-and-drag across the active window or 3D/WebGL canvas (orbit camera, rotate 3D object, pan map). Uses normalized 0.0..1.0 ratios where y=0 is TOP and y=1 is BOTTOM. In 3D OrbitControls (Three.js/Sketchfab/Spline): drag DOWN (from_y=0.3, to_y=0.8) to view the TOP/roof; drag UP (from_y=0.75, to_y=0.2) to view the BOTTOM/underside; drag LEFT/RIGHT horizontally to orbit around; button=\"right\" pans.",
             schema: json!({
                 "type": "object",
                 "properties": {
                     "from_x": { "type": "number", "description": "Start X ratio in 0.0..1.0 (0.5 = canvas center)." },
-                    "from_y": { "type": "number", "description": "Start Y ratio in 0.0..1.0 (0.5 = canvas center)." },
-                    "to_x": { "type": "number", "description": "End X ratio in 0.0..1.0 (e.g. 0.78 = drag right, 0.22 = drag left)." },
-                    "to_y": { "type": "number", "description": "End Y ratio in 0.0..1.0 (e.g. 0.30 = drag up, 0.70 = drag down)." },
+                    "from_y": { "type": "number", "description": "Start Y ratio in 0.0..1.0 (0.0 = top, 1.0 = bottom)." },
+                    "to_x": { "type": "number", "description": "End X ratio in 0.0..1.0 (drag left < from_x, drag right > from_x)." },
+                    "to_y": { "type": "number", "description": "End Y ratio in 0.0..1.0 (OrbitControls: drag DOWN > from_y to see TOP; drag UP < from_y to see UNDERSIDE)." },
                     "button": { "type": "string", "description": "Mouse button: \"left\" (default, orbit/rotate), \"right\" (pan), or \"middle\"." },
                     "duration_ms": { "type": "integer", "description": "Smooth drag duration in ms (120..2000, default 450)." }
                 },
