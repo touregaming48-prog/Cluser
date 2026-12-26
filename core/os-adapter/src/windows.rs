@@ -657,6 +657,13 @@ struct EnumWindowsState {
     windows: Vec<WindowInfo>,
 }
 
+pub(crate) fn is_internal_overlay_window_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "cluser overlay" | "cluser hud" | "nonameproject overlay" | "nonameproject hud"
+    )
+}
+
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let state = &mut *(lparam.0 as *mut EnumWindowsState);
     if state.windows.len() >= MAX_LISTED_WINDOWS {
@@ -676,7 +683,7 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     }
     let raw_title = String::from_utf16_lossy(&buf[..written as usize]);
     let title = truncate_chars(&raw_title, MAX_NAME_CHARS);
-    if title.is_empty() {
+    if title.is_empty() || is_internal_overlay_window_title(&title) {
         return BOOL::from(true);
     }
     let mut rect = RECT::default();
@@ -3534,6 +3541,16 @@ mod tests {
         assert!(!should_restore_cursor((100, 100), (100, 100)));
         assert!(should_restore_cursor((100, 100), (200, 100)));
         assert!(should_restore_cursor((500, 300), (505, 305))); // distance ~= 7.07 px
+    }
+
+    #[test]
+    fn is_internal_overlay_window_title_skips_overlay_and_hud_only() {
+        assert!(is_internal_overlay_window_title("Cluser Overlay"));
+        assert!(is_internal_overlay_window_title("Cluser HUD"));
+        assert!(is_internal_overlay_window_title("NoNameProject Overlay"));
+        assert!(is_internal_overlay_window_title("NoNameProject HUD"));
+        assert!(!is_internal_overlay_window_title("Cluser — Bureau IA"));
+        assert!(!is_internal_overlay_window_title("Google Chrome"));
     }
 
     #[test]

@@ -55,6 +55,14 @@
 > - **Prochaine étape :** ...
 > ```
 
+### 2026-12-26 — Elies / Dev 1 (`fix/v1-prelaunch-core-polish`, **Polissage pré-lancement V1 : filtre Overlay/HUD + note Clippy macOS + installateurs Windows `d09a6c1` ✅**)
+- **Fait :**
+  - **Filtre `Cluser Overlay` / `Cluser HUD` (`core/os-adapter/src/windows.rs`)** : exclut les fenêtres transparentes internes de `list_windows()` (`is_internal_overlay_window_title` + test unitaire — le commit `5e87a68` avait été poussé juste après le merge de la PR #23).
+  - **Note Clippy macOS de Drissa (`core/mcp-server/src/main.rs:44` & `:951`)** : `MacosAdapter::default()` → `MacosAdapter` (0 warning `clippy -D warnings` sur macOS et Windows).
+  - **Validation & rebuild Windows 11 complet sur `d09a6c1` (23 commits matin de Drissa inclus)** : `core/` (`fmt` OK, `clippy -D warnings` **0 warning**, **86/86 tests**), `app/` build (**`845 ms`**), `app/src-tauri` (**16/16 tests**).
+  - **Nouveaux installateurs Windows finaux (avec `browser-bridge v0.3.0` + `skills/` + multi-écrans + sécurité native) :** `Cluser_0.1.0_x64_en-US.msi` (**`5,10 Mio`**) & `Cluser_0.1.0_x64-setup.exe` (**`3,63 Mio`**).
+- **Prochaine étape :** Merge PR #24, passage **Public** + tag Release **`v1.0.0`** à 15h avec Idrissa !
+
 ### 2026-12-26 — Drissa / Dev 2 (`main`, **Audit qualité V1 « Silicon Valley » : sécurité native, Accessibilité macOS, Ollama dynamique, UX 1re ouverture & 0 warning Clippy ✅**)
 - **Fait :**
   - **Défense en profondeur (`app/src-tauri/src/macos_exec.rs`, `extensions/browser-bridge/content.js`)** : garde-fous Rust natifs bloquant les clics irréversibles (paiement / achat 1-clic / suppression compte FR+EN) et la saisie dans les champs sensibles (mot de passe / CB / CVV / OTP) jusque dans le Prompt intégré (+ test unitaire dédié).
