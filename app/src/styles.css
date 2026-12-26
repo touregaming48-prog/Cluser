@@ -241,9 +241,12 @@ body,
   object-fit: cover;
   display: block;
 }
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
+
+.empty-icon .cluser-brand-img {
+  width: 56px;
+  height: 56px;
+  border-radius: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .cluser-glyph {
