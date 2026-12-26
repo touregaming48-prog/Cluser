@@ -11,13 +11,13 @@ let paused = false;
 
 pauseBtn.addEventListener("click", () => {
   paused = !paused;
-  pauseBtn.textContent = paused ? "Reprendre" : "Pause";
+  pauseBtn.textContent = paused ? "Resume" : "Pause";
   dotEl.classList.toggle("paused", paused);
   void invoke("send_pause_state", { paused }).catch(() => {});
 });
 
 stopBtn.addEventListener("click", () => {
-  void invoke("trigger_emergency_stop", { reason: "Arrêt depuis la mini-barre flottante" }).catch(() => {});
+  void invoke("trigger_emergency_stop", { reason: "Stopped from floating HUD bar" }).catch(() => {});
 });
 
 async function initHud(): Promise<void> {
@@ -25,7 +25,7 @@ async function initHud(): Promise<void> {
     paused = false;
     pauseBtn.textContent = "Pause";
     dotEl.classList.remove("paused");
-    textEl.textContent = event.payload || "Agent IA actif...";
+    textEl.textContent = event.payload || "AI agent active...";
   });
 }
 

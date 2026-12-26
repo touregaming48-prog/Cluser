@@ -1,21 +1,18 @@
-# Cluser Browser Bridge (`v0.2.1`)
+# Cluser Browser Bridge (`v0.3.0`)
 
-Extension Manifest V3 ultra-légère qui connecte **Chrome, Comet, Edge, Brave ou Arc** à ton application **Cluser** sur `ws://127.0.0.1:47891`.
+Ultra-lightweight Manifest V3 extension that connects **Chrome, Comet, Edge, Brave, or Arc** to your local **Cluser** desktop app over `ws://127.0.0.1:47891`.
 
-- **Lecture DOM en ~5–30 ms** (au lieu de 3–7 s via l'accessibilité OS) — **0 capture d'écran**.
-- **Extraction structurée (`browser_extract`, ~80 tokens)** pour Wikipédia, Amazon, YouTube, GitHub, Google (y compris variantes couleur et bouton Ajouter au panier).
-- **Gestion d'onglets** (`list_tabs`, `switch_tab`, `history`) sans ouvrir d'onglets en double.
-- **Garde-fous de sécurité actifs** : bloque automatiquement les clics sur paiement, achat 1-clic, validation de commande, suppression de compte et la saisie dans les champs mots de passe / carte bancaire.
+- **5–30 ms DOM reading** (vs. 3–7 s via OS accessibility) — **zero screenshots**.
+- **Structured page extraction (`browser_extract`, ~40–80 tokens)** for Wikipedia, Amazon, YouTube, GitHub, and Google (including product variants and Add-to-Cart buttons).
+- **Tab & media control** (`list_tabs`, `switch_tab`, `history`, YouTube playback/seek) without opening duplicate tabs.
+- **Hard-coded local safety guards**: blocks clicks on checkout, 1-click buy, place order, account deletion, and blocks typing into password, 2FA/OTP, or credit-card fields.
 
-## Installation en 10 secondes
+## 10-Second Setup
 
-### Méthode la plus simple (depuis l'app Cluser)
-1. Ouvre l'onglet **Extensions** (ou **Bureau IA**) dans **Cluser**.
-2. Sur la ligne **Extension Navigateur**, clique **Ouvrir le dossier** (Finder ou l'Explorateur Windows s'ouvre directement sur `browser-bridge`).
-3. Dans ton navigateur, ouvre `chrome://extensions` (ou `comet://extensions` / `edge://extensions`).
-4. Active **Mode développeur** en haut à droite.
-5. **Glisse-dépose** le dossier `browser-bridge` dans la fenêtre (ou clique *Charger l'extension non empaquetée*).
+1. Open **Extensions** (or **AI Desktop**) inside **Cluser** and click **Select folder** on the *Browser Bridge* card.
+2. Open `chrome://extensions` (or `comet://extensions` / `edge://extensions`) and enable **Developer mode** (top right).
+3. **Drag and drop** the `browser-bridge` folder onto the page (or click *Load unpacked*).
 
-Le voyant passe immédiatement au vert (**`Connectée · DOM 5 ms`**) dans **Bureau IA** !
+The badge turns green (**`Connected · DOM 5 ms`**) automatically.
 
-> **Mise à jour après un `git pull` :** retourne sur `chrome://extensions` et clique l'icône **↻ (Recharger)** sur la carte *Cluser Browser Bridge*.
+> **Updating after `git pull`:** open `chrome://extensions` and click the **↻ Reload** button on the *Cluser Browser Bridge* card.

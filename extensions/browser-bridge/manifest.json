@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Cluser Browser Bridge",
   "version": "0.3.0",
-  "description": "Pont DOM ultra-léger (5 ms, extraction structurée ~80 tok, onglets, contrôle média & garde-fous sécurité) entre Chrome/Comet/Edge et Cluser.",
+  "description": "Ultra-fast 5ms local DOM bridge for Cluser desktop AI agent (97% fewer tokens, zero screenshot loops, 100% local).",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

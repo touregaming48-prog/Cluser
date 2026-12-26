@@ -1,91 +1,126 @@
 <div align="center">
-  <img src="docs/assets/cluser-logo.png" width="124" height="124" alt="Cluser" />
+  <img src="docs/assets/cluser-logo.png" width="120" height="120" alt="Cluser" />
   <h1>Cluser</h1>
-  <p><strong>Donnez à n'importe quelle IA (CLI MCP ou modèle local Ollama / Gemini / Claude / OpenAI) son propre bureau, un curseur visible fluide en arc et un contrôle rapide du PC — sans captures d'écran en boucle.</strong></p>
+  <p><strong>Open-source, zero-screenshot MCP desktop engine in Rust — give Claude Code, Cursor, Codex, or local Ollama LLMs native OS control in 5 ms with 97.5% fewer tokens.</strong></p>
 
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb.svg" alt="License: MIT" /></a>
-    <a href="#installation-rapide"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-334155.svg" alt="Platform: Windows | macOS" /></a>
+    <a href="#quick-start"><img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2011-334155.svg" alt="Platform: macOS | Windows 11" /></a>
     <a href="protocol/mcp-tools.json"><img src="https://img.shields.io/badge/Protocol-MCP-0d9488.svg" alt="Protocol: MCP" /></a>
-    <a href="benchmarks/REPORT.md"><img src="https://img.shields.io/badge/Tokens%20Saved-97.5%25%20(40.5x)-16a34a.svg" alt="Tokens Saved: 97.5%" /></a>
+    <a href="benchmarks/REPORT.md"><img src="https://img.shields.io/badge/Tokens%20Saved-97.5%25%20(40.5x)-16a34a.svg" alt="Tokens Saved: 97.5% (40.5x)" /></a>
+    <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Fail--Closed%20%7C%20Local--First-7c3aed.svg" alt="Security: Fail-Closed | Local-First" /></a>
   </p>
 </div>
 
----
-
-## Pourquoi Cluser ?
-
-Les agents *Computer Use* classiques envoient une capture d'écran plein écran à chaque clic : c'est lent (~450 ms+ par étape) et très coûteux (~1 500 tokens par image).  
-**Cluser** remplace cette boucle par une pile native **Rust + Tauri v2** à **perception 3 étages** :
-
-1. **Perception 3 étages sans screenshot envoyé au LLM** : **Extension DOM 5 ms** (`extensions/browser-bridge`) → **Accessibilité native OS** (**Windows UIA** / **macOS AXUIElement**) + **mode Delta** → **OCR Local On-Device** (`Windows.Media.Ocr` / `Apple Vision`, 0 image envoyée au cloud).
-2. **Curseur IA visible en direct (sans voler ta souris)** : mouvement fluide en **courbe de Bézier** (clic gauche, clic droit / menus contextuels, surbrillance de cible), restauration automatique de ta souris physique après chaque clic natif + **mini-barre flottante Pause/Stop**.
-3. **Sécurité & Contrôle total** : mode **Supervisé** (popup *Autoriser 1× / Session / Refuser*), blocage natif des champs mots de passe/CB et boutons paiement/suppression, **arrêt d'urgence global `Ctrl+Alt+Esc`** (< 50 ms) avec retour sur votre bureau principal.
-4. **Multi-IA, 100 % Local gratuit & Catalogue d'Extensions `.md`** : fonctionne avec **Ollama local (`qwen2.5:7b` — 0 € illimité)**, **Google Gemini**, **Anthropic Claude**, **OpenAI / Codex**, **DeepSeek**, **Mistral**, **OpenRouter**, tout **CLI MCP externe**, et des packs d'apps légers (`skills/*.md` : Discord, Spotify, Apple Music, Notion, Figma, VS Code, Obsidian…).
-5. **Bureau dédié isolé** : création et gestion de bureaux virtuels Windows et macOS Spaces (`manage_desktop`).
+<!--
+  Launch demo slot: drop your 30-second MP4/GIF here once recorded (see docs/LAUNCH-PLAYBOOK.md)
+  <div align="center">
+    <img src="docs/assets/cluser-demo.gif" width="840" alt="Cluser live demo" />
+  </div>
+-->
 
 ---
 
-## Benchmarks réels (Windows 11 · binaire `0,89 Mo` LTO/strip)
+## Why Cluser?
 
-Mesures reproductibles via `node benchmarks/bench.mjs` ([voir le rapport complet](benchmarks/REPORT.md)) :
+Traditional Computer Use agents stream full-screen screenshots to cloud vision models on every click — burning **1,500–4,000 tokens per step**, adding **450 ms–2 s of latency**, and leaking your screen to external APIs.
 
-| Scénario | Tokens Cluser | Baseline Screenshots | Économie | Latence médiane |
+**Cluser** replaces screenshot loops with a **~0.9 MB Rust MCP server** and a **Tauri v2 desktop layer** built around a **3-tier zero-screenshot perception pipeline**:
+
+1. **Tier 1 — 5 ms Browser DOM Bridge (`extensions/browser-bridge`)**: Reads structured web elements (Wikipedia, YouTube, Amazon, GitHub, Google, etc.) over a local WebSocket (`127.0.0.1:47891`) in **~5–30 ms (~40–80 tokens)** — zero screenshots.
+2. **Tier 2 — Native OS Accessibility Trees + Delta Diffs**: Queries **Windows `IUIAutomation`** and **macOS `AXUIElement`** natively, computes minimal diffs between actions, and injects exact bounding-box clicks via `SendInput` / `CGEvent`.
+3. **Tier 3 — On-Device Local OCR Fallback**: Uses **`Windows.Media.Ocr`** and **`Apple Vision`** locally for opaque canvas/custom apps — still zero images uploaded to the cloud.
+
+### Built for Trust, Control & Speed
+- **Visible AI Cursor (Never Hijacks Your Mouse)**: Smooth Bézier-curve cursor overlay with live target highlighting, right-click/context menu support, automatic physical cursor restoration, and a floating **Pause / Stop HUD**.
+- **Fail-Closed Security by Design**: Supervised approval modal (*Allow Once / Session / Deny*), hard-coded Rust + DOM blocks on password/credit-card/2FA fields and payment/delete buttons, and a global **`Ctrl+Alt+Esc` emergency stop** (< 50 ms) that returns you to your main desktop.
+- **Works With Any Model or Coding Agent**: Native **MCP stdio server** for Claude Code, Cursor, Codex CLI, Gemini CLI, and Antigravity — plus a built-in desktop chat supporting **100% free local Ollama (`qwen2.5:7b`)**, Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral, and OpenRouter.
+- **Dedicated AI Virtual Desktops**: Create and manage isolated Windows virtual desktops and macOS Spaces (`manage_desktop`).
+- **Lightweight App Skills (`skills/*.md`)**: ~1 KB Markdown playbooks for Apple Music, Spotify, Discord, Notion, Figma, Obsidian, and VS Code — installable in one click inside the app.
+
+---
+
+## Reproducible Benchmarks
+
+Measured on Windows 11 (`0.89–0.91 MB` LTO/strip release binary, local OCR included). Reproduce locally with `node benchmarks/bench.mjs` — see the full methodology in [`benchmarks/REPORT.md`](benchmarks/REPORT.md):
+
+| Scenario | Cluser Tokens | Screenshot Baseline | Token Savings | Median Latency |
 | :--- | :---: | :---: | :---: | :---: |
-| **5 actions groupées (`batch_actions` + delta)** | **93** | 7 500 | **−98,8 %** | **11,25 ms** |
-| **Navigation Web filtrée (`filter` / DOM 5 ms)** | **41** | 3 000 | **−98,6 %** | **0,32 ms** |
-| **Multi-Fenêtres & Multi-Écrans (`window_id`)** | **60** | 3 000 | **−98,0 %** | **0,43 ms** |
-| **Bureau IA Isolé (`manage_desktop`)** | **116** | 6 000 | **−98,1 %** | **0,61 ms** |
-| **Total 5 scénarios combinés (16 étapes)** | **593** | **24 000** | **−97,5 % (40,5×)** | **12,97 ms** |
+| **5 Batched Actions (`batch_actions` + delta)** | **93** | 7,500 | **−98.8%** | **11.25 ms** |
+| **Filtered Web Navigation (`filter` / 5 ms DOM)** | **41** | 3,000 | **−98.6%** | **0.32 ms** |
+| **Multi-Window & Multi-Monitor (`window_id`)** | **60** | 3,000 | **−98.0%** | **0.43 ms** |
+| **Isolated AI Desktop (`manage_desktop`)** | **116** | 6,000 | **−98.1%** | **0.61 ms** |
+| **Total (5 Combined Scenarios · 16 Steps)** | **593** | **24,000** | **−97.5% (40.5×)** | **12.97 ms** |
 
-- **Empreinte RAM** : **`17,1 Mo`** en natif live (`7,6 Mo` en mode mock)
-- **Taille du serveur MCP release** : **`0,91 Mo`** (`noname-mcp-server.exe`, OCR local inclus)
+- **Live RAM Footprint**: **`17.1 MB`** native live (`7.6 MB` mock mode)
+- **MCP Server Release Binary**: **`0.91 MB`** (Windows) / **`0.82 MB`** (macOS Apple Silicon)
 
 ---
 
-## Installation rapide
+## Quick Start
 
-### Option A — Utilisateur (Installateur prêt à l'emploi, 0 code)
+### Option 1 — Prebuilt Installers (Zero Setup)
 
-1. Télécharge l'installateur depuis [**GitHub Releases**](../../releases) :
-   - **Windows** : `.msi` ou `.exe` (inclut l'app + le sidecar MCP + l'extension `browser-bridge`) — *si Windows SmartScreen affiche un avertissement d'app open source non signée au premier lancement, clique sur **Informations complémentaires → Exécuter quand même**.*
-   - **macOS** : `.dmg` (inclut l'app + le helper natif `noname-macos-perception` + `browser-bridge`) — *si macOS affiche un avertissement d'app open source non notarisée au premier lancement, exécute `xattr -cr /Applications/Cluser.app` puis ouvre l'app.*
-2. Lance **Cluser** et suis le guide de bienvenue (30 s).
-3. Choisis ton moteur IA dans **Paramètres → Modèles & API** :
-   - **Gratuit & 100 % local (recommandé pour tester sans limite) :** installe [Ollama](https://ollama.com) puis lance `ollama pull qwen2.5:7b` → choisis **Ollama (Local)** dans l'app.
-   - **Ou colle une clé API** (stockée uniquement en local sur ton PC) : Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral ou OpenRouter.
-   - **Ou connecte ton CLI terminal** dans **Paramètres → CLI** (copier-coller en 1 clic pour Claude Code / Gemini CLI / Codex CLI + bouton **`Diagnostic --doctor`**).
+1. Download the latest release from [**GitHub Releases**](../../releases):
+   - **macOS (Apple Silicon)**: `.dmg` (bundles the app + native `noname-macos-perception` Swift helper + `browser-bridge` + `skills/`).  
+     *Note: Open-source builds are not Apple-notarized yet. On first launch, run `xattr -cr /Applications/Cluser.app` in Terminal.*
+   - **Windows 11**: `.exe` (NSIS) or `.msi` (bundles the app + `noname-mcp-server.exe` sidecar + `browser-bridge` + `skills/`).  
+     *Note: If Windows SmartScreen warns on an unsigned open-source installer, click **More info → Run anyway**.*
+2. Launch **Cluser** and complete the 30-second onboarding.
+3. Choose your AI engine in **Settings → Models & API**:
+   - **100% Local & Free (Ollama)**: Install [Ollama](https://ollama.com), run `ollama pull qwen2.5:7b`, and select **Ollama (Local)** — Cluser automatically detects installed local models and configures a 16K context window.
+   - **Cloud API Keys (Stored Locally Only)**: Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral, or OpenRouter.
+   - **External Coding CLIs (MCP)**: Go to **Settings → CLI** for 1-click copy-paste configs for Claude Code, Cursor, Codex CLI, Gemini CLI, and Antigravity — plus a built-in **`--doctor`** check.
 
-### Option B — Développeur / Contributeur (1 seule commande)
+### Option 2 — Build & Run from Source (1 Command)
 
-**Prérequis :** [Rust (stable)](https://rustup.rs) + [Node.js 20+](https://nodejs.org) *(+ MSVC Build Tools sur Windows ou `xcode-select --install` sur macOS)*.
+**Prerequisites**: [Rust (stable)](https://rustup.rs) + [Node.js 20+](https://nodejs.org) *(+ Xcode CLI tools on macOS, or MSVC C++ Build Tools on Windows)*.
 
 ```bash
 git clone https://github.com/touregaming48-prog/Cluser.git
 cd Cluser
 ```
 
-- **macOS :**
+- **macOS:**
   ```bash
   ./scripts/dev.sh
   ```
-- **Windows (PowerShell) :**
+- **Windows (PowerShell):**
   ```powershell
   .\scripts\dev.ps1
   ```
 
-Le script vérifie Rust/Node, compile `noname-mcp-server`, lance `--doctor`, installe `app/node_modules` si besoin et démarre l'application !
+The script verifies Rust/Node, builds `noname-mcp-server`, runs `--doctor`, installs frontend dependencies, and launches Cluser in dev mode.
 
 ---
 
-## Activer l'extension navigateur (DOM 5 ms — 10 secondes)
+## Connect Any MCP Client (Claude Code, Cursor, Codex, Antigravity)
 
-Compatible **Chrome, Comet, Edge, Brave, Arc** (Windows & macOS) :
+Add Cluser's Rust MCP server to your client's `mcp_config.json` (or copy the exact path from **Settings → CLI** inside the app):
 
-1. Dans **Cluser**, ouvre l'onglet **Extensions** (ou **Bureau IA**) et clique sur **Ouvrir le dossier** sur la carte *Browser Bridge*.
-2. Dans ton navigateur, ouvre `chrome://extensions` (ou `edge://extensions` / `comet://extensions`) et active **Mode développeur** en haut à droite.
-3. **Glisse-dépose** le dossier `browser-bridge` dans la fenêtre des extensions (ou clique *Charger l'extension non empaquetée*).
-4. Le voyant passe au vert (**`Connectée · DOM 5 ms`**) dans **Bureau IA** — l'IA lit maintenant Wikipédia, YouTube, Amazon et GitHub en ~10–30 ms sans aucune capture d'écran !
+```json
+{
+  "mcpServers": {
+    "cluser": {
+      "command": "/path/to/Cluser/target/release/noname-mcp-server",
+      "args": []
+    }
+  }
+}
+```
+
+When invoked from the terminal, the MCP server automatically wakes Cluser in lightweight tray/menu-bar mode (`Cluser --background`), displays the live cursor & HUD while working, and enforces all permission & security guards.
+
+---
+
+## Enable the 5 ms Browser Bridge Extension (10 Seconds)
+
+Works with **Google Chrome, Comet, Edge, Brave, and Arc** (macOS & Windows):
+
+1. Open **Extensions** (or **AI Desktop**) inside Cluser and click **Select folder** on the *Browser Bridge* card.
+2. Open `chrome://extensions` (or `edge://extensions` / `comet://extensions`) and enable **Developer mode** (top right).
+3. **Drag and drop** the `browser-bridge` folder onto the Extensions page (or click *Load unpacked*).
+4. The status indicator turns green (**`Connected · DOM 5 ms`**) — Cluser now reads web pages directly in ~5–30 ms with zero screenshots.
 
 ---
 
@@ -93,39 +128,39 @@ Compatible **Chrome, Comet, Edge, Brave, Arc** (Windows & macOS) :
 
 ```mermaid
 flowchart LR
-    CLI["CLI IA / Prompt Intégré"] <--> MCP["core/mcp-server (Rust · 0.91 Mo)"]
-    MCP <--> PERM["Gardien Sécurité & Permissions"]
-    PERM <--> OS["core/os-adapter (Win UIA / macOS AX)"]
-    OS --> INPUT["Souris en arc, Clavier & Bureau dédié"]
-    MCP <-->|ws://127.0.0.1:47890| APP["app/ (Tauri v2 : UI, Overlay Curseur, HUD)"]
-    EXT["extensions/browser-bridge (DOM 5 ms)"] <-->|ws://127.0.0.1:47891| APP
+    CLI["MCP Client / Built-in Prompt"] <--> MCP["core/mcp-server (Rust · 0.9 MB)"]
+    MCP <--> PERM["Security & Permission Guard"]
+    PERM <--> OS["core/os-adapter (Win UIA / macOS AX / Local OCR)"]
+    OS --> INPUT["Bézier Mouse, Unicode Keyboard & Virtual Desktop"]
+    MCP <-->|ws://127.0.0.1:47890| APP["app/ (Tauri v2: UI, Cursor Overlay, HUD)"]
+    EXT["extensions/browser-bridge (5 ms DOM)"] <-->|ws://127.0.0.1:47891| APP
 ```
 
 ```text
 Cluser/
-├── protocol/              # Contrat partagé (9 outils MCP, schéma arbre UI, événements IPC)
-├── core/                  # Workspace Rust (protocol, os-adapter Win/Mac/OCR, mcp-server)
-├── app/                   # App Desktop Tauri v2 (UI, Overlay Curseur Bézier, HUD Pause/Stop)
-├── skills/                # Extensions de compatibilité d'apps en Markdown (~1 Ko chacune)
+├── protocol/              # Shared contract (9 MCP tools, UI tree schema, IPC events)
+├── core/                  # Rust workspace (protocol, os-adapter Win/Mac/OCR, mcp-server)
+├── app/                   # Tauri v2 desktop app (Multi-AI Prompt, Cursor Overlay, HUD, Tray)
+├── skills/                # Lightweight Markdown app playbooks (~1 KB each)
 ├── extensions/
-│   └── browser-bridge/    # Extension Manifest V3 (DOM 5 ms, extraction structurée, onglets, média)
-├── benchmarks/            # Suite de benchmarks reproductibles + rapport Markdown
-├── scripts/               # Scripts 1-commande (dev.sh / dev.ps1)
-├── docs/                  # Architecture, guide contributeur adapter Linux, assets, roadmaps
-├── SECURITY.md            # Modèle de menace & politique de sécurité
-└── CONTRIBUTING.md        # Guide pas-à-pas pour contribuer
+│   └── browser-bridge/    # Manifest V3 extension (5 ms DOM, structured extract, tabs, media)
+├── benchmarks/            # Reproducible latency / token / RAM benchmark suite
+├── scripts/               # One-command dev scripts (dev.sh / dev.ps1)
+├── docs/                  # Architecture, Linux AT-SPI2 adapter guide, CWS kit, launch playbook
+├── SECURITY.md            # Threat model & fail-closed security policy
+└── CONTRIBUTING.md        # Developer setup & PR guidelines
 ```
 
 ---
 
-## Documentation & Contribution
+## Documentation & Contributing
 
-- **[CONTRIBUTING.md](CONTRIBUTING.md)** : tutoriel complet d'installation dev, commandes de tests et workflow PR.
-- **[docs/ADAPTER-GUIDE.md](docs/ADAPTER-GUIDE.md)** : comment ajouter un nouvel OS (ex. **Linux AT-SPI2**) dans `core/os-adapter`.
-- **[SECURITY.md](SECURITY.md)** : politique fail-closed, blocage secrets/paiements, arrêt d'urgence `Ctrl+Alt+Esc`.
-- **[benchmarks/REPORT.md](benchmarks/REPORT.md)** : méthodologie et résultats détaillés.
-- **[CONTEXT.md](CONTEXT.md)** & **[AGENTS.md](AGENTS.md)** : mémoire partagée pour travailler à plusieurs avec des agents IA.
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — 5-minute dev setup, verification commands, and PR workflow.
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Deep dive into the 3-tier perception pipeline and adaptive routing.
+- **[docs/ADAPTER-GUIDE.md](docs/ADAPTER-GUIDE.md)** — How to implement a new OS backend (e.g., **Linux AT-SPI2**).
+- **[SECURITY.md](SECURITY.md)** — Threat model, fail-closed IPC, password/payment blocks, and `Ctrl+Alt+Esc` emergency stop.
+- **[benchmarks/REPORT.md](benchmarks/REPORT.md)** — Full benchmark methodology and raw measurements.
 
-## Licence
+## License
 
-Distribué sous licence [MIT](LICENSE).
+Released under the [MIT License](LICENSE).

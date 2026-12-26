@@ -12,19 +12,19 @@ function applyStatus(data) {
   statusPill.className = "pill";
   if (data.paused) {
     statusPill.classList.add("paused");
-    statusTxt.textContent = "En pause";
-    btnPause.textContent = "Reprendre";
+    statusTxt.textContent = "Paused";
+    btnPause.textContent = "Resume";
   } else if (data.connected) {
     statusPill.classList.add("ok");
-    statusTxt.textContent = "Connectée";
-    btnPause.textContent = "Mettre en pause";
+    statusTxt.textContent = "Connected";
+    btnPause.textContent = "Pause";
   } else {
-    statusTxt.textContent = "Hors ligne";
-    btnPause.textContent = "Mettre en pause";
+    statusTxt.textContent = "Offline";
+    btnPause.textContent = "Pause";
   }
-  tabTitleEl.textContent = data.tabTitle || data.tabUrl || "Aucun onglet web";
+  tabTitleEl.textContent = data.tabTitle || data.tabUrl || "No active web tab";
   const n = Number(data.commandsCount || 0);
-  cmdCountEl.textContent = n <= 1 ? `${n} action` : `${n} actions`;
+  cmdCountEl.textContent = n === 1 ? "1 action" : `${n} actions`;
 }
 
 function refreshStatus() {
@@ -37,16 +37,16 @@ function refreshStatus() {
 
 btnTest.addEventListener("click", () => {
   btnTest.disabled = true;
-  btnTest.textContent = "Lecture DOM...";
+  btnTest.textContent = "Reading DOM...";
   testOutEl.className = "test-out";
   chrome.runtime.sendMessage({ type: "popup_test_dom" }, (resp) => {
     btnTest.disabled = false;
-    btnTest.textContent = "Tester la lecture DOM (5 ms)";
+    btnTest.textContent = "Test DOM Read (5 ms)";
     if (!chrome.runtime.lastError && resp?.ok) {
-      testOutEl.textContent = `✓ ${resp.items} éléments détectés (${resp.kind}) · ~${resp.approxTok} tokens en ${resp.ms} ms`;
+      testOutEl.textContent = `✓ ${resp.items} elements detected (${resp.kind}) · ~${resp.approxTok} tokens in ${resp.ms} ms`;
       testOutEl.className = "test-out show";
     } else {
-      testOutEl.textContent = resp?.error || "Impossible de lire cette page.";
+      testOutEl.textContent = resp?.error || "Unable to read this page.";
       testOutEl.className = "test-out show err";
     }
   });
@@ -60,10 +60,10 @@ btnPause.addEventListener("click", () => {
 
 btnReconnect.addEventListener("click", () => {
   btnReconnect.disabled = true;
-  btnReconnect.textContent = "Connexion...";
+  btnReconnect.textContent = "Connecting...";
   chrome.runtime.sendMessage({ type: "popup_reconnect" }, () => {
     btnReconnect.disabled = false;
-    btnReconnect.textContent = "Reconnecter";
+    btnReconnect.textContent = "Reconnect";
     refreshStatus();
   });
 });

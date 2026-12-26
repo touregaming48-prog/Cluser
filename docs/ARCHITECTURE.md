@@ -1,44 +1,45 @@
-# Architecture technique — NoNameProject
+# Technical Architecture — Cluser
 
-## 1. Objectif de performance
+## 1. Performance Targets
 
-| Métrique | Computer Use classique (Screenshots) | Cible NoNameProject |
+| Metric | Traditional Computer Use (Screenshots) | Cluser |
 | :--- | :--- | :--- |
-| **Tokens par observation** | ~1 500 à 2 500 tokens | **~50 à 150 tokens** (snapshot) / **~10 à 30** (delta) |
-| **Temps de lecture UI** | 200 à 800 ms (capture + encodage + upload vision) | **5 à 20 ms** (COM natif Windows `IUIAutomation`) |
-| **Empreinte mémoire core** | 150–400 Mo (Electron + Python) | **< 20 Mo** (Rust natif) |
-| **Précision du clic** | Approximative (pixels devinés par vision) | **100 % exacte** (bounding box de l'arbre d'accessibilité) |
+| **Tokens per observation** | ~1,500–4,000 tokens | **~40–150 tokens** (snapshot) / **~10–30** (delta) |
+| **UI read latency** | 200–800 ms (capture + encode + vision upload) | **5–30 ms** (DOM bridge / native `IUIAutomation` / `AXUIElement`) |
+| **Core memory footprint** | 150–400 MB (Electron + Python) | **< 20 MB** (native Rust, `17.1 MB` live) |
+| **Click precision** | Approximate (vision-guessed coordinates) | **100% exact** (DOM / Accessibility bounding boxes) |
 
 ---
 
-## 2. Pipeline d'une action
+## 2. Action Execution Pipeline
 
-1. Le CLI d'IA appelle `get_ui_tree(diff_only=true)` via **MCP (stdio)**.
-2. `core/os-adapter` lit l'arbre d'accessibilité natif (`IUIAutomation` sur Windows, `AXUIElement` sur macOS), filtre les nœuds décoratifs/invisibles et assigne des IDs courts (`1..N`).
-3. `core/protocol` calcule le **delta** par rapport au snapshot précédent et sérialise au format texte ultra-compact.
-4. Le CLI d'IA répond `click_element(id=12)` ou `batch_actions([...])`.
-5. Le **Gardien de Permissions** vérifie si l'utilisateur a autorisé ce scope (sinon, envoie `permission_request` à `app/` et attend la validation).
-6. Le moteur envoie `cursor_move(x, y, target_bounds)` à l'overlay Tauri (`app/`) → le curseur IA visible glisse jusqu'au bouton.
-7. `core/os-adapter` exécute le vrai clic/frappe (`SendInput` sur Windows, `CGEvent` sur macOS) et retourne le résultat + delta minimal au CLI.
-
----
-
-## 3. Stratégie « Bureau dédié » (Windows prioritaire)
-
-- **V1 (MVP rapide)** : Overlay curseur IA transparent (*click-through*, `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST`) + contrôle Windows direct + arrêt d'urgence global (`Ctrl+Alt+Esc`).
-- **V2 (Vrai bureau isolé parallèle)** : Création d'un écran virtuel léger (Virtual Display Driver / IDD sur Windows) streamé dans une fenêtre de `app/` pour que l'IA travaille sur son propre bureau avec son curseur visible sans prendre le focus de l'utilisateur.
-- **V3 (Portage macOS)** : Implémentation de `core/os-adapter/src/macos.rs` via `AXUIElement` + `CGEvent` + overlay `NSWindow`.
+1. An AI client (external MCP CLI or Cluser's built-in prompt) requests UI context via `get_ui_tree(diff_only=true)` or `browser_extract`.
+2. **Tiered Perception** picks the fastest, lowest-token channel available:
+   - **Tier 1 (Web)**: `extensions/browser-bridge` reads interactive DOM elements over `ws://127.0.0.1:47891` in ~5–30 ms.
+   - **Tier 2 (Native OS)**: `core/os-adapter` queries `IUIAutomation` (Windows) or `AXUIElement` via bounded BFS (macOS), strips decorative/hidden nodes, and assigns compact IDs (`1..N`).
+   - **Tier 3 (Local OCR Fallback)**: `Windows.Media.Ocr` or `Apple Vision` extracts text/buttons locally for opaque canvas apps — still zero screenshots sent to the LLM.
+3. `core/protocol` computes the **minimal delta** against the previous snapshot and serializes a compact text representation.
+4. The AI responds with `click_element(id=12)` or `batch_actions([...])`.
+5. The **Security & Permission Guard** validates the scope, blocks sensitive fields or destructive clicks, and prompts the user via `app/` when confirmation is required.
+6. The engine sends `cursor_move(x, y, target_bounds)` to the transparent click-through Tauri overlay → the visible Bézier AI cursor glides to the target.
+7. `core/os-adapter` performs the real input (`SendInput` on Windows, `CGEvent` on macOS), restores the user's physical mouse cursor, and returns the result + compact delta.
 
 ---
 
-## 4. Routage Adaptatif par Application (Adaptive App Drivers)
+## 3. Adaptive 3-Tier Perception Routing
 
-Au lieu d'utiliser une seule méthode pour toutes les applications, le moteur sélectionne automatiquement **le canal le moins coûteux en tokens et le plus rapide** selon l'application active :
+Instead of forcing one expensive mechanism across all applications, Cluser dynamically selects the cheapest, fastest channel:
 
-| Priorité | Canal | Exemples d'applications | Coût estimé |
+| Priority | Channel | Typical Targets | Cost & Speed |
 | :---: | :--- | :--- | :--- |
-| **1. Optimal** | **API locale / JSON / CLI / DOM (CDP)** | Navigateurs (Chrome/Edge CDP, Safari JS DOM), Explorateur/Finder (lecture fichiers directe), VS Code, Git, Terminal, apps avec API/MCP | **~10–40 tokens · < 15 ms** |
-| **2. Standard** | **Arbre d'accessibilité OS** | Apps desktop natives (Bloc-notes, Office, Réglages) via Windows `IUIAutomation` / macOS `AXUIElement` | **~50–180 tokens · ~30 ms** |
-| **3. Fallback** | **Capture ciblée (zone)** | Apps opaques sans accessibilité (canvas, jeux, PDF scannés) | **Dernier recours uniquement** |
+| **1. Optimal** | **Local DOM Bridge (MV3 Extension)** | Chrome, Comet, Edge, Brave, Arc (Wikipedia, YouTube, Amazon, GitHub, Google, web apps) | **~40–80 tokens · 5–30 ms** |
+| **2. Standard** | **Native OS Accessibility Tree** | Desktop apps (Word, Apple Music, Spotify, Finder, Explorer, Calculator, VS Code, Discord) via Windows `IUIAutomation` / macOS `AXUIElement` | **~50–150 tokens · 10–45 ms** |
+| **3. Fallback** | **On-Device Local OCR / Bounded Region** | Opaque canvas apps, custom UI toolkits (`Windows.Media.Ocr` / `Apple Vision`, bounded ≤ `640×640` px) | **Last resort · 0 cloud images** |
 
-Cette architecture par **drivers d'applications** permet aussi aux futurs contributeurs Open Source d'ajouter facilement des adaptateurs dédiés (ex. `drivers/chrome`, `drivers/vscode`, `drivers/excel`).
+---
+
+## 4. Dedicated Virtual Desktops & Transparency
+
+- **Transparent Click-Through Overlay + Floating HUD**: Always shows where the AI is acting and provides 1-click **Pause / Stop** plus the global **`Ctrl+Alt+Esc`** kill switch.
+- **Virtual Desktops (`manage_desktop`)**: Supports Windows virtual desktops and macOS Spaces so autonomous workflows can run cleanly without colliding with the user's primary workspace.
+- **Background Daemon Mode (`--background`)**: When an external CLI (Claude Code, Cursor, Antigravity) connects to `noname-mcp-server`, Cluser wakes cleanly in the menu bar / System Tray without stealing window focus, while keeping the cursor overlay, HUD, and permission modals active.

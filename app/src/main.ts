@@ -109,13 +109,13 @@ interface UsageStore {
 }
 
 const PROVIDERS: ProviderConfigMeta[] = [
-  { id: "gemini", label: "Google Gemini", hint: "Google AI Studio · Défaut recommandé (rapide & économique)" },
+  { id: "gemini", label: "Google Gemini", hint: "Google AI Studio · Recommended default (fast & low-cost)" },
   { id: "claude", label: "Anthropic Claude", hint: "Anthropic Console · Sonnet / Opus" },
   { id: "openai", label: "OpenAI / Codex", hint: "OpenAI Platform · GPT-4.1 / Codex" },
-  { id: "deepseek", label: "DeepSeek", hint: "DeepSeek API · Économique" },
-  { id: "mistral", label: "Mistral AI", hint: "La Plateforme · Modèles européens" },
-  { id: "openrouter", label: "OpenRouter", hint: "Accès unifié à des centaines de modèles" },
-  { id: "ollama", label: "Ollama (Local)", hint: "Serveur local gratuit (aucune clé requise)", isUrl: true },
+  { id: "deepseek", label: "DeepSeek", hint: "DeepSeek API · Cost-efficient" },
+  { id: "mistral", label: "Mistral AI", hint: "La Plateforme · European models" },
+  { id: "openrouter", label: "OpenRouter", hint: "Unified gateway to hundreds of models" },
+  { id: "ollama", label: "Ollama (Local)", hint: "Free local server (no API key required)", isUrl: true },
 ];
 
 const MODELS: ModelMeta[] = [
@@ -282,7 +282,8 @@ const onboardingDone = localStorage.getItem("noname_onboarding_done") === "1";
 let visualTheme: VisualThemeConfig = loadVisualTheme();
 let openColorPicker: ColorField | null = null;
 let pickerHsv: { h: number; s: number; v: number } = { h: 43, s: 0.72, v: 0.96 };
-let locale: Locale = savedLocale === "en" || savedLocale === "zh" ? savedLocale : "fr";
+let locale: Locale =
+  savedLocale === "fr" || savedLocale === "en" || savedLocale === "zh" ? savedLocale : "en";
 let apiKeys: Record<ProviderId, string> = loadApiKeys();
 let visibleKeyFields: Partial<Record<ProviderId, boolean>> = {};
 let usageStore: UsageStore = loadUsageStore();
@@ -311,17 +312,25 @@ function looksLikeWebPrompt(text: string): boolean {
     "amazon",
     "google",
     "github",
+    "reddit",
+    "linkedin",
+    "x.com",
     "http://",
     "https://",
     "www.",
+    "browser",
     "navigateur",
     "chrome",
     "comet",
     "edge",
+    "brave",
     "vidéo",
     "video",
+    "cart",
     "panier",
+    "go to ",
     "va sur ",
+    "website",
     "site ",
   ].some((kw) => lower.includes(kw));
 }
@@ -333,7 +342,7 @@ let pendingWebExtOffer: { promptText: string; proceed: () => void } | null = nul
 let copiedKey: string | null = null;
 
 function L(fr: string, en: string): string {
-  return locale === "en" ? en : fr;
+  return locale === "fr" ? fr : en;
 }
 let toastMessage: string | null = null;
 let onboardingStep: number | null = onboardingDone ? null : 1;

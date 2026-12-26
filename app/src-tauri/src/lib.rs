@@ -695,30 +695,30 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let open_item = MenuItem::with_id(app, "tray_open", "Ouvrir Cluser", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "tray_open", "Open Cluser", true, None::<&str>)?;
     let stop_item = MenuItem::with_id(
         app,
         "tray_stop",
-        "Arrêt d'urgence (Ctrl+Alt+Esc)",
+        "Emergency Stop (Ctrl+Alt+Esc)",
         true,
         None::<&str>,
     )?;
-    let quit_item = MenuItem::with_id(app, "tray_quit", "Quitter Cluser", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", "Quit Cluser", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_item, &stop_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("cluser-tray")
         .menu(&menu)
-        .tooltip("Cluser — Agent Bureau IA (Ctrl+Alt+Esc pour stopper)")
+        .tooltip("Cluser — AI Desktop Engine (Ctrl+Alt+Esc to stop)")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray_open" => show_main_window(app),
             "tray_stop" => {
                 let state = app.state::<SharedState>();
-                execute_emergency_stop(app, &state, "Arrêt d'urgence depuis la barre de menu");
+                execute_emergency_stop(app, &state, "Emergency stop triggered from menu bar");
             }
             "tray_quit" => {
                 let state = app.state::<SharedState>();
-                execute_emergency_stop(app, &state, "Fermeture Cluser");
+                execute_emergency_stop(app, &state, "Closing Cluser");
                 app.exit(0);
             }
             _ => {}

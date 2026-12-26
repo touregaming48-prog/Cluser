@@ -1,19 +1,19 @@
-# Politique de confidentialité — Cluser Browser Bridge
+# Privacy Policy — Cluser Browser Bridge
 
-*Dernière mise à jour : 2026-12-26*
+*Last updated: December 26, 2026*
 
-**Cluser Browser Bridge** est une extension navigateur open source (licence MIT) conçue pour fonctionner **exclusivement en local** avec l'application desktop **Cluser**.
+**Cluser Browser Bridge** is an open-source (MIT-licensed) browser extension designed to run **exclusively locally** alongside the **Cluser** desktop application.
 
-## Données collectées
-- **Aucune donnée personnelle n'est collectée, transmise, stockée ou vendue à un serveur externe.**
-- Aucune télémétrie, aucun outil d'analyse (analytics), aucun traceur publicitaire.
+## Data Collection
+- **We do not collect, transmit, store, sell, or share any personal data with any external server.**
+- Zero telemetry, zero analytics, zero advertising trackers, and zero remote code execution.
 
-## Fonctionnement local
-- L'extension communique uniquement via un WebSocket local sur votre propre machine (`ws://127.0.0.1:47891`).
-- L'extraction DOM (`content.js`) ne s'exécute que sur demande explicite de l'application locale Cluser (ou lorsque vous cliquez sur « Tester la lecture DOM » dans la popup).
-- Les champs sensibles (mots de passe, cartes bancaires, codes 2FA/OTP) et les actions critiques de paiement sont bloqués localement.
-- L'état de pause (`cluser_bridge_paused`) est enregistré localement via `chrome.storage.local` et ne quitte jamais votre navigateur.
+## How It Works Locally
+- The extension communicates strictly over a loopback WebSocket on your own device (`ws://127.0.0.1:47891`).
+- DOM extraction (`content.js`) runs only when explicitly triggered by your local Cluser desktop app (or when you click **Test DOM Read** in the extension popup).
+- Sensitive fields (passwords, credit cards, CVV, 2FA/OTP codes) and critical payment/deletion buttons are blocked locally inside the extension.
+- The local pause state (`cluser_bridge_paused`) is stored exclusively in `chrome.storage.local` on your device and never leaves your browser.
 
-## Code source & Contact
-Le code source complet de l'extension est auditable librement sur :  
+## Source Code & Contact
+The complete, auditable source code is publicly available at:  
 https://github.com/touregaming48-prog/Cluser/tree/main/extensions/browser-bridge
