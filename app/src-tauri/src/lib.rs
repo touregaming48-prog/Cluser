@@ -1053,7 +1053,7 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
     let status_header = MenuItem::with_id(
         app,
         "tray_status_hdr",
-        "Cluser v0.1 · Local AI Engine",
+        "Cluser v1.0 · Local AI Engine",
         false,
         None::<&str>,
     )?;

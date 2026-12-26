@@ -3994,7 +3994,7 @@ function render(): void {
               <div class="brand-mark">${ICONS.brand}</div>
               <div class="brand-inline">
                 <span class="brand-name">Cluser</span>
-                <span class="brand-ver-pill">0.1</span>
+                <span class="brand-ver-pill">1.0</span>
               </div>
             </div>
             <button class="sidebar-toggle-btn" data-toggle-sidebar title="Masquer la barre latérale (Cmd+B)">

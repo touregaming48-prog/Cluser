@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-artifacts
-          python3 -c "import shutil; shutil.make_archive('dist-artifacts/noname-browser-bridge', 'zip', 'extensions/browser-bridge')"
+          python3 -c "import shutil; shutil.make_archive('dist-artifacts/cluser-browser-bridge', 'zip', 'extensions/browser-bridge')"
 
       - name: Install frontend dependencies & build Tauri bundle
         working-directory: app
@@ -100,4 +100,15 @@ jobs:
           gh release create "$TAG" release-files/* \
             --draft \
             --title "Cluser $TAG" \
-            --notes "Release Candidate générée automatiquement (installateurs Windows .msi/.exe, macOS .dmg, sidecar noname-mcp-server et extension browser-bridge.zip)."
+            --notes "### Cluser $TAG — Zero-Screenshot MCP Desktop Engine (macOS & Windows 11)
+
+- **3-tier zero-screenshot perception**: 5 ms Browser DOM Bridge -> Native Windows UIA / macOS AXUIElement + Delta diffs -> On-device local OCR (97.5% fewer tokens / 40.5x vs screenshot Computer Use).
+- **Visible Bézier AI cursor & Cluser indigo multi-monitor halo**: Smooth native clicks, right-clicks, 3D WebGL orbit/pan/WASD navigation, OS clipboard copy/cut/paste, and per-screen Rust allowlists.
+- **Fail-closed security**: Local-first, hard-coded Rust + DOM password/payment/2FA blocks, and global \`Ctrl+Alt+Esc\` emergency stop (< 50 ms).
+- **Works with any model or CLI**: Claude Code, Cursor, Codex, Antigravity (MCP stdio), Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral, OpenRouter, and 100% free local Ollama (\`qwen2.5:7b\`).
+
+#### Included Assets
+- **macOS (Apple Silicon)**: \`Cluser_*_aarch64.dmg\` *(first launch on unsigned OSS build: \`xattr -cr /Applications/Cluser.app\`)*
+- **Windows 11**: \`Cluser_*_x64-setup.exe\` & \`.msi\` *(SmartScreen: More info -> Run anyway)*
+- **Browser Extension**: \`cluser-browser-bridge.zip\` (Chrome, Comet, Edge, Brave, Arc)
+- **Standalone Rust MCP Server**: \`noname-mcp-server-macos-arm64\` & \`noname-mcp-server-windows-x64.exe\`"
