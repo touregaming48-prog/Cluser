@@ -39,7 +39,7 @@ Mesures reproductibles via `node benchmarks/bench.mjs` ([voir le rapport complet
 | **Total 5 scénarios combinés (16 étapes)** | **593** | **24 000** | **−97,5 % (40,5×)** | **12,97 ms** |
 
 - **Empreinte RAM** : **`17,1 Mo`** en natif live (`7,6 Mo` en mode mock)
-- **Taille du serveur MCP release** : **`0,89 Mo`** (`noname-mcp-server.exe`, OCR local inclus)
+- **Taille du serveur MCP release** : **`0,91 Mo`** (`noname-mcp-server.exe`, OCR local inclus)
 
 ---
 
@@ -48,7 +48,7 @@ Mesures reproductibles via `node benchmarks/bench.mjs` ([voir le rapport complet
 ### Option A — Utilisateur (Installateur prêt à l'emploi, 0 code)
 
 1. Télécharge l'installateur depuis [**GitHub Releases**](../../releases) :
-   - **Windows** : `.msi` ou `.exe` (inclut l'app + le sidecar MCP + l'extension `browser-bridge`)
+   - **Windows** : `.msi` ou `.exe` (inclut l'app + le sidecar MCP + l'extension `browser-bridge`) — *si Windows SmartScreen affiche un avertissement d'app open source non signée au premier lancement, clique sur **Informations complémentaires → Exécuter quand même**.*
    - **macOS** : `.dmg` (inclut l'app + le helper natif `noname-macos-perception` + `browser-bridge`) — *si macOS affiche un avertissement d'app open source non notarisée au premier lancement, exécute `xattr -cr /Applications/Cluser.app` puis ouvre l'app.*
 2. Lance **Cluser** et suis le guide de bienvenue (30 s).
 3. Choisis ton moteur IA dans **Paramètres → Modèles & API** :
@@ -93,7 +93,7 @@ Compatible **Chrome, Comet, Edge, Brave, Arc** (Windows & macOS) :
 
 ```mermaid
 flowchart LR
-    CLI["CLI IA / Prompt Intégré"] <--> MCP["core/mcp-server (Rust · 0.84 Mo)"]
+    CLI["CLI IA / Prompt Intégré"] <--> MCP["core/mcp-server (Rust · 0.91 Mo)"]
     MCP <--> PERM["Gardien Sécurité & Permissions"]
     PERM <--> OS["core/os-adapter (Win UIA / macOS AX)"]
     OS --> INPUT["Souris en arc, Clavier & Bureau dédié"]

@@ -63,14 +63,17 @@ pub(crate) fn resolve_cluser_app_candidates(
             #[cfg(target_os = "windows")]
             {
                 out.push(dir.join("Cluser.exe"));
+                out.push(dir.join("noname-desktop-app.exe"));
                 if let Some(parent) = dir.parent() {
                     out.push(parent.join("Cluser.exe"));
+                    out.push(parent.join("noname-desktop-app.exe"));
                 }
             }
             #[cfg(target_os = "macos")]
             {
                 if let Some(contents_dir) = dir.parent() {
                     out.push(contents_dir.join("MacOS").join("Cluser"));
+                    out.push(contents_dir.join("MacOS").join("noname-desktop-app"));
                 }
             }
         }
@@ -78,24 +81,23 @@ pub(crate) fn resolve_cluser_app_candidates(
     #[cfg(target_os = "windows")]
     {
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            out.push(
-                std::path::PathBuf::from(local_app_data)
-                    .join("Cluser")
-                    .join("Cluser.exe"),
-            );
+            let base = std::path::PathBuf::from(local_app_data).join("Cluser");
+            out.push(base.join("Cluser.exe"));
+            out.push(base.join("noname-desktop-app.exe"));
         }
         if let Ok(program_files) = std::env::var("ProgramFiles") {
-            out.push(
-                std::path::PathBuf::from(program_files)
-                    .join("Cluser")
-                    .join("Cluser.exe"),
-            );
+            let base = std::path::PathBuf::from(program_files).join("Cluser");
+            out.push(base.join("Cluser.exe"));
+            out.push(base.join("noname-desktop-app.exe"));
         }
     }
     #[cfg(target_os = "macos")]
     {
         out.push(std::path::PathBuf::from(
             "/Applications/Cluser.app/Contents/MacOS/Cluser",
+        ));
+        out.push(std::path::PathBuf::from(
+            "/Applications/Cluser.app/Contents/MacOS/noname-desktop-app",
         ));
     }
     out

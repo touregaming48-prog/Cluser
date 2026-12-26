@@ -115,7 +115,11 @@ fn resolve_mcp_binary_info(app: &AppHandle) -> McpBinaryInfo {
 
     // 1) Sidecar / ressource embarquée dans le bundle de l'installateur (Release V1)
     if let Ok(res_dir) = app.path().resource_dir() {
-        for candidate in [res_dir.join(exe_name), res_dir.join("binaries").join(exe_name)] {
+        for candidate in [
+            res_dir.join(exe_name),
+            res_dir.join("resources").join(exe_name),
+            res_dir.join("binaries").join(exe_name),
+        ] {
             if candidate.is_file() {
                 return McpBinaryInfo {
                     found: true,
@@ -294,9 +298,13 @@ async fn list_open_windows() -> Result<Vec<OpenWindowDto>, String> {
 
 fn resolve_extension_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
     if let Ok(res_dir) = app.path().resource_dir() {
-        let bundled = res_dir.join("browser-bridge");
-        if bundled.is_dir() {
-            return Some(bundled);
+        for bundled in [
+            res_dir.join("browser-bridge"),
+            res_dir.join("resources").join("browser-bridge"),
+        ] {
+            if bundled.is_dir() {
+                return Some(bundled);
+            }
         }
     }
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));

@@ -509,7 +509,10 @@ function deleteConversation(id: string): void {
   render();
 }
 let runtimeInfo: AppStatus = {
-  platform: "macos",
+  platform:
+    typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent)
+      ? "windows"
+      : "macos",
   mcp_mode: "MCP local",
   ipc_endpoint: "ws://127.0.0.1:47890",
   ipc_connected: false,
@@ -2427,7 +2430,7 @@ function renderOnboardingModal(): string {
     sub = dict.onboarding.step3Sub;
     body = `
       <div class="modal-detail">
-        <div><strong>Default Model</strong> · Gemini 3.6 Flash</div>
+        <div><strong>Default Model</strong> · ${escapeHtml(getSelectedModel().name)}</div>
         <div style="color: var(--text-secondary);">MCP Bridge · <code>${runtimeInfo.ipc_endpoint}</code></div>
       </div>
     `;
@@ -3484,6 +3487,7 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
 async function bootstrap(): Promise<void> {
   try {
     runtimeInfo = await invoke<AppStatus>("get_app_status");
+    render();
     mcpBinaryInfo = await invoke<McpBinaryInfo>("locate_mcp_binary").catch(() => mcpBinaryInfo);
     extensionDirPath = await invoke<string>("locate_extension_dir").catch(() => extensionDirPath);
     appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => []);
