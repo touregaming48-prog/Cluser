@@ -4141,25 +4141,31 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
 });
 
 async function bootstrap(): Promise<void> {
-  try {
-    runtimeInfo = await invoke<AppStatus>("get_app_status");
-    render();
-    mcpBinaryInfo = await invoke<McpBinaryInfo>("locate_mcp_binary").catch(() => mcpBinaryInfo);
-    extensionDirPath = await invoke<string>("locate_extension_dir").catch(() => extensionDirPath);
-    appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => []);
-    accessibilityGranted = await invoke<boolean>("check_accessibility_permission").catch(() => true);
-    detectedOllamaModels = await invoke<string[]>("list_ollama_models", { baseUrl: apiKeys.ollama }).catch(() => []);
-    if (detectedOllamaModels.length > 0) {
-      const ollamaEntry = MODELS.find((m) => m.provider === "ollama");
-      if (ollamaEntry && !detectedOllamaModels.some((m) => m === ollamaEntry.apiModel)) {
-        ollamaEntry.apiModel = detectedOllamaModels[0];
-        ollamaEntry.name = `${detectedOllamaModels[0]} (Local)`;
-      }
+  // 1) Enregistrer tous les listeners Tauri EN PREMIER, isolés chacun par try/catch/.catch()
+  //    afin qu'aucune erreur de chargement/rendu ne bloque prompt-permission-request ou agent-status.
+  const safeListen = async <T>(
+    eventName: string,
+    handler: (event: { payload: T }) => void
+  ): Promise<void> => {
+    try {
+      await listen<T>(eventName, handler);
+    } catch (err) {
+      console.error(`[cluser] listen(${eventName}) error:`, err);
     }
-    openWindows = await invoke<OpenWindowDto[]>("list_open_windows").catch(() => []);
-    monitors = await invoke<MonitorDto[]>("list_monitors").catch(() => []);
+  };
 
-    await listen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {
+  const safeRender = (): void => {
+    try {
+      render();
+    } catch (err) {
+      console.error("[cluser] render error:", err);
+    }
+  };
+
+  safeRender();
+
+  await Promise.all([
+    safeListen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {
       const label = event.payload.label ?? "Cursor move";
       lastCursorPos = {
         x: Math.round(event.payload.x),
@@ -4167,10 +4173,9 @@ async function bootstrap(): Promise<void> {
         label,
       };
       pushActionLog("cursor_move", `${label} (${lastCursorPos.x}, ${lastCursorPos.y})`, 18);
-      render();
-    });
-
-    await listen<{ level: string; message: string }>("agent-debug-log", (event) => {
+      safeRender();
+    }),
+    safeListen<{ level: string; message: string }>("agent-debug-log", (event) => {
       debugLogs = [
         ...debugLogs.slice(-149),
         {
@@ -4180,20 +4185,18 @@ async function bootstrap(): Promise<void> {
         },
       ];
       if (activeTab === "activity") {
-        render();
+        safeRender();
       }
-    });
-
-    await listen<string>("agent-status", (event) => {
+    }),
+    safeListen<string>("agent-status", (event) => {
       if (sendingPrompt) {
         workingStatusText = event.payload;
-        render();
+        safeRender();
         const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
         if (thread) thread.scrollTop = thread.scrollHeight;
       }
-    });
-
-    await listen<{ tool: string; summary: string; tokens: number }>("agent-tool-executed", (event) => {
+    }),
+    safeListen<{ tool: string; summary: string; tokens: number }>("agent-tool-executed", (event) => {
       pushActionLog(event.payload.tool, event.payload.summary, event.payload.tokens);
       if (sendingPrompt) {
         liveWorkingTraces = [
@@ -4201,35 +4204,30 @@ async function bootstrap(): Promise<void> {
           { tool: event.payload.tool, tokens: event.payload.tokens },
         ];
       }
-      render();
+      safeRender();
       const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
       if (thread) thread.scrollTop = thread.scrollHeight;
-    });
-
-    await listen<boolean>("ipc-connection", (event) => {
+    }),
+    safeListen<boolean>("ipc-connection", (event) => {
       runtimeInfo.ipc_connected = event.payload;
-      render();
-    });
-
-    await listen<boolean>("browser-bridge-connection", (event) => {
+      safeRender();
+    }),
+    safeListen<boolean>("browser-bridge-connection", (event) => {
       runtimeInfo.browser_connected = event.payload;
-      render();
-    });
-
-    await listen<PermissionReqEvent>("prompt-permission-request", (event) => {
+      safeRender();
+    }),
+    safeListen<PermissionReqEvent>("prompt-permission-request", (event) => {
       pendingPermission = event.payload;
-      render();
-    });
-
-    await listen<string>("emergency-stop-triggered", () => {
+      safeRender();
+    }),
+    safeListen<string>("emergency-stop-triggered", () => {
       agentState = "stopped";
       overlayVisible = false;
       demoRunning = false;
       pendingPermission = null;
       showToast(t().permissions.stopToast);
-    });
-
-    await listen<{ tab?: TabId; subtab?: SettingsSubTab; new_chat?: boolean }>(
+    }),
+    safeListen<{ tab?: TabId; subtab?: SettingsSubTab; new_chat?: boolean }>(
       "tray-navigate",
       (event) => {
         const { tab, subtab, new_chat } = event.payload || {};
@@ -4239,20 +4237,18 @@ async function bootstrap(): Promise<void> {
           activeTab = "prompt";
           startNewConversation();
         }
-        render();
+        safeRender();
         if (new_chat || tab === "prompt") {
           requestAnimationFrame(() =>
             document.querySelector<HTMLTextAreaElement>("#prompt-input")?.focus()
           );
         }
       }
-    );
-
-    await listen("tray-toggle-sidebar", () => {
+    ),
+    safeListen("tray-toggle-sidebar", () => {
       toggleSidebar();
-    });
-
-    await listen("tray-toggle-pause", () => {
+    }),
+    safeListen("tray-toggle-pause", () => {
       const nextPaused = agentState !== "paused";
       agentState = nextPaused ? "paused" : "ready";
       void invoke("send_pause_state", { paused: nextPaused }).catch(() => {});
@@ -4261,10 +4257,9 @@ async function bootstrap(): Promise<void> {
           ? L("Cluser mis en pause.", "Cluser paused.")
           : L("Cluser repris.", "Cluser resumed.")
       );
-      render();
-    });
-
-    await listen<string>("tray-set-mode", (event) => {
+      safeRender();
+    }),
+    safeListen<string>("tray-set-mode", (event) => {
       const next = event.payload === "autonomous" ? "autonomous" : "supervised";
       controlMode = next;
       showToast(
@@ -4272,14 +4267,13 @@ async function bootstrap(): Promise<void> {
           ? L("Mode Autonome activé.", "Autonomous mode enabled.")
           : L("Mode Supervisé activé.", "Supervised mode enabled.")
       );
-      render();
-    });
-
-    await listen<CoreToAppEvent>("ipc-core-event", (event) => {
+      safeRender();
+    }),
+    safeListen<CoreToAppEvent>("ipc-core-event", (event) => {
       const ev = event.payload;
       if (ev.type === "action_log") {
         logs = [ev, ...logs];
-        render();
+        safeRender();
       } else if (ev.type === "cursor_move") {
         overlayVisible = true;
         lastCursorPos = {
@@ -4287,7 +4281,7 @@ async function bootstrap(): Promise<void> {
           y: Math.round(ev.y),
           label: ev.label ?? "Cursor",
         };
-        render();
+        safeRender();
       } else if (ev.type === "permission_request") {
         const policy = policies[ev.scope];
         if (policy === "session") {
@@ -4307,13 +4301,49 @@ async function bootstrap(): Promise<void> {
           return;
         }
         pendingPermission = ev;
-        render();
+        safeRender();
       }
-    });
-  } catch {
-    // Fallback hors Tauri
-  }
-  render();
+    }),
+  ]);
+
+  // 2) Charger les infos initiales en parallèle sans qu'un appel lent ou en erreur ne bloque les autres
+  await Promise.allSettled([
+    invoke<AppStatus>("get_app_status").then((info) => {
+      runtimeInfo = info;
+      safeRender();
+    }),
+    invoke<McpBinaryInfo>("locate_mcp_binary").then((info) => {
+      mcpBinaryInfo = info;
+    }),
+    invoke<string>("locate_extension_dir").then((dir) => {
+      extensionDirPath = dir;
+    }),
+    invoke<AppExtension[]>("list_app_extensions").then((exts) => {
+      appExtensions = exts;
+      safeRender();
+    }),
+    invoke<boolean>("check_accessibility_permission").then((granted) => {
+      accessibilityGranted = granted;
+    }),
+    invoke<string[]>("list_ollama_models", { baseUrl: apiKeys.ollama }).then((models) => {
+      detectedOllamaModels = models;
+      if (detectedOllamaModels.length > 0) {
+        const ollamaEntry = MODELS.find((m) => m.provider === "ollama");
+        if (ollamaEntry && !detectedOllamaModels.some((m) => m === ollamaEntry.apiModel)) {
+          ollamaEntry.apiModel = detectedOllamaModels[0];
+          ollamaEntry.name = `${detectedOllamaModels[0]} (Local)`;
+        }
+      }
+    }),
+    invoke<OpenWindowDto[]>("list_open_windows").then((wins) => {
+      openWindows = wins;
+    }),
+    invoke<MonitorDto[]>("list_monitors").then((mons) => {
+      monitors = mons;
+    }),
+  ]);
+
+  safeRender();
 }
 
 bootstrap();

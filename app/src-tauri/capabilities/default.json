@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for main dashboard, overlay cursor, and global emergency stop shortcut",
-  "windows": ["main", "overlay"],
+  "windows": ["main", "overlay", "hud"],
   "permissions": [
     "core:default",
     "core:event:default",

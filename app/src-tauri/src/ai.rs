@@ -935,9 +935,39 @@ fn maybe_run_final_verification(
     let compact_state: String = state.chars().take(1200).collect();
 
     Some(format!(
-        "[VÉRIFICATION FINALE UNIQUE — 1 SEULE VÉRIF, NE BOUCLE PAS]\nDemande initiale : \"{}\"\nÉtat réel actuel à l'écran :\n{}\n\nVérifie honnêtement si l'action réalisée correspond à TOUS les critères de la demande (ex: bonne couleur/variante, bon produit/article, bon résultat).\n- Si OUI : confirme en 1 phrase claire et conclus sans appeler d'outil.\n- Si NON et corrigeable en 1 à 2 actions sûres : corrige une seule fois puis conclus immédiatement.\n- Si impossible sans action dangereuse (paiement/suppression) : indique clairement la différence en 1 phrase sans boucler.",
+        "[VÉRIFICATION FINALE UNIQUE — 1 SEULE VÉRIF, NE BOUCLE PAS]\nDemande initiale : \"{}\"\nÉtat réel actuel à l'écran :\n{}\n\nVérifie honnêtement si l'action réalisée correspond à TOUS les critères de la demande (ex: bonne couleur/variante, bon produit/article, bon résultat).\n- Si OUI : confirme en 1 phrase claire et conclus sans appeler d'outil. IMPORTANT : si la demande attendait un résumé, une liste ou une réponse textuelle détaillée déjà rédigée au tour précédent, inclus-la intégralement dans ta réponse finale (ne réponds jamais uniquement « je vous ai déjà fourni le résumé »).\n- Si NON et corrigeable en 1 à 2 actions sûres : corrige une seule fois puis conclus immédiatement.\n- Si impossible sans action dangereuse (paiement/suppression) : indique clairement la différence en 1 phrase sans boucler.",
         user_prompt, compact_state
     ))
+}
+
+fn resolve_verified_final_text(
+    pre_verify_text: Option<&str>,
+    post_verify_text: &str,
+    executed_tools_after_verify: bool,
+) -> String {
+    if executed_tools_after_verify {
+        return post_verify_text.to_string();
+    }
+    if let Some(pre) = pre_verify_text.map(str::trim).filter(|s| s.chars().count() >= 100) {
+        let post_trimmed = post_verify_text.trim();
+        let post_lower = post_trimmed.to_lowercase();
+        let is_meta_confirmation = [
+            "déjà été fourni",
+            "deja ete fourni",
+            "déjà fourni",
+            "deja fourni",
+            "réponse précédente",
+            "reponse precedente",
+            "already provided",
+            "previous response",
+        ]
+        .iter()
+        .any(|needle| post_lower.contains(needle));
+        if is_meta_confirmation || post_trimmed.chars().count() * 2 < pre.chars().count() {
+            return pre.to_string();
+        }
+    }
+    post_verify_text.to_string()
 }
 
 fn finalize_agent_response(
@@ -1189,6 +1219,8 @@ fn call_gemini_agent_loop(
     );
 
     let mut verified_once = false;
+    let mut pre_verify_text: Option<String> = None;
+    let mut tools_after_verify = false;
     let mut turn_limit = max_turns;
 
     for turn in 0..max_turns {
@@ -1304,6 +1336,7 @@ fn call_gemini_agent_loop(
         contents.push(model_content);
 
         if pending_calls.is_empty() {
+            let candidate_text = text_chunks.join("\n");
             if let Some(verify_msg) = maybe_run_final_verification(
                 &app,
                 &mut executor,
@@ -1313,15 +1346,26 @@ fn call_gemini_agent_loop(
                 turn,
                 &mut turn_limit,
             ) {
+                if !candidate_text.trim().is_empty() {
+                    pre_verify_text = Some(candidate_text);
+                }
+                tools_after_verify = false;
                 contents.push(json!({
                     "role": "user",
                     "parts": [{ "text": verify_msg }]
                 }));
                 continue;
             }
-            final_text = text_chunks.join("\n");
+            final_text = resolve_verified_final_text(
+                pre_verify_text.as_deref(),
+                &candidate_text,
+                tools_after_verify,
+            );
             emit_debug_log(&app, "DONE", "Tâche terminée sans nouvel appel d'outil");
             break;
+        }
+        if verified_once {
+            tools_after_verify = true;
         }
 
         if check_anti_loop(&app, &pending_calls, &mut last_call_sig, &mut repeat_count) {
@@ -1435,6 +1479,8 @@ fn call_claude_agent_loop(
     );
 
     let mut verified_once = false;
+    let mut pre_verify_text: Option<String> = None;
+    let mut tools_after_verify = false;
     let mut turn_limit = max_turns;
 
     for turn in 0..max_turns {
@@ -1551,6 +1597,7 @@ fn call_claude_agent_loop(
         }));
 
         if pending_calls.is_empty() {
+            let candidate_text = text_chunks.join("\n");
             if let Some(verify_msg) = maybe_run_final_verification(
                 &app,
                 &mut executor,
@@ -1560,15 +1607,26 @@ fn call_claude_agent_loop(
                 turn,
                 &mut turn_limit,
             ) {
+                if !candidate_text.trim().is_empty() {
+                    pre_verify_text = Some(candidate_text);
+                }
+                tools_after_verify = false;
                 messages.push(json!({
                     "role": "user",
                     "content": verify_msg
                 }));
                 continue;
             }
-            final_text = text_chunks.join("\n");
+            final_text = resolve_verified_final_text(
+                pre_verify_text.as_deref(),
+                &candidate_text,
+                tools_after_verify,
+            );
             emit_debug_log(&app, "DONE", "Tâche Claude terminée sans nouvel appel d'outil");
             break;
+        }
+        if verified_once {
+            tools_after_verify = true;
         }
 
         if check_anti_loop(&app, &pending_calls, &mut last_call_sig, &mut repeat_count) {
@@ -1692,6 +1750,8 @@ fn call_openai_agent_loop(
     );
 
     let mut verified_once = false;
+    let mut pre_verify_text: Option<String> = None;
+    let mut tools_after_verify = false;
     let mut turn_limit = max_turns;
 
     for turn in 0..max_turns {
@@ -1837,19 +1897,30 @@ fn call_openai_agent_loop(
                 turn,
                 &mut turn_limit,
             ) {
+                if !assistant_text.trim().is_empty() {
+                    pre_verify_text = Some(assistant_text);
+                }
+                tools_after_verify = false;
                 messages.push(json!({
                     "role": "user",
                     "content": verify_msg
                 }));
                 continue;
             }
-            final_text = assistant_text;
+            final_text = resolve_verified_final_text(
+                pre_verify_text.as_deref(),
+                &assistant_text,
+                tools_after_verify,
+            );
             emit_debug_log(
                 &app,
                 "DONE",
                 &format!("Tâche {provider_label} terminée sans nouvel appel d'outil"),
             );
             break;
+        }
+        if verified_once {
+            tools_after_verify = true;
         }
 
         if check_anti_loop(&app, &pending_calls, &mut last_call_sig, &mut repeat_count) {
@@ -1987,6 +2058,8 @@ fn call_ollama_agent_loop(
     );
 
     let mut verified_once = false;
+    let mut pre_verify_text: Option<String> = None;
+    let mut tools_after_verify = false;
     let mut turn_limit = max_turns;
 
     for turn in 0..max_turns {
@@ -2127,15 +2200,26 @@ fn call_ollama_agent_loop(
                 turn,
                 &mut turn_limit,
             ) {
+                if !assistant_text.trim().is_empty() {
+                    pre_verify_text = Some(assistant_text);
+                }
+                tools_after_verify = false;
                 messages.push(json!({
                     "role": "user",
                     "content": verify_msg
                 }));
                 continue;
             }
-            final_text = assistant_text;
+            final_text = resolve_verified_final_text(
+                pre_verify_text.as_deref(),
+                &assistant_text,
+                tools_after_verify,
+            );
             emit_debug_log(&app, "DONE", "Tâche Ollama terminée sans nouvel appel d'outil");
             break;
+        }
+        if verified_once {
+            tools_after_verify = true;
         }
 
         if check_anti_loop(&app, &pending_calls, &mut last_call_sig, &mut repeat_count) {
@@ -2318,5 +2402,35 @@ mod tests {
         assert!(openai[1].get("images").is_none());
         assert!(ollama_model_supports_vision("qwen2.5vl:7b"));
         assert!(!ollama_model_supports_vision("qwen2.5:7b"));
+    }
+
+    #[test]
+    fn final_verification_preserves_substantive_summary_on_meta_confirmation() {
+        let summary = "Voici un résumé d'Alan Turing en 3 points :\n1. Mathématicien et cryptologue britannique pionnier de l'informatique.\n2. Concepteur de la machine de Turing en 1936.\n3. Décryptage clé d'Enigma pendant la Seconde Guerre mondiale.";
+        let post = "L'action demandée a été parfaitement réalisée : le résumé demandé a déjà été fourni dans la réponse précédente.";
+        assert_eq!(
+            resolve_verified_final_text(Some(summary), post, false),
+            summary
+        );
+    }
+
+    #[test]
+    fn final_verification_preserves_substantive_answer_over_short_confirmation() {
+        let summary = "Voici un résumé complet d'Alan Turing en 3 points :\n1. Mathématicien et cryptologue britannique.\n2. Père de l'informatique théorique avec la machine de Turing (1936).\n3. Figure majeure du décryptage d'Enigma à Bletchley Park.";
+        let short_confirm = "Vérifié : la page Wikipédia d'Alan Turing est bien ouverte.";
+        assert_eq!(
+            resolve_verified_final_text(Some(summary), short_confirm, false),
+            summary
+        );
+    }
+
+    #[test]
+    fn final_verification_uses_post_text_when_tools_ran_after_verify() {
+        let pre = "Premier résumé d'Alan Turing suffisamment long pour dépasser largement la limite de cent caractères de la vérification finale.";
+        let post = "Correction effectuée : la bonne page a été ouverte.";
+        assert_eq!(
+            resolve_verified_final_text(Some(pre), post, true),
+            post
+        );
     }
 }
