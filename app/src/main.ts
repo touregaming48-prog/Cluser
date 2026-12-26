@@ -365,6 +365,43 @@ interface OpenWindowDto {
   height: number;
 }
 
+interface MonitorDto {
+  index: number;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scale_factor: number;
+  is_primary: boolean;
+}
+
+function loadAllowedMonitors(): number[] {
+  try {
+    const raw = localStorage.getItem("noname_allowed_monitors");
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((n): n is number => typeof n === "number" && n >= 1);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveAllowedMonitors(): void {
+  try {
+    localStorage.setItem("noname_allowed_monitors", JSON.stringify(allowedMonitors));
+  } catch {
+    // ignore
+  }
+}
+
+let monitors: MonitorDto[] = [];
+let allowedMonitors: number[] = loadAllowedMonitors();
+let showActiveBorder: boolean = localStorage.getItem("noname_active_border") !== "0";
+
 interface McpBinaryInfo {
   found: boolean;
   path: string;
@@ -784,6 +821,8 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           policies: { ...policies },
           history: recentHistory,
           disabled_extensions: Array.from(disabledExtensions),
+          allowed_monitors: [...allowedMonitors],
+          show_active_border: showActiveBorder,
           system_prompt:
             "Tu es l'agent desktop Cluser. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, close_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, wait_ms) sans jamais utiliser de captures d'écran.",
         },
@@ -1557,6 +1596,49 @@ function renderPermissionsPage(): string {
             <span>${dict.permissions.testPrompt}</span>
           </button>
         </div>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
+        <span class="card-title">${L("Écrans autorisés & indicateur visuel", "Allowed Displays & Visual Halo")}</span>
+        <button id="btn-refresh-monitors" class="text-btn">${L("↻ Actualiser", "↻ Refresh")}</button>
+      </div>
+      <div class="toggle-row" style="flex-wrap: wrap; gap: 10px;">
+        <div>
+          <div class="toggle-title">${L("Zone d'action multi-écrans", "Multi-monitor workspace")}</div>
+          <div class="toggle-desc">${L(
+            "Choisis sur quel écran Cluser a le droit d'agir (ex. Écran 2 uniquement pour garder ton Écran 1 protégé). Blocage dur côté Rust.",
+            "Choose which display(s) Cluser may act on (e.g. Screen 2 only to keep Screen 1 protected). Hard-enforced in Rust."
+          )}</div>
+        </div>
+        <div class="segmented" style="flex-wrap: wrap;">
+          <button class="seg-btn ${allowedMonitors.length === 0 ? "active" : ""}" data-monitor-allow="all">
+            ${L("Tous les écrans", "All screens")}
+          </button>
+          ${(monitors.length > 0
+            ? monitors
+            : [{ index: 1, name: L("Écran principal", "Primary display"), x: 0, y: 0, width: 1440, height: 900, scale_factor: 1, is_primary: true }]
+          )
+            .map((m) => {
+              const active = allowedMonitors.includes(m.index);
+              const tag = m.is_primary ? L("Principal", "Primary") : `${m.width}×${m.height}`;
+              return `<button class="seg-btn ${active ? "active" : ""}" data-monitor-allow="${m.index}" title="${escapeHtml(m.name)} (${m.width}×${m.height})">
+                ${L(`Écran ${m.index}`, `Screen ${m.index}`)} · ${tag}
+              </button>`;
+            })
+            .join("")}
+        </div>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${L("Cadre lumineux Cluser sur l'écran actif", "Cluser active-screen halo")}</div>
+          <div class="toggle-desc">${L(
+            "Affiche un fin cadre indigo Cluser + badge discret sur l'écran où l'IA travaille (distinct du rouge Teams/Zoom).",
+            "Shows a subtle Cluser indigo-violet border & badge on the monitor where AI is acting (clearly distinct from Teams/Zoom red)."
+          )}</div>
+        </div>
+        <button id="switch-active-border" class="switch ${showActiveBorder ? "on" : ""}" aria-label="Cluser active screen border"></button>
       </div>
     </section>
 
@@ -3062,6 +3144,52 @@ function bindEvents(): void {
     render();
   });
 
+  // Multi-monitor permissions & Cluser active-screen halo
+  document.querySelector("#btn-refresh-monitors")?.addEventListener("click", () => {
+    void invoke<MonitorDto[]>("list_monitors")
+      .then((list) => {
+        monitors = list;
+        render();
+        showToast(
+          L(
+            `${list.length} écran(s) détecté(s).`,
+            `${list.length} display(s) detected.`
+          )
+        );
+      })
+      .catch(() => {});
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-monitor-allow]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.monitorAllow;
+      if (!val || val === "all") {
+        allowedMonitors = [];
+      } else {
+        const idx = Number(val);
+        if (Number.isFinite(idx) && idx >= 1) {
+          if (allowedMonitors.includes(idx)) {
+            allowedMonitors = allowedMonitors.filter((m) => m !== idx);
+          } else {
+            allowedMonitors = [...allowedMonitors, idx].sort((a, b) => a - b);
+          }
+          // If every detected monitor is selected, normalize to "All screens"
+          if (monitors.length > 0 && allowedMonitors.length >= monitors.length) {
+            allowedMonitors = [];
+          }
+        }
+      }
+      saveAllowedMonitors();
+      render();
+    });
+  });
+
+  document.querySelector("#switch-active-border")?.addEventListener("click", () => {
+    showActiveBorder = !showActiveBorder;
+    localStorage.setItem("noname_active_border", showActiveBorder ? "1" : "0");
+    render();
+  });
+
   document.querySelector("#btn-replay-onboarding")?.addEventListener("click", () => {
     onboardingStep = 1;
     render();
@@ -3941,6 +4069,7 @@ async function bootstrap(): Promise<void> {
       }
     }
     openWindows = await invoke<OpenWindowDto[]>("list_open_windows").catch(() => []);
+    monitors = await invoke<MonitorDto[]>("list_monitors").catch(() => []);
 
     await listen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {
       const label = event.payload.label ?? "Cursor move";

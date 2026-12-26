@@ -170,6 +170,113 @@ fn resolve_mcp_binary_info(app: &AppHandle) -> McpBinaryInfo {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonitorDto {
+    pub index: usize,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale_factor: f64,
+    pub is_primary: bool,
+}
+
+pub fn collect_monitors(app: &AppHandle) -> Vec<MonitorDto> {
+    let win = app
+        .get_webview_window("overlay")
+        .or_else(|| app.get_webview_window("main"));
+    let Some(win) = win else {
+        return Vec::new();
+    };
+    let primary_pos = win.primary_monitor().ok().flatten().map(|m| *m.position());
+    let Ok(monitors) = win.available_monitors() else {
+        return Vec::new();
+    };
+    monitors
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let pos = m.position();
+            let size = m.size();
+            let scale = m.scale_factor().max(0.5);
+            let is_primary = primary_pos
+                .map(|p| p.x == pos.x && p.y == pos.y)
+                .unwrap_or(i == 0);
+            let raw_name = m
+                .name()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Display {}", i + 1));
+            MonitorDto {
+                index: i + 1,
+                name: raw_name,
+                x: (pos.x as f64 / scale).round() as i32,
+                y: (pos.y as f64 / scale).round() as i32,
+                width: (size.width as f64 / scale).round().max(1.0) as u32,
+                height: (size.height as f64 / scale).round().max(1.0) as u32,
+                scale_factor: scale,
+                is_primary,
+            }
+        })
+        .collect()
+}
+
+pub fn find_monitor_for_point(monitors: &[MonitorDto], gx: f64, gy: f64) -> Option<MonitorDto> {
+    monitors
+        .iter()
+        .find(|m| {
+            let x0 = m.x as f64;
+            let y0 = m.y as f64;
+            gx >= x0 && gx <= x0 + m.width as f64 && gy >= y0 && gy <= y0 + m.height as f64
+        })
+        .cloned()
+        .or_else(|| monitors.iter().find(|m| m.is_primary).cloned())
+        .or_else(|| monitors.first().cloned())
+}
+
+/// Moves the transparent click-through overlay onto the monitor containing `(gx, gy)`
+/// and returns `(local_x, local_y, origin_x, origin_y, monitor_index)`.
+pub fn move_overlay_to_monitor_for_point(
+    app: &AppHandle,
+    gx: f64,
+    gy: f64,
+) -> (f64, f64, f64, f64, usize) {
+    let monitors = collect_monitors(app);
+    let Some(target) = find_monitor_for_point(&monitors, gx, gy) else {
+        return (gx, gy, 0.0, 0.0, 1);
+    };
+
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let phys_x = (target.x as f64 * target.scale_factor).round() as i32;
+        let phys_y = (target.y as f64 * target.scale_factor).round() as i32;
+        let phys_w = (target.width as f64 * target.scale_factor).round().max(1.0) as u32;
+        let phys_h = (target.height as f64 * target.scale_factor).round().max(1.0) as u32;
+
+        let needs_move = overlay
+            .outer_position()
+            .map(|p| (p.x - phys_x).abs() > 4 || (p.y - phys_y).abs() > 4)
+            .unwrap_or(true);
+        if needs_move {
+            let _ = overlay.set_position(PhysicalPosition::new(phys_x, phys_y));
+            let _ = overlay.set_size(PhysicalSize::new(phys_w, phys_h));
+        }
+        let _ = overlay.set_visible_on_all_workspaces(true);
+        let _ = overlay.set_always_on_top(true);
+        let _ = overlay.show();
+        let _ = overlay.set_ignore_cursor_events(true);
+    }
+
+    let ox = target.x as f64;
+    let oy = target.y as f64;
+    (gx - ox, gy - oy, ox, oy, target.index)
+}
+
+#[tauri::command]
+fn list_monitors(app: AppHandle) -> Vec<MonitorDto> {
+    collect_monitors(&app)
+}
+
 fn configure_overlay_window(app: &AppHandle) -> Result<ScreenSize, String> {
     let overlay = app
         .get_webview_window("overlay")
@@ -815,7 +922,8 @@ pub fn run() {
             open_skills_folder,
             check_accessibility_permission,
             open_accessibility_settings,
-            list_ollama_models
+            list_ollama_models,
+            list_monitors
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cluser Tauri application")

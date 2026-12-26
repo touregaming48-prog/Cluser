@@ -1,12 +1,18 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Cluser — Curseur IA</title>
+    <title>Cluser — AI Cursor Overlay</title>
   </head>
   <body>
     <div id="overlay-root">
+      <div id="screen-frame" class="screen-frame">
+        <div class="screen-badge">
+          <span class="screen-badge-dot"></span>
+          <span id="screen-badge-text">Cluser AI</span>
+        </div>
+      </div>
       <div id="target-box" class="target-box"></div>
       <div id="ripple-layer" class="ripple-layer"></div>
       <div id="ai-cursor" class="ai-cursor hidden">
@@ -21,7 +27,7 @@
         </svg>
         <div id="cursor-pill" class="cursor-pill">
           <span class="pill-dot"></span>
-          <span id="cursor-label">IA prête</span>
+          <span id="cursor-label">AI ready</span>
         </div>
       </div>
     </div>

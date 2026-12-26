@@ -57,6 +57,14 @@ pub struct AiPromptRequest {
     pub history: Vec<ChatHistoryEntry>,
     #[serde(default)]
     pub disabled_extensions: Vec<String>,
+    #[serde(default)]
+    pub allowed_monitors: Vec<usize>,
+    #[serde(default = "default_true")]
+    pub show_active_border: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_control_mode() -> String {
@@ -1086,7 +1094,8 @@ fn call_gemini_agent_loop(
         perm_gate,
         req.control_mode.clone(),
         req.policies.clone(),
-    );
+    )
+    .with_display_prefs(req.allowed_monitors.clone(), req.show_active_border);
 
     let mut contents: Vec<Value> = req
         .history
@@ -1328,7 +1337,8 @@ fn call_claude_agent_loop(
         perm_gate,
         req.control_mode.clone(),
         req.policies.clone(),
-    );
+    )
+    .with_display_prefs(req.allowed_monitors.clone(), req.show_active_border);
 
     let mut messages: Vec<Value> = req
         .history
@@ -1586,7 +1596,8 @@ fn call_openai_agent_loop(
         perm_gate,
         req.control_mode.clone(),
         req.policies.clone(),
-    );
+    )
+    .with_display_prefs(req.allowed_monitors.clone(), req.show_active_border);
     let auth_header = format!("Bearer {}", req.api_key.trim());
 
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_instruction })];
@@ -1879,7 +1890,8 @@ fn call_ollama_agent_loop(
         perm_gate,
         req.control_mode.clone(),
         req.policies.clone(),
-    );
+    )
+    .with_display_prefs(req.allowed_monitors.clone(), req.show_active_border);
 
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_instruction })];
     for h in req.history.iter().rev().take(6).rev() {

@@ -144,6 +144,8 @@ pub struct DesktopExecutor {
     prefer_browser_dom: bool,
     pending_image: Option<CapturedImage>,
     last_viewport_bounds: Option<UiRect>,
+    allowed_monitors: Vec<usize>,
+    show_active_border: bool,
     #[cfg(target_os = "windows")]
     win_adapter: noname_os_adapter::windows::WindowsAdapter,
     #[cfg(target_os = "windows")]
@@ -171,11 +173,45 @@ impl DesktopExecutor {
             prefer_browser_dom: true,
             pending_image: None,
             last_viewport_bounds: None,
+            allowed_monitors: Vec::new(),
+            show_active_border: true,
             #[cfg(target_os = "windows")]
             win_adapter: noname_os_adapter::windows::WindowsAdapter::default(),
             #[cfg(target_os = "windows")]
             last_win_snapshot: None,
         }
+    }
+
+    pub fn with_display_prefs(
+        mut self,
+        allowed_monitors: Vec<usize>,
+        show_active_border: bool,
+    ) -> Self {
+        self.allowed_monitors = allowed_monitors;
+        self.show_active_border = show_active_border;
+        self
+    }
+
+    fn ensure_monitor_allowed(&self, gx: f64, gy: f64) -> Result<(), String> {
+        if self.allowed_monitors.is_empty() {
+            return Ok(());
+        }
+        let monitors = crate::collect_monitors(&self.app);
+        if let Some(m) = crate::find_monitor_for_point(&monitors, gx, gy) {
+            if !self.allowed_monitors.contains(&m.index) {
+                let allowed_list = self
+                    .allowed_monitors
+                    .iter()
+                    .map(|idx| format!("Screen {idx}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "Cluser Security: action blocked on Screen {} ({}) — Cluser is restricted to {} in Settings → Permissions.",
+                    m.index, m.name, allowed_list
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn take_pending_image(&mut self) -> Option<CapturedImage> {
@@ -297,7 +333,7 @@ impl DesktopExecutor {
             if parts.len() == 4 && parts[2] > 60.0 && parts[3] > 60.0 {
                 let x = parts[0] + parts[2] * fx.clamp(0.08, 0.92);
                 let y = parts[1] + parts[3] * fy.clamp(0.08, 0.92);
-                return (x.max(24.0), y.max(24.0));
+                return (x, y);
             }
         }
         (fallback_x, fallback_y)
@@ -314,7 +350,7 @@ impl DesktopExecutor {
                     let scale = self.overlay_scale_factor();
                     let x = (fg.bounds.x as f64 + fg.bounds.w as f64 * fx.clamp(0.08, 0.92)) / scale;
                     let y = (fg.bounds.y as f64 + fg.bounds.h as f64 * fy.clamp(0.08, 0.92)) / scale;
-                    return (x.max(24.0), y.max(24.0));
+                    return (x, y);
                 }
             }
         }
@@ -327,20 +363,24 @@ impl DesktopExecutor {
     }
 
     fn show_cursor(&self, x: f64, y: f64, label: &str, bounds: Option<UiRect>) {
-        if let Some(overlay) = self.app.get_webview_window("overlay") {
-            let _ = overlay.set_visible_on_all_workspaces(true);
-            let _ = overlay.set_always_on_top(true);
-            let _ = overlay.show();
-            let _ = overlay.set_ignore_cursor_events(true);
-        }
+        let (lx, ly, ox, oy, monitor_idx) =
+            crate::move_overlay_to_monitor_for_point(&self.app, x, y);
+        let local_bounds = bounds.map(|b| UiRect {
+            x: b.x - ox,
+            y: b.y - oy,
+            w: b.w,
+            h: b.h,
+        });
         let _ = self.app.emit_to(
             "overlay",
             "ai-cursor-move",
             json!({
-                "x": x,
-                "y": y,
+                "x": lx,
+                "y": ly,
                 "label": label,
-                "target_bounds": bounds,
+                "target_bounds": local_bounds,
+                "monitor_index": monitor_idx,
+                "show_border": self.show_active_border,
             }),
         );
         let _ = self.app.emit_to(
@@ -355,12 +395,13 @@ impl DesktopExecutor {
     }
 
     fn pulse_click(&self, x: f64, y: f64, double_click: bool) {
+        let (lx, ly, _, _, _) = crate::move_overlay_to_monitor_for_point(&self.app, x, y);
         let _ = self.app.emit_to(
             "overlay",
             "ai-cursor-click",
             json!({
-                "x": x,
-                "y": y,
+                "x": lx,
+                "y": ly,
                 "button": "left",
                 "double_click": double_click,
             }),
@@ -1593,6 +1634,7 @@ if (procs.length === 0) {
         let lines = amount.clamp(1, 20);
         let delta = if dir == "up" { lines } else { -lines };
         let (ax, ay) = self.active_window_anchor(0.50, 0.52, 640.0, 420.0);
+        self.ensure_monitor_allowed(ax, ay)?;
         self.show_cursor(ax, ay, &format!("Scroll · {dir}"), None);
         macos_cg::scroll_vertical(ax, ay, delta);
         thread::sleep(Duration::from_millis(240));
@@ -1611,6 +1653,7 @@ if (procs.length === 0) {
         };
         let lines = amount.clamp(1, 20) as u32;
         let (ax, ay) = self.active_window_anchor(0.50, 0.52, 640.0, 420.0);
+        self.ensure_monitor_allowed(ax, ay)?;
         self.show_cursor(ax, ay, &format!("Scroll · {dir}"), None);
         self.win_adapter.scroll(None, scroll_dir, lines)?;
         thread::sleep(Duration::from_millis(220));
@@ -1639,6 +1682,11 @@ if (procs.length === 0) {
         // Pour un clic gauche sur un élément DOM déjà lu via Browser Bridge : clic DOM + curseur en arc
         if btn == "left" && self.last_tree_from_browser && self.browser.is_connected() {
             if let Some(elem_id) = id {
+                if let Some(cached) = self.last_nodes.iter().find(|n| n.id == elem_id) {
+                    let cx = cached.bounds.x + cached.bounds.w / 2.0;
+                    let cy = cached.bounds.y + cached.bounds.h / 2.0;
+                    self.ensure_monitor_allowed(cx, cy)?;
+                }
                 let res = self.browser.call("click", json!({ "id": elem_id }))?;
                 let clicked = res.get("clicked").and_then(Value::as_str).unwrap_or("élément");
                 if let Some(b) = res
@@ -1691,6 +1739,9 @@ if (procs.length === 0) {
             }
         };
 
+        let target_cx = node.bounds.x + node.bounds.w / 2.0;
+        let target_cy = node.bounds.y + node.bounds.h / 2.0;
+        self.ensure_monitor_allowed(target_cx, target_cy)?;
         let res = self.click_node_native(&node, btn, double_click)?;
 
         // Après un clic droit, un menu contextuel natif OS s'ouvre : forcer le prochain get_ui_tree
@@ -2053,6 +2104,8 @@ if (procs.length === 0) {
     ) -> Result<String, String> {
         let (sx, sy) = self.resolve_drag_point(from_x, from_y);
         let (ex, ey) = self.resolve_drag_point(to_x, to_y);
+        self.ensure_monitor_allowed(sx, sy)?;
+        self.ensure_monitor_allowed(ex, ey)?;
         self.show_cursor(sx, sy, &format!("3D Drag ({button})"), None);
         thread::sleep(Duration::from_millis(120));
         if self.is_stopped() {
@@ -2061,15 +2114,20 @@ if (procs.length === 0) {
 
         let app_clone = self.app.clone();
         let stop = self.stop_flag.clone();
+        let show_border = self.show_active_border;
         macos_cg::drag_mouse((sx, sy), (ex, ey), button, duration_ms, &stop, |cx, cy| {
+            let (lx, ly, _, _, monitor_idx) =
+                crate::move_overlay_to_monitor_for_point(&app_clone, cx, cy);
             let _ = app_clone.emit_to(
                 "overlay",
-                "cursor-move",
+                "ai-cursor-move",
                 json!({
-                    "x": cx,
-                    "y": cy,
+                    "x": lx,
+                    "y": ly,
                     "label": format!("3D Orbit ({button})"),
-                    "bounds": null
+                    "target_bounds": null,
+                    "monitor_index": monitor_idx,
+                    "show_border": show_border,
                 }),
             );
         })?;
@@ -2092,6 +2150,8 @@ if (procs.length === 0) {
         let (sx, sy) = self.resolve_drag_point(from_x, from_y);
         let (ex, ey) = self.resolve_drag_point(to_x, to_y);
         let scale = self.overlay_scale_factor();
+        self.ensure_monitor_allowed(sx / scale, sy / scale)?;
+        self.ensure_monitor_allowed(ex / scale, ey / scale)?;
         self.show_cursor(sx / scale, sy / scale, &format!("3D Drag ({button})"), None);
         thread::sleep(Duration::from_millis(120));
         if self.is_stopped() {
@@ -2100,15 +2160,20 @@ if (procs.length === 0) {
 
         let app_clone = self.app.clone();
         let stop = self.stop_flag.clone();
+        let show_border = self.show_active_border;
         win32_3d::drag_mouse((sx, sy), (ex, ey), button, duration_ms, &stop, |cx, cy| {
+            let (lx, ly, _, _, monitor_idx) =
+                crate::move_overlay_to_monitor_for_point(&app_clone, cx / scale, cy / scale);
             let _ = app_clone.emit_to(
                 "overlay",
-                "cursor-move",
+                "ai-cursor-move",
                 json!({
-                    "x": cx / scale,
-                    "y": cy / scale,
+                    "x": lx,
+                    "y": ly,
                     "label": format!("3D Orbit ({button})"),
-                    "bounds": null
+                    "target_bounds": null,
+                    "monitor_index": monitor_idx,
+                    "show_border": show_border,
                 }),
             );
         })?;
@@ -3066,6 +3131,34 @@ mod common_tests {
             assert!(windows_virtual_keycode(k).is_some(), "missing Windows vk for {k}");
         }
         assert!(macos_virtual_keycode("unknown_key_xyz").is_none());
+    }
+
+    #[test]
+    fn monitor_lookup_handles_multi_screen_and_negative_coords() {
+        let screens = vec![
+            crate::MonitorDto {
+                index: 1,
+                name: "Built-in".into(),
+                x: 0,
+                y: 0,
+                width: 1512,
+                height: 982,
+                scale_factor: 2.0,
+                is_primary: true,
+            },
+            crate::MonitorDto {
+                index: 2,
+                name: "External Left".into(),
+                x: -1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_factor: 1.0,
+                is_primary: false,
+            },
+        ];
+        assert_eq!(crate::find_monitor_for_point(&screens, 500.0, 400.0).unwrap().index, 1);
+        assert_eq!(crate::find_monitor_for_point(&screens, -800.0, 500.0).unwrap().index, 2);
     }
 
     #[test]

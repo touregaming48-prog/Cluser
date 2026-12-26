@@ -13,6 +13,8 @@ interface CursorMovePayload {
   y: number;
   label?: string | null;
   target_bounds?: RectPayload | null;
+  monitor_index?: number | null;
+  show_border?: boolean | null;
 }
 
 interface CursorClickPayload {
@@ -26,6 +28,8 @@ const cursorEl = document.querySelector<HTMLDivElement>("#ai-cursor")!;
 const labelEl = document.querySelector<HTMLSpanElement>("#cursor-label")!;
 const targetBoxEl = document.querySelector<HTMLDivElement>("#target-box")!;
 const rippleLayer = document.querySelector<HTMLDivElement>("#ripple-layer")!;
+const screenFrameEl = document.querySelector<HTMLDivElement>("#screen-frame")!;
+const screenBadgeTextEl = document.querySelector<HTMLSpanElement>("#screen-badge-text")!;
 
 let hasPosition = false;
 let currentX = window.innerWidth * 0.5;
@@ -118,8 +122,17 @@ function spawnRipple(x: number, y: number): void {
 
 async function initOverlay(): Promise<void> {
   await listen<CursorMovePayload>("ai-cursor-move", (event) => {
-    const { x, y, label, target_bounds } = event.payload;
+    const { x, y, label, target_bounds, monitor_index, show_border } = event.payload;
     animateCursorTo(x, y);
+
+    if (show_border !== false) {
+      screenBadgeTextEl.textContent = monitor_index
+        ? `Cluser AI · Screen ${monitor_index}`
+        : "Cluser AI";
+      screenFrameEl.classList.add("visible");
+    } else {
+      screenFrameEl.classList.remove("visible");
+    }
 
     if (label) {
       labelEl.textContent = label;
@@ -150,6 +163,7 @@ async function initOverlay(): Promise<void> {
     hasPosition = false;
     cursorEl.classList.add("hidden");
     targetBoxEl.classList.remove("visible");
+    screenFrameEl.classList.remove("visible");
   });
 }
 
