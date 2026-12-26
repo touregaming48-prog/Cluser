@@ -174,6 +174,21 @@ fn format_friendly_api_error(provider: &str, raw: &str) -> String {
     if provider.eq_ignore_ascii_case("ollama") && lower.contains("not found") {
         return "Ollama model not found locally. Download it with `ollama pull qwen2.5:7b` and retry.".to_string();
     }
+    if !provider.eq_ignore_ascii_case("ollama")
+        && (lower.contains("dns failed")
+            || lower.contains("resolve dns")
+            || lower.contains("nodename nor servname")
+            || lower.contains("failed to lookup address")
+            || lower.contains("network is unreachable")
+            || lower.contains("no route to host")
+            || lower.contains("connection failed")
+            || lower.contains("connection reset")
+            || lower.contains("erreur réseau")
+            || lower.contains("name or service not known")
+            || lower.contains("getaddrinfo"))
+    {
+        return "OFFLINE::You are currently offline".to_string();
+    }
     if lower.contains("timed out") || lower.contains("timeout") {
         return format!(
             "{provider} timed out. Check your internet connection or click Retry."
@@ -2214,6 +2229,12 @@ mod tests {
         assert!(format_friendly_api_error("Anthropic Claude", "401 invalid api key").contains("API key"));
         assert!(format_friendly_api_error("DeepSeek", "DeepSeek (402) : Insufficient Balance").contains("402"));
         assert!(format_friendly_api_error("Ollama", "connection refused").contains("ollama serve"));
+        let offline = format_friendly_api_error(
+            "Google Gemini",
+            "Erreur réseau Gemini API : https://generativelanguage.googleapis.com/v1beta: Dns Failed: nodename nor servname",
+        );
+        assert_eq!(offline, "OFFLINE::You are currently offline");
+        assert!(!offline.contains("https://"));
     }
 
     #[test]

@@ -1814,6 +1814,53 @@ body,
 }
 
 /* ───────── Composer + Model Selector Popover ───────── */
+.offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.offline-banner-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 500;
+}
+
+.offline-icon {
+  color: #e5484d;
+  flex-shrink: 0;
+}
+
+.offline-bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.offline-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.offline-sub {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
 .composer-wrap {
   position: relative;
   flex-shrink: 0;

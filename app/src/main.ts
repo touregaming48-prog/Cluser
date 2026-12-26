@@ -73,6 +73,7 @@ interface ChatMessage {
   traces?: Array<{ tool: string; tokens: number }>;
   isLive?: boolean;
   needsSetup?: boolean;
+  isOffline?: boolean;
   retryPrompt?: string;
 }
 
@@ -401,6 +402,7 @@ function saveAllowedMonitors(): void {
 let monitors: MonitorDto[] = [];
 let allowedMonitors: number[] = loadAllowedMonitors();
 let showActiveBorder: boolean = localStorage.getItem("noname_active_border") !== "0";
+let isOffline: boolean = typeof navigator !== "undefined" ? !navigator.onLine : false;
 
 interface McpBinaryInfo {
   found: boolean;
@@ -615,6 +617,7 @@ let runtimeInfo: AppStatus = {
 
 const ICONS = {
   brand: `<span class="cluser-brand-mask" role="img" aria-label="Cluser"></span>`,
+  cloudOff: `<svg class="offline-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22.61 16.95A5 5 0 0 0 18 10h-1.26a8 8 0 0 0-7.05-6M5 5a8 8 0 0 0 4 15h9a5 5 0 0 0 1.7-.3"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
   sidebarToggle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`,
   prompt: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
   activity: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
@@ -796,6 +799,28 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
   const dict = t();
   const hasKey = model.provider === "ollama" ? Boolean(apiKeys.ollama.trim()) : Boolean(apiKeys[model.provider].trim());
 
+  if (hasKey && model.provider !== "ollama" && (isOffline || !navigator.onLine)) {
+    isOffline = true;
+    messages = [
+      ...messages,
+      {
+        id: msgSeq++,
+        role: "assistant",
+        text: L(
+          "Vérifie ta connexion Internet ou bascule sur Ollama Local pour continuer hors ligne.",
+          "Check your internet connection or switch to Local Ollama to keep working offline."
+        ),
+        timestamp: Date.now(),
+        modelLabel: `${model.providerLabel} · ${L("Hors ligne", "Offline")}`,
+        isOffline: true,
+        retryPrompt: text,
+      },
+    ];
+    syncActiveConversation();
+    render();
+    return;
+  }
+
   if (hasKey) {
     sendingPrompt = true;
     workingStatusText = dict.prompt.workingDefault;
@@ -848,16 +873,37 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
       ];
       syncActiveConversation();
     } catch (err) {
+      const rawErr = String(err);
+      const lowErr = rawErr.toLowerCase();
+      const offlineErr =
+        rawErr.startsWith("OFFLINE::") ||
+        lowErr.includes("dns failed") ||
+        lowErr.includes("nodename nor servname") ||
+        lowErr.includes("failed to lookup address") ||
+        lowErr.includes("network is unreachable");
       messages = [
         ...messages,
-        {
-          id: msgSeq++,
-          role: "assistant",
-          text: String(err),
-          timestamp: Date.now(),
-          modelLabel: `${model.providerLabel} · Error`,
-          retryPrompt: text,
-        },
+        offlineErr
+          ? {
+              id: msgSeq++,
+              role: "assistant",
+              text: L(
+                "Vérifie ta connexion Internet ou bascule sur Ollama Local pour continuer hors ligne.",
+                "Check your internet connection or switch to Local Ollama to keep working offline."
+              ),
+              timestamp: Date.now(),
+              modelLabel: `${model.providerLabel} · ${L("Hors ligne", "Offline")}`,
+              isOffline: true,
+              retryPrompt: text,
+            }
+          : {
+              id: msgSeq++,
+              role: "assistant",
+              text: rawErr,
+              timestamp: Date.now(),
+              modelLabel: `${model.providerLabel} · Error`,
+              retryPrompt: text,
+            },
       ];
       syncActiveConversation();
     } finally {
@@ -1226,8 +1272,16 @@ function renderPromptPage(): string {
                 .map(
                   (msg) => `
               <div class="msg-row ${msg.role}">
-                <div class="msg-bubble">
-                  <div>${escapeHtml(msg.text)}</div>
+                <div class="msg-bubble ${msg.isOffline ? "offline-bubble" : ""}">
+                  ${
+                    msg.isOffline
+                      ? `<div class="offline-title-row">
+                          ${ICONS.cloudOff}
+                          <span>${L("Vous êtes actuellement hors ligne", "You are currently offline")}</span>
+                        </div>
+                        <div class="offline-sub">${escapeHtml(msg.text)}</div>`
+                      : `<div>${escapeHtml(msg.text)}</div>`
+                  }
                   ${
                     msg.needsSetup
                       ? `<div class="setup-inline-actions">
@@ -1297,6 +1351,17 @@ function renderPromptPage(): string {
       </div>
 
       <div class="composer-wrap">
+        ${
+          isOffline && model.provider !== "ollama"
+            ? `<div class="offline-banner">
+                <div class="offline-banner-left">
+                  ${ICONS.cloudOff}
+                  <span>${L("Vous êtes actuellement hors ligne", "You are currently offline")}</span>
+                </div>
+                <button class="text-btn" data-setup-action="use-ollama">${L("Utiliser Ollama Local", "Use Local Ollama")}</button>
+              </div>`
+            : ""
+        }
         ${renderModelPopover()}
         <div class="composer">
           <textarea
@@ -4056,6 +4121,16 @@ window.addEventListener("click", () => {
     openColorPicker = null;
     render();
   }
+});
+
+window.addEventListener("online", () => {
+  isOffline = false;
+  render();
+});
+
+window.addEventListener("offline", () => {
+  isOffline = true;
+  render();
 });
 
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
