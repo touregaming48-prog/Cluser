@@ -297,6 +297,18 @@ async fn list_open_windows() -> Result<Vec<OpenWindowDto>, String> {
 }
 
 fn resolve_extension_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    // En mode dev, toujours privilégier le dossier source extensions/browser-bridge
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
+            let dev_ext = repo_root.join("extensions").join("browser-bridge");
+            if dev_ext.is_dir() {
+                return Some(dev_ext);
+            }
+        }
+    }
+
     if let Ok(res_dir) = app.path().resource_dir() {
         for bundled in [
             res_dir.join("browser-bridge"),
@@ -307,6 +319,7 @@ fn resolve_extension_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
             }
         }
     }
+
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
         let dev_ext = repo_root.join("extensions").join("browser-bridge");
@@ -330,10 +343,14 @@ fn open_extension_folder(app: AppHandle) -> Result<String, String> {
         .ok_or_else(|| "Dossier extensions/browser-bridge introuvable.".to_string())?;
     let path_str = dir.to_string_lossy().to_string();
 
+    // Sélectionner le dossier browser-bridge lui-même (au lieu d'ouvrir ses fichiers .js)
+    // pour un glisser-déposer direct dans chrome://extensions
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg(&dir).status();
+    let status = std::process::Command::new("open").args(["-R"]).arg(&dir).status();
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("explorer").arg(&dir).status();
+    let status = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path_str))
+        .status();
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let status = std::process::Command::new("xdg-open").arg(&dir).status();
 
@@ -369,10 +386,14 @@ fn open_skills_folder() -> Result<String, String> {
     let _ = std::fs::create_dir_all(&dir);
     let path_str = dir.to_string_lossy().to_string();
 
+    // Sélectionner le dossier browser-bridge lui-même (au lieu d'ouvrir ses fichiers .js)
+    // pour un glisser-déposer direct dans chrome://extensions
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg(&dir).status();
+    let status = std::process::Command::new("open").args(["-R"]).arg(&dir).status();
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("explorer").arg(&dir).status();
+    let status = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path_str))
+        .status();
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let status = std::process::Command::new("xdg-open").arg(&dir).status();
 

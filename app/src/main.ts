@@ -2322,14 +2322,14 @@ function renderExtDetailModal(): string {
             }</span>
           </div>
           <div class="modal-detail">
-            <div><strong>Installation en 10 secondes :</strong></div>
-            <div style="color: var(--text-secondary);">1) Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong>.</div>
-            <div style="color: var(--text-secondary);">2) Clique sur <strong>Ouvrir le dossier</strong> ci-dessous puis glisse-dépose <code>browser-bridge</code> dans la page.</div>
+            <div><strong>Installation guidée (Chrome, Comet, Edge, Brave) :</strong></div>
+            <div style="color: var(--text-secondary);"><strong>1.</strong> Copie et ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong> en haut à droite.</div>
+            <div style="color: var(--text-secondary);"><strong>2.</strong> Clique sur <strong>Sélectionner le dossier</strong> ci-dessous puis glisse le dossier bleu <code>browser-bridge</code> directement dans la page Extensions.</div>
           </div>
           <div class="modal-actions">
             <button id="btn-close-ext-detail" class="btn">Fermer</button>
-            <button data-copy-ext-path class="btn">${copiedKey === "ext-path" ? "Copié !" : "Copier chemin"}</button>
-            <button data-open-ext-folder class="btn btn-primary">Ouvrir le dossier</button>
+            <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "Copier chrome://extensions"}</button>
+            <button data-open-ext-folder class="btn btn-primary">Sélectionner le dossier</button>
           </div>
         </div>
       </div>
@@ -2543,13 +2543,13 @@ function renderOnboardingModal(): string {
           }</span>
         </div>
         <div style="font-size:12px; color:var(--text-secondary); line-height:1.5;">
-          <strong>1.</strong> Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code> / <code>edge://extensions</code>) et active <strong>Mode développeur</strong>.<br/>
-          <strong>2.</strong> Clique <strong>Ouvrir le dossier</strong> ci-dessous puis glisse-dépose <code>browser-bridge</code> dans la page.<br/>
-          <strong>3.</strong> Reviens ici : le voyant passe au vert instantanément !
+          <strong>1.</strong> Colle <code>chrome://extensions</code> (ou <code>comet://extensions</code>) dans ton navigateur et active <strong>Mode développeur</strong> en haut à droite.<br/>
+          <strong>2.</strong> Clique <strong>Sélectionner le dossier</strong> ci-dessous puis glisse le dossier bleu <code>browser-bridge</code> directement dans cette page Extensions.<br/>
+          <strong>3.</strong> Reviens ici : le voyant passe au vert automatiquement !
         </div>
         <div class="actions-bar" style="margin-top:4px;">
-          <button data-open-ext-folder class="btn btn-primary">Ouvrir le dossier browser-bridge</button>
-          <button data-copy-ext-path class="btn">${copiedKey === "ext-path" ? "Copié !" : "Copier chemin"}</button>
+          <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "1. Copier chrome://extensions"}</button>
+          <button data-open-ext-folder class="btn btn-primary">2. Sélectionner le dossier</button>
         </div>
       </div>
     `;
@@ -3081,6 +3081,26 @@ function bindEvents(): void {
         showToast("Dossier browser-bridge ouvert — glisse-le dans chrome://extensions !");
       } catch (err) {
         showToast(String(err));
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-chrome-ext]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try {
+        await navigator.clipboard.writeText("chrome://extensions");
+        copiedKey = "chrome-ext";
+        showToast("chrome://extensions copié — colle-le dans la barre d'adresse de ton navigateur !");
+        render();
+        setTimeout(() => {
+          if (copiedKey === "chrome-ext") {
+            copiedKey = null;
+            render();
+          }
+        }, 1800);
+      } catch {
+        showToast("Ouvre chrome://extensions dans ton navigateur");
       }
     });
   });
