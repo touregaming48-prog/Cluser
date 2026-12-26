@@ -595,7 +595,7 @@ fn build_system_instruction(
     let skills_block = match_skills_for_prompt(&skill_query, disabled_extensions);
     let tab_block = match active_tab_ctx {
         Some(tab) => format!(
-            "\nONGLET NAVIGATEUR ACTUELLEMENT OUVERT : {tab}\nRÈGLE 0 (CONTEXTE DE LA PAGE OUVERTE) : Tiens TOUJOURS compte de l'onglet déjà ouvert ci-dessus ! Si l'utilisateur est DÉJÀ sur Google Maps, Google Earth, Three.js, YouTube, Amazon ou Wikipédia et demande de glisser, déplacer la carte, zoomer, chercher un lieu ou continuer une action, RESTE sur cette page (ne quitte PAS le site avec `open_search(site=\"google\")` !). Utilise directement `drag_mouse(...)` pour glisser/orbiter sur la carte ou scène 3D, `scroll(...)` pour zoomer, `get_ui_tree(filter=\"input\")` + `type_text` pour utiliser la barre de recherche du site déjà ouvert, ou `inspect_canvas()` pour voir la carte/scène 3D."
+            "\nONGLET NAVIGATEUR ACTUELLEMENT OUVERT : {tab}\nRÈGLE 0 (CONTEXTE DE LA PAGE OUVERTE) : Tiens TOUJOURS compte de l'onglet déjà ouvert ci-dessus ! Si l'utilisateur est DÉJÀ sur Google Maps, Google Earth, Three.js, YouTube, Amazon ou Wikipédia et demande de glisser, déplacer la carte, zoomer, chercher un lieu ou continuer une action, RESTE sur cette page (ne quitte PAS le site avec `open_search(site=\"google\")` !).\n- Sur une CARTE ou SCÈNE 3D (Google Maps, Google Earth, Three.js, Sketchfab, etc.) : appelle TOUJOURS `inspect_canvas()` AVANT de prétendre voir un lieu ou une direction ! Pour glisser la carte vers l'EST (à droite) → glisse la souris vers la GAUCHE (`from_x=0.75, to_x=0.25`) ; vers l'OUEST → glisse vers la DROITE (`from_x=0.25, to_x=0.75`) ; vers le NORD → glisse vers le BAS (`from_y=0.25, to_y=0.75`) ; vers le SUD → glisse vers le HAUT (`from_y=0.75, to_y=0.25`). Si la ville demandée est loin et la carte trop zoomée, dézoome d'abord (`scroll(direction=\"down\", amount=10)`) pour la voir sur `inspect_canvas()` puis glisse dessus — OU utilise la barre de recherche de la carte si demandé. Ne dis JAMAIS que la carte est centrée sur une ville si tu ne l'as pas réellement vérifié via `inspect_canvas()` !"
         ),
         None => String::new(),
     };
@@ -893,6 +893,23 @@ fn maybe_run_final_verification(
         "INFO",
         "Vérification finale bornée (1× max) avant clôture...",
     );
+
+    let last_canvas_action_idx = traces
+        .iter()
+        .rposition(|t| t.tool == "drag_mouse" || t.tool == "hold_key");
+    let last_inspect_idx = traces.iter().rposition(|t| t.tool == "inspect_canvas");
+    let needs_visual_check = match (last_canvas_action_idx, last_inspect_idx) {
+        (Some(act_i), Some(ins_i)) => act_i > ins_i,
+        (Some(_), None) => true,
+        _ => false,
+    };
+
+    if needs_visual_check {
+        return Some(format!(
+            "[VÉRIFICATION VISUELLE OBLIGATOIRE — 1 SEULE VÉRIF]\nDemande initiale : \"{}\"\nTu viens de déplacer une carte ou une scène 3D (`drag_mouse` / `hold_key`) SANS regarder le résultat visuel.\nAppelle `inspect_canvas()` UNE fois maintenant pour vérifier ce qui est RÉELLEMENT affiché à l'écran :\n- Si le lieu/l'angle demandé est bien visible → confirme honnêtement en 1 phrase.\n- Si la carte est encore trop zoomée ou pas encore sur le lieu demandé → dézoome (`scroll(down, 10)`) ou ajuste avec 1–2 actions sûres puis conclus honnêtement (ne mens JAMAIS sur ce qui est affiché !).",
+            user_prompt
+        ));
+    }
 
     let used_browser_tool = traces.iter().any(|t| {
         matches!(

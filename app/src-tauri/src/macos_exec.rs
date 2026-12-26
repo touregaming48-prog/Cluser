@@ -2807,7 +2807,25 @@ mod macos_cg {
                 CGEventPost(CG_HID_EVENT_TAP, mv);
                 CFRelease(mv);
             }
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(24));
+
+            // On macOS multi-monitor setups, if the target window (e.g. Chrome/Comet on Screen 2)
+            // is unfocused because Cluser on Screen 1 was frontmost, macOS can swallow the first
+            // drag gesture just to activate the window. A quick focus tap ensures the real drag lands!
+            if button == "left" {
+                let focus_down = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_DOWN, start_pt, CG_MOUSE_BUTTON_LEFT);
+                let focus_up = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_UP, start_pt, CG_MOUSE_BUTTON_LEFT);
+                if !focus_down.is_null() {
+                    CGEventPost(CG_HID_EVENT_TAP, focus_down);
+                    CFRelease(focus_down);
+                }
+                thread::sleep(Duration::from_millis(16));
+                if !focus_up.is_null() {
+                    CGEventPost(CG_HID_EVENT_TAP, focus_up);
+                    CFRelease(focus_up);
+                }
+                thread::sleep(Duration::from_millis(95));
+            }
 
             let down = CGEventCreateMouseEvent(std::ptr::null(), ev_down, start_pt, cg_btn);
             if !down.is_null() {

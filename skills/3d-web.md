@@ -22,4 +22,8 @@ Works on **ANY** interactive 3D, WebGL, `<canvas>`, Flutter Web, Unity WebGL, or
    - **PAN sideways/vertically** → use `button="right"`.
 4) **Walk / Drive / Fly**: click the canvas center first (`click_element(x=0.5, y=0.5)`) to ensure keyboard focus, then use `hold_key(key="w"|"a"|"s"|"d"|"up"|"down"|"left"|"right"|"space"|"shift", duration_ms=700)`.
 5) **Zoom in / out**: use `scroll(direction="up", amount=6)` to zoom in or `scroll(direction="down", amount=6)` to zoom out.
-6) **Closed-loop verification**: after 1–2 actions, call `inspect_canvas()` once to visually verify the result; if the camera angle or target is off, adjust with a corrective drag/click.
+6) **2D/3D Maps (Google Maps, Mapbox, OpenStreetMap, Apple Maps web)**:
+   - Call `inspect_canvas()` FIRST to see what area and zoom scale are currently shown.
+   - Map panning direction is the OPPOSITE of mouse drag: to move the map **EAST/right** → drag **LEFT** (`from_x=0.75, to_x=0.25`); to move **WEST/left** → drag **RIGHT** (`from_x=0.25, to_x=0.75`); to move **NORTH/up** → drag **DOWN** (`from_y=0.25, to_y=0.75`); to move **SOUTH/down** → drag **UP** (`from_y=0.75, to_y=0.25`).
+   - If the requested city is far away and the map is zoomed way in (e.g. `200 m`), zoom out (`scroll(direction="down", amount=10)`) until you see the city in `inspect_canvas()`, then drag smoothly onto it and zoom back in!
+7) **Closed-loop verification**: after dragging/moving, ALWAYS call `inspect_canvas()` once to visually verify the result; NEVER claim you reached a city/angle unless you actually see it in `inspect_canvas()`!
