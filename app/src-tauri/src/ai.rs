@@ -440,6 +440,19 @@ fn canonical_tools() -> Vec<CanonicalTool> {
                 }
             }),
         },
+        CanonicalTool {
+            name: "clipboard",
+            description: "Native OS copy, cut, paste, select-all+copy, read, or write clipboard (automatically uses Cmd on macOS and Ctrl on Windows, with secret redaction). Prefer clipboard(action=\"paste\", text=\"...\") for inserting long multi-line paragraphs or code cleanly and instantly.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "One of: \"copy\", \"cut\", \"paste\", \"select_all_copy\", \"read\", \"write\"." },
+                    "text": { "type": "string", "description": "Optional text to write (for action=\"write\") or write-and-paste immediately (for action=\"paste\")." },
+                    "id": { "type": "integer", "description": "Optional UI element ID to focus/click before running the clipboard action." }
+                },
+                "required": ["action"]
+            }),
+        },
     ]
 }
 
@@ -777,6 +790,7 @@ fn has_mutating_trace(traces: &[ExecutedTrace]) -> bool {
                 | "browser_media"
                 | "drag_mouse"
                 | "hold_key"
+                | "clipboard"
         )
     })
 }
@@ -2085,7 +2099,7 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 20);
+        assert_eq!(count, 21);
 
         let gemini = gemini_tool_declarations();
         let g_decls = gemini[0]["functionDeclarations"].as_array().unwrap();

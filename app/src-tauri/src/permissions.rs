@@ -91,6 +91,7 @@ impl PermissionGate {
             | "scroll"
             | "drag_mouse"
             | "hold_key"
+            | "clipboard"
             | "browser_switch_tab"
             | "browser_history"
             | "browser_media" => "mouse_keyboard",

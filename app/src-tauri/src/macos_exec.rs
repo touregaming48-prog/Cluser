@@ -65,6 +65,34 @@ fn is_sensitive_field_label(label: &str) -> bool {
     PATTERNS.iter().any(|p| lower.contains(p))
 }
 
+fn looks_like_clipboard_secret(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let prefixes = [
+        "sk-",
+        "sk_live_",
+        "sk_test_",
+        "AIza",
+        "ghp_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "-----BEGIN ",
+    ];
+    if prefixes.iter().any(|p| t.contains(p)) {
+        return true;
+    }
+    let digits_only: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+    let non_card_chars = t
+        .chars()
+        .filter(|c| !c.is_ascii_digit() && *c != ' ' && *c != '-')
+        .count();
+    (15..=16).contains(&digits_only.len()) && non_card_chars == 0
+}
+
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     for b in input.as_bytes() {
@@ -209,6 +237,10 @@ impl DesktopExecutor {
                 args.get("duration_ms").and_then(Value::as_u64).unwrap_or(500)
             ),
             "inspect_canvas" => "Inspect 3D/WebGL viewport frame (<=640px)".to_string(),
+            "clipboard" => format!(
+                "Clipboard ({})",
+                args.get("action").and_then(Value::as_str).unwrap_or("copy")
+            ),
             "manage_desktop" => format!(
                 "Gérer le bureau virtuel ({})",
                 args.get("action").and_then(Value::as_str).unwrap_or("?")
@@ -525,6 +557,15 @@ impl DesktopExecutor {
                     .unwrap_or(640)
                     .clamp(240, 640) as u32;
                 self.inspect_canvas(max_dim)
+            }
+            "clipboard" => {
+                let action = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing parameter: action".to_string())?;
+                let text = args.get("text").and_then(Value::as_str);
+                let id = args.get("id").and_then(Value::as_u64).map(|v| v as u32);
+                self.clipboard(action, text, id)
             }
             "manage_desktop" => {
                 let action = args
@@ -2096,10 +2137,199 @@ if (procs.length === 0) {
         Err("hold_key is not supported on this OS".into())
     }
 
+    fn clipboard(&mut self, action: &str, text: Option<&str>, id: Option<u32>) -> Result<String, String> {
+        let act = action.trim().to_lowercase();
+
+        if let Some(target_id) = id {
+            if let Some(cached) = self.last_nodes.iter().find(|n| n.id == target_id) {
+                if is_sensitive_field_label(&cached.name) {
+                    return Err(format!(
+                        "Cluser Security: clipboard action blocked on sensitive field \"{}\".",
+                        cached.name
+                    ));
+                }
+            }
+            let _ = self.click_element(Some(target_id), None, None, "left", false)?;
+            thread::sleep(Duration::from_millis(80));
+        }
+
+        let mod_key = if cfg!(target_os = "macos") {
+            "command"
+        } else {
+            "Ctrl"
+        };
+
+        let (ax, ay) = self.active_window_anchor(0.50, 0.34, 500.0, 260.0);
+        self.show_cursor(ax, ay, &format!("Clipboard · {act}"), None);
+
+        match act.as_str() {
+            "copy" => {
+                self.press_hotkey(&[mod_key.to_string(), "c".to_string()])?;
+                thread::sleep(Duration::from_millis(120));
+                let clip = os_clipboard_read().unwrap_or_default();
+                if looks_like_clipboard_secret(&clip) {
+                    return Ok("Copied selection to clipboard ([REDACTED: sensitive secret detected]).".into());
+                }
+                let preview: String = clip.chars().take(600).collect();
+                if preview.is_empty() {
+                    Ok("Copy shortcut sent (clipboard is empty or non-text).".into())
+                } else {
+                    Ok(format!("Copied to clipboard ({} chars): \"{preview}\"", clip.chars().count()))
+                }
+            }
+            "cut" => {
+                self.press_hotkey(&[mod_key.to_string(), "x".to_string()])?;
+                thread::sleep(Duration::from_millis(120));
+                let clip = os_clipboard_read().unwrap_or_default();
+                if looks_like_clipboard_secret(&clip) {
+                    return Ok("Cut selection to clipboard ([REDACTED: sensitive secret detected]).".into());
+                }
+                let preview: String = clip.chars().take(600).collect();
+                if preview.is_empty() {
+                    Ok("Cut shortcut sent (clipboard is empty or non-text).".into())
+                } else {
+                    Ok(format!("Cut to clipboard ({} chars): \"{preview}\"", clip.chars().count()))
+                }
+            }
+            "select_all_copy" => {
+                self.press_hotkey(&[mod_key.to_string(), "a".to_string()])?;
+                thread::sleep(Duration::from_millis(90));
+                self.press_hotkey(&[mod_key.to_string(), "c".to_string()])?;
+                thread::sleep(Duration::from_millis(130));
+                let clip = os_clipboard_read().unwrap_or_default();
+                if looks_like_clipboard_secret(&clip) {
+                    return Ok("Selected all & copied ([REDACTED: sensitive secret detected]).".into());
+                }
+                let preview: String = clip.chars().take(1200).collect();
+                Ok(format!(
+                    "Selected all & copied ({} chars): \"{preview}\"",
+                    clip.chars().count()
+                ))
+            }
+            "paste" => {
+                if let Some(raw_text) = text {
+                    let clean = normalize_typed_text(raw_text);
+                    os_clipboard_write(&clean)?;
+                    thread::sleep(Duration::from_millis(60));
+                }
+                self.press_hotkey(&[mod_key.to_string(), "v".to_string()])?;
+                thread::sleep(Duration::from_millis(120));
+                if let Some(raw_text) = text {
+                    Ok(format!("Wrote & pasted {} chars via OS clipboard.", raw_text.chars().count()))
+                } else {
+                    Ok("Pasted current OS clipboard contents.".into())
+                }
+            }
+            "read" => {
+                let clip = os_clipboard_read()?;
+                if looks_like_clipboard_secret(&clip) {
+                    return Ok("Clipboard content: [REDACTED: sensitive secret detected].".into());
+                }
+                let preview: String = clip.chars().take(1500).collect();
+                Ok(format!("Clipboard ({} chars): \"{preview}\"", clip.chars().count()))
+            }
+            "write" => {
+                let raw = text.ok_or_else(|| "Missing parameter: text for clipboard(action=\"write\")".to_string())?;
+                let clean = normalize_typed_text(raw);
+                os_clipboard_write(&clean)?;
+                Ok(format!("Wrote {} chars to OS clipboard.", clean.chars().count()))
+            }
+            other => Err(format!(
+                "Unknown clipboard action \"{other}\". Use one of: copy, cut, paste, select_all_copy, read, write."
+            )),
+        }
+    }
+
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn press_hotkey(&mut self, _keys: &[String]) -> Result<String, String> {
         Err("press_hotkey non supporté sur cet OS".into())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn os_clipboard_read() -> Result<String, String> {
+    let out = std::process::Command::new("pbpaste")
+        .env("LANG", "en_US.UTF-8")
+        .output()
+        .map_err(|e| format!("Failed to run pbpaste: {e}"))?;
+    if !out.status.success() {
+        return Err("pbpaste failed".into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn os_clipboard_write(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("pbcopy")
+        .env("LANG", "en_US.UTF-8")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn pbcopy: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("Failed to write to pbcopy: {e}"))?;
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for pbcopy: {e}"))?;
+    if !status.success() {
+        return Err("pbcopy failed".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn os_clipboard_read() -> Result<String, String> {
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
+        .output()
+        .map_err(|e| format!("Failed to read Windows clipboard: {e}"))?;
+    if !out.status.success() {
+        return Err("Get-Clipboard failed".into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn os_clipboard_write(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "$input | Out-String -Stream | Set-Clipboard",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn Windows Set-Clipboard: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("Failed to write to Windows clipboard: {e}"))?;
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for Set-Clipboard: {e}"))?;
+    if !status.success() {
+        return Err("Set-Clipboard failed".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_clipboard_read() -> Result<String, String> {
+    Err("Clipboard read not supported on this OS".into())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_clipboard_write(_text: &str) -> Result<(), String> {
+    Err("Clipboard write not supported on this OS".into())
 }
 
 fn macos_virtual_keycode(key: &str) -> Option<u16> {
@@ -2790,9 +3020,19 @@ mod win32_3d {
 #[cfg(test)]
 mod common_tests {
     use super::{
-        is_dangerous_click_label, is_sensitive_field_label, macos_virtual_keycode,
-        normalize_typed_text, windows_virtual_keycode,
+        is_dangerous_click_label, is_sensitive_field_label, looks_like_clipboard_secret,
+        macos_virtual_keycode, normalize_typed_text, windows_virtual_keycode,
     };
+
+    #[test]
+    fn clipboard_secret_detector_redacts_keys_and_cards() {
+        assert!(looks_like_clipboard_secret("sk-proj-1234567890abcdef"));
+        assert!(looks_like_clipboard_secret("AIzaSyD1234567890"));
+        assert!(looks_like_clipboard_secret("4111 2222 3333 4444"));
+        assert!(looks_like_clipboard_secret("-----BEGIN RSA PRIVATE KEY-----\nabc"));
+        assert!(!looks_like_clipboard_secret("Alan Turing was a pioneer of computer science."));
+        assert!(!looks_like_clipboard_secret("Order #12345 shipped today"));
+    }
 
     #[test]
     fn key_mappings_cover_3d_navigation_keys() {
