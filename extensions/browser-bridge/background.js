@@ -121,11 +121,43 @@ async function handleCommand(cmd) {
       return { req_id, ok: true, result: { message: "Page précédente chargée." } };
     }
 
+    if (action === "active_tab_info") {
+      const tab = await getActiveTab();
+      return {
+        req_id,
+        ok: true,
+        result: {
+          title: (tab?.title || "").slice(0, 90),
+          url: (tab?.url || "").slice(0, 220),
+          window_id: tab?.windowId || null,
+        },
+      };
+    }
+
+    if (action === "focus_tab") {
+      const tab = await getActiveTab();
+      if (tab && tab.windowId) {
+        try {
+          await chrome.windows.update(tab.windowId, { focused: true });
+        } catch {
+          // ignore if browser disallows focus stealing
+        }
+      }
+      return { req_id, ok: true, result: { focused: Boolean(tab?.windowId) } };
+    }
+
     if (action === "capture_canvas") {
       const tab = await getActiveTab();
       if (!tab || !tab.id) throw new Error("No active browser tab detected.");
       if (!tab.url || !(tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
         throw new Error("Active tab is not a web page (http/https).");
+      }
+      try {
+        if (tab.windowId) {
+          await chrome.windows.update(tab.windowId, { focused: true });
+        }
+      } catch {
+        // ignore
       }
       const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
         format: "jpeg",

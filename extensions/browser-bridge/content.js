@@ -347,6 +347,12 @@
       url: location.href,
       title: cleanText(document.title, 80),
       cookie_banner: detectCookieBanner(),
+      viewport_bounds: toScreenBounds({
+        left: 0,
+        top: 0,
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }),
       canvas3d: canvasInfo,
       nodes,
     };
@@ -517,6 +523,12 @@
       url: location.href,
       title: cleanText(document.title, 80),
       cookie_banner: detectCookieBanner(),
+      viewport_bounds: toScreenBounds({
+        left: 0,
+        top: 0,
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }),
       canvas3d: canvasInfo,
       summary,
       items,

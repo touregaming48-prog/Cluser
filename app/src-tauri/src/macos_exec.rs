@@ -640,6 +640,13 @@ impl DesktopExecutor {
             );
         }
         let res = self.browser.call("extract", json!({}))?;
+        if let Some(vp) = res
+            .get("viewport_bounds")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<UiRect>(v).ok())
+        {
+            self.last_viewport_bounds = Some(vp);
+        }
         let kind = res.get("kind").and_then(Value::as_str).unwrap_or("web");
         let title = res.get("title").and_then(Value::as_str).unwrap_or("Page web");
         let (ax, ay) = self.active_window_anchor(0.46, 0.34, 480.0, 260.0);
@@ -1231,6 +1238,13 @@ impl DesktopExecutor {
         // on lit le vrai DOM en ~5 ms !
         if self.prefer_browser_dom && self.browser.is_connected() {
             if let Ok(res) = self.browser.call("snapshot", json!({ "filter": filter.unwrap_or("") })) {
+                if let Some(vp) = res
+                    .get("viewport_bounds")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<UiRect>(v).ok())
+                {
+                    self.last_viewport_bounds = Some(vp);
+                }
                 let title = res.get("title").and_then(Value::as_str).unwrap_or("Page web");
                 let url = res.get("url").and_then(Value::as_str).unwrap_or("");
                 let nodes: Vec<CachedNode> = res
@@ -2092,6 +2106,24 @@ if (procs.length === 0) {
         ))
     }
 
+    fn ensure_browser_focused_for_canvas(&mut self) {
+        if self.prefer_browser_dom && self.browser.is_connected() {
+            let _ = self.browser.call("focus_tab", json!({}));
+            if self.last_viewport_bounds.is_none() {
+                if let Ok(res) = self.browser.call("snapshot", json!({ "filter": "" })) {
+                    if let Some(vp) = res
+                        .get("viewport_bounds")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value::<UiRect>(v).ok())
+                    {
+                        self.last_viewport_bounds = Some(vp);
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(120));
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn drag_mouse(
         &mut self,
@@ -2102,6 +2134,7 @@ if (procs.length === 0) {
         button: &str,
         duration_ms: u64,
     ) -> Result<String, String> {
+        self.ensure_browser_focused_for_canvas();
         let (sx, sy) = self.resolve_drag_point(from_x, from_y);
         let (ex, ey) = self.resolve_drag_point(to_x, to_y);
         self.ensure_monitor_allowed(sx, sy)?;
@@ -2147,6 +2180,7 @@ if (procs.length === 0) {
         button: &str,
         duration_ms: u64,
     ) -> Result<String, String> {
+        self.ensure_browser_focused_for_canvas();
         let (sx, sy) = self.resolve_drag_point(from_x, from_y);
         let (ex, ey) = self.resolve_drag_point(to_x, to_y);
         let scale = self.overlay_scale_factor();
@@ -2198,6 +2232,7 @@ if (procs.length === 0) {
 
     #[cfg(target_os = "macos")]
     fn hold_key(&mut self, key: &str, duration_ms: u64) -> Result<String, String> {
+        self.ensure_browser_focused_for_canvas();
         let vk = macos_virtual_keycode(key)
             .ok_or_else(|| format!("Unsupported key for hold_key: \"{key}\""))?;
         let (ax, ay) = self.resolve_drag_point(0.5, 0.5);
@@ -2208,6 +2243,7 @@ if (procs.length === 0) {
 
     #[cfg(target_os = "windows")]
     fn hold_key(&mut self, key: &str, duration_ms: u64) -> Result<String, String> {
+        self.ensure_browser_focused_for_canvas();
         let vk = windows_virtual_keycode(key)
             .ok_or_else(|| format!("Unsupported key for hold_key: \"{key}\""))?;
         let (ax, ay) = self.resolve_drag_point(0.5, 0.5);

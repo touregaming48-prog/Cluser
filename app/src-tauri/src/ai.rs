@@ -563,10 +563,24 @@ fn openai_tool_declarations() -> Value {
     Value::Array(decls)
 }
 
+fn fetch_active_tab_context(browser: &BrowserBridge) -> Option<String> {
+    if !browser.is_connected() {
+        return None;
+    }
+    let res = browser.call("active_tab_info", json!({})).ok()?;
+    let title = res.get("title").and_then(Value::as_str).unwrap_or("").trim();
+    let url = res.get("url").and_then(Value::as_str).unwrap_or("").trim();
+    if title.is_empty() && url.is_empty() {
+        return None;
+    }
+    Some(format!("\"{title}\" ({url})"))
+}
+
 fn build_system_instruction(
     base_prompt: &str,
     user_prompt: &str,
     bridge_live: bool,
+    active_tab_ctx: Option<&str>,
     disabled_extensions: &[String],
 ) -> String {
     let os_hint = if cfg!(target_os = "windows") {
@@ -574,12 +588,23 @@ fn build_system_instruction(
     } else {
         "OS actuel : macOS (raccourcis command ; respecte TOUJOURS l'application exacte demandée par l'utilisateur — ex. Word => \"Microsoft Word\", ne la remplace JAMAIS par TextEdit ! Autres apps : Finder, TextEdit, Notes, Safari, Calculator ; Spaces via manage_desktop)."
     };
-    let skills_block = match_skills_for_prompt(user_prompt, disabled_extensions);
+    let skill_query = match active_tab_ctx {
+        Some(tab) => format!("{user_prompt} {tab}"),
+        None => user_prompt.to_string(),
+    };
+    let skills_block = match_skills_for_prompt(&skill_query, disabled_extensions);
+    let tab_block = match active_tab_ctx {
+        Some(tab) => format!(
+            "\nONGLET NAVIGATEUR ACTUELLEMENT OUVERT : {tab}\nRÈGLE 0 (CONTEXTE DE LA PAGE OUVERTE) : Tiens TOUJOURS compte de l'onglet déjà ouvert ci-dessus ! Si l'utilisateur est DÉJÀ sur Google Maps, Google Earth, Three.js, YouTube, Amazon ou Wikipédia et demande de glisser, déplacer la carte, zoomer, chercher un lieu ou continuer une action, RESTE sur cette page (ne quitte PAS le site avec `open_search(site=\"google\")` !). Utilise directement `drag_mouse(...)` pour glisser/orbiter sur la carte ou scène 3D, `scroll(...)` pour zoomer, `get_ui_tree(filter=\"input\")` + `type_text` pour utiliser la barre de recherche du site déjà ouvert, ou `inspect_canvas()` pour voir la carte/scène 3D."
+        ),
+        None => String::new(),
+    };
 
     format!(
-        "{}\n\n{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n4) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n5) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.{}",
+        "{}\n\n{}{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub quand tu n'es PAS déjà sur le bon site, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n4) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n5) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.{}",
         base_prompt,
         os_hint,
+        tab_block,
         if bridge_live {
             "CONNECTÉE (DOM 5 ms actif — utilise browser_extract / get_ui_tree + click_element)"
         } else {
@@ -1096,10 +1121,12 @@ fn call_gemini_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = gemini_tool_declarations();
     let bridge_live = browser.is_connected();
+    let active_tab_ctx = fetch_active_tab_context(&browser);
     let system_instruction = build_system_instruction(
         &req.system_prompt,
         &req.prompt,
         bridge_live,
+        active_tab_ctx.as_deref(),
         &req.disabled_extensions,
     );
     let mut executor = DesktopExecutor::new(
@@ -1339,10 +1366,12 @@ fn call_claude_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = claude_tool_declarations();
     let bridge_live = browser.is_connected();
+    let active_tab_ctx = fetch_active_tab_context(&browser);
     let system_instruction = build_system_instruction(
         &req.system_prompt,
         &req.prompt,
         bridge_live,
+        active_tab_ctx.as_deref(),
         &req.disabled_extensions,
     );
     let mut executor = DesktopExecutor::new(
@@ -1598,10 +1627,12 @@ fn call_openai_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = openai_tool_declarations();
     let bridge_live = browser.is_connected();
+    let active_tab_ctx = fetch_active_tab_context(&browser);
     let system_instruction = build_system_instruction(
         &req.system_prompt,
         &req.prompt,
         bridge_live,
+        active_tab_ctx.as_deref(),
         &req.disabled_extensions,
     );
     let mut executor = DesktopExecutor::new(
@@ -1892,10 +1923,12 @@ fn call_ollama_agent_loop(
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = openai_tool_declarations();
     let bridge_live = browser.is_connected();
+    let active_tab_ctx = fetch_active_tab_context(&browser);
     let system_instruction = build_system_instruction(
         &req.system_prompt,
         &req.prompt,
         bridge_live,
+        active_tab_ctx.as_deref(),
         &req.disabled_extensions,
     );
     let mut executor = DesktopExecutor::new(
