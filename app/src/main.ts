@@ -299,7 +299,34 @@ let demoRunning = false;
 let sendingPrompt = false;
 let workingStatusText = "";
 let liveWorkingTraces: Array<{ tool: string; tokens: number }> = [];
+const CHROME_WEB_STORE_URL = "";
+
+function looksLikeWebPrompt(text: string): boolean {
+  const lower = text.toLowerCase();
+  return [
+    "youtube",
+    "wikipedia",
+    "wikipédia",
+    "amazon",
+    "google",
+    "github",
+    "http://",
+    "https://",
+    "www.",
+    "navigateur",
+    "chrome",
+    "comet",
+    "edge",
+    "vidéo",
+    "video",
+    "panier",
+    "va sur ",
+    "site ",
+  ].some((kw) => lower.includes(kw));
+}
+
 let setupCardDismissed = localStorage.getItem("noname_setup_card_dismissed") === "1";
+let pendingWebExtOffer: { promptText: string; proceed: () => void } | null = null;
 let copiedKey: string | null = null;
 let toastMessage: string | null = null;
 let onboardingStep: number | null = onboardingDone ? null : 1;
@@ -834,20 +861,35 @@ function submitPrompt(rawText: string): void {
     void executePromptWithModel(text, model);
   };
 
-  if (controlMode === "supervised" && policies.mouse_keyboard === "ask") {
-    pendingPromptCallback = runAction;
-    pendingPermission = {
-      type: "permission_request",
-      request_id: `local-${now}`,
-      scope: "mouse_keyboard",
-      tool_name: "click_element / type_text",
-      description: text,
+  const launchOrAskPermission = () => {
+    if (controlMode === "supervised" && policies.mouse_keyboard === "ask") {
+      pendingPromptCallback = runAction;
+      pendingPermission = {
+        type: "permission_request",
+        request_id: `local-${now}`,
+        scope: "mouse_keyboard",
+        tool_name: "click_element / type_text",
+        description: text,
+      };
+      render();
+      return;
+    }
+    runAction();
+  };
+
+  // Proposition intelligente lors de la 1re requête Web si l'extension navigateur n'est pas encore connectée
+  const hasAiReady = isProviderConfigured(model.provider);
+  const webOfferSeen = localStorage.getItem("noname_web_ext_offer_seen_v1") === "1";
+  if (hasAiReady && !runtimeInfo.browser_connected && !webOfferSeen && looksLikeWebPrompt(text)) {
+    pendingWebExtOffer = {
+      promptText: text,
+      proceed: launchOrAskPermission,
     };
     render();
     return;
   }
 
-  runAction();
+  launchOrAskPermission();
 }
 
 function cliSnippets(): Array<{ key: string; title: string; code: string }> {
@@ -2328,8 +2370,12 @@ function renderExtDetailModal(): string {
           </div>
           <div class="modal-actions">
             <button id="btn-close-ext-detail" class="btn">Fermer</button>
-            <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "Copier chrome://extensions"}</button>
-            <button data-open-ext-folder class="btn btn-primary">Sélectionner le dossier</button>
+            ${
+              CHROME_WEB_STORE_URL
+                ? `<a class="btn btn-primary" href="${CHROME_WEB_STORE_URL}" target="_blank" rel="noreferrer">Installer (Chrome Web Store)</a>`
+                : `<button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "Copier chrome://extensions"}</button>
+                   <button data-open-ext-folder class="btn btn-primary">Sélectionner le dossier</button>`
+            }
           </div>
         </div>
       </div>
@@ -2426,6 +2472,55 @@ function renderSettingsPage(): string {
 
     <div class="settings-stack">
       ${subContent}
+    </div>
+  `;
+}
+
+function renderWebExtOfferModal(): string {
+  if (!pendingWebExtOffer) return "";
+  const icon = getExtensionIconMeta("browser-bridge");
+  const connected = runtimeInfo.browser_connected;
+  return `
+    <div class="modal-backdrop" id="web-ext-offer-backdrop">
+      <div class="modal-sheet ext-modal-sheet">
+        <div class="ext-detail-head">
+          <div class="ext-tile-icon" style="background: ${icon.bg}; color: ${icon.color};">${icon.svg}</div>
+          <div style="flex: 1; min-width: 0;">
+            <div class="modal-title">Accélérer tes requêtes Web ?</div>
+            <div class="toggle-desc" style="margin-top: 2px;">Cluser Browser Bridge · Chrome / Comet / Edge / Brave</div>
+          </div>
+          <span class="${connected ? "badge-ok" : "nav-badge"}">${connected ? "Connectée ✓" : "DOM 5 ms"}</span>
+        </div>
+        <p class="modal-sub">
+          Cette demande utilise ton navigateur. Avec l'extension <strong>Cluser Browser Bridge</strong>, Cluser lit la page en <strong>5 ms</strong> et consomme <strong>40× moins de tokens</strong> (100 % local, paiements bloqués).
+        </p>
+        ${
+          connected
+            ? `<div class="modal-detail" style="color: var(--dot-ok);">Extension détectée et prête ! Clique ci-dessous pour exécuter ta demande immédiatement.</div>`
+            : CHROME_WEB_STORE_URL
+            ? `<div class="modal-detail">
+                <a class="btn btn-primary" href="${CHROME_WEB_STORE_URL}" target="_blank" rel="noreferrer" style="text-decoration:none; width:fit-content;">Installer en 1 clic (Chrome Web Store)</a>
+              </div>`
+            : `<div class="modal-detail" style="display:flex; flex-direction:column; gap:6px;">
+                <div style="font-size:12px; color:var(--text-secondary); line-height:1.5;">
+                  <strong>1.</strong> Copie <code>chrome://extensions</code> dans ton navigateur et active <strong>Mode développeur</strong>.<br/>
+                  <strong>2.</strong> Clique <strong>Sélectionner le dossier</strong> puis glisse le dossier bleu <code>browser-bridge</code> dans cette page Extensions.
+                </div>
+                <div class="actions-bar" style="margin-top:4px;">
+                  <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "1. Copier chrome://extensions"}</button>
+                  <button data-open-ext-folder class="btn">2. Sélectionner le dossier</button>
+                </div>
+              </div>`
+        }
+        <div class="modal-actions">
+          <button id="btn-web-offer-skip" class="btn">Continuer sans extension</button>
+          ${
+            connected
+              ? `<button id="btn-web-offer-run" class="btn btn-primary">Lancer ma demande →</button>`
+              : `<button id="btn-web-offer-later" class="btn btn-primary">Continuer maintenant →</button>`
+          }
+        </div>
+      </div>
     </div>
   `;
 }
@@ -2892,6 +2987,17 @@ function bindEvents(): void {
     onboardingStep = 1;
     render();
   });
+
+  const finishWebExtOffer = () => {
+    const offer = pendingWebExtOffer;
+    pendingWebExtOffer = null;
+    localStorage.setItem("noname_web_ext_offer_seen_v1", "1");
+    render();
+    offer?.proceed();
+  };
+  document.querySelector("#btn-web-offer-skip")?.addEventListener("click", finishWebExtOffer);
+  document.querySelector("#btn-web-offer-later")?.addEventListener("click", finishWebExtOffer);
+  document.querySelector("#btn-web-offer-run")?.addEventListener("click", finishWebExtOffer);
 
   // Onboarding navigation & interactive setup actions
   const closeOnboarding = () => {
@@ -3682,6 +3788,7 @@ function render(): void {
         ${renderMainContent()}
       </main>
     </div>
+    ${renderWebExtOfferModal()}
     ${renderPermissionModal()}
     ${renderOnboardingModal()}
     ${renderExtCreateModal()}
