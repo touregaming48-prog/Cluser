@@ -385,7 +385,6 @@ body,
 .os-label {
   font-size: 11px;
   color: var(--text-tertiary);
-  text-transform: capitalize;
 }
 
 .icon-btn {

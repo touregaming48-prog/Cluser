@@ -55,6 +55,15 @@
 > - **Prochaine étape :** ...
 > ```
 
+### 2026-12-26 — Elies / Dev 1 (`fix/v1-windows-installer-polish`, **Finitions installateur Windows V1 validées avec Idrissa ✅**)
+- **Fait (suite au test réel de `Cluser_0.1.0_x64-setup.exe` sur Windows 11, autorisé par Idrissa) :**
+  - **Extension `browser-bridge/` embarquée récursivement (`app/src-tauri/tauri.conf.json`, `lib.rs`)** : `"resources": ["resources/**/*"]` + fallback `res_dir.join("resources")` dans `resolve_mcp_binary_info` et `resolve_extension_dir`. Vérifié dans `main.wxs` (`manifest.json`, `background.js`, `content.js`, `icons/icon16|48|128.png` inclus !).
+  - **Binaire `Cluser.exe` & icône setup NSIS (`app/src-tauri/Cargo.toml`, `tauri.conf.json`)** : `[[bin]] name = "Cluser"`, `mainBinaryName: "Cluser"`, titres overlay/HUD `Cluser Overlay`/`Cluser HUD`, `bundle.windows.nsis.installerIcon: "icons/icon.ico"` + fallback `noname-desktop-app` ajouté dans `core/mcp-server/src/ipc.rs`.
+  - **Détection OS & UI (`app/src/main.ts`, `styles.css`, `README.md`)** : détection Windows initiale + `render()` immédiat après `get_app_status`, suppression de `text-transform: capitalize` sur `.os-label` (`macOS · FR` / `Windows · FR`), modèle onboarding dynamique (`getSelectedModel().name`), note **Windows SmartScreen** + taille release **`0,91 Mo`** dans `README.md`.
+  - **Installateurs reconstruits & vérifiés :** `Cluser_0.1.0_x64_en-US.msi` (**`4,99 Mio`**) & `Cluser_0.1.0_x64-setup.exe` (**`3,57 Mio`**), binaire `Cluser.exe` confirmé.
+  - **Tests :** `cargo fmt --all -- --check` ✅, `cargo clippy --workspace --all-targets -- -D warnings` (**0 warning**) ✅, `cargo test --workspace` (**85/85 passés**) ✅, `app/` build (**`301 ms`**) ✅, `app/src-tauri` (**10/10 passés**) ✅.
+- **Prochaine étape :** Merge PR #23, test final `.exe` (Elies) & `.dmg` (Idrissa) demain matin, passage **Public** + tag Release **`v1.0.0`**.
+
 ### 2026-12-26 — Elies / Dev 1 (`feat/r2-a16-cluser-core-rebrand`, **A16 Cluser Core + auto-wake `--background` + fix Windows `E0596` + installateurs `.msi`/`.exe` vérifiés ✅**)
 - **Fait :**
   - **Fix compil Windows (`app/src-tauri/src/macos_exec.rs:202`)** : les 8 commits Cluser d'Idrissa (`2dfc89f`) cassaient la compil Windows (`E0596: cannot borrow self.win_adapter as mutable` dans `active_window_anchor(&self, ...)`). Corrigé avec un `WindowsAdapter::default()` local (strictement Windows-only, 0 impact macOS).
