@@ -343,9 +343,19 @@ interface AppExtension {
   file_path: string | null;
 }
 
+const DEFAULT_UNINSTALLED_COMMUNITY_IDS = [
+  "apple-music",
+  "discord",
+  "figma",
+  "notion",
+  "obsidian",
+  "spotify",
+  "vscode",
+];
+
 function loadDisabledExtensions(): Set<string> {
   try {
-    const raw = localStorage.getItem("noname_disabled_extensions_v1");
+    const raw = localStorage.getItem("noname_disabled_extensions_v2");
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
@@ -355,12 +365,12 @@ function loadDisabledExtensions(): Set<string> {
   } catch {
     // ignore
   }
-  return new Set();
+  return new Set(DEFAULT_UNINSTALLED_COMMUNITY_IDS);
 }
 
 function saveDisabledExtensions(): void {
   try {
-    localStorage.setItem("noname_disabled_extensions_v1", JSON.stringify(Array.from(disabledExtensions)));
+    localStorage.setItem("noname_disabled_extensions_v2", JSON.stringify(Array.from(disabledExtensions)));
   } catch {
     // ignore
   }
@@ -401,7 +411,7 @@ let extensionDirPath = "extensions/browser-bridge";
 let appExtensions: AppExtension[] = [];
 let disabledExtensions: Set<string> = loadDisabledExtensions();
 let extSearchQuery = "";
-let extFilterTab: "all" | "skills" | "active" = "all";
+let extFilterTab: "all" | "installed" | "available" = "all";
 let extCreateModalOpen = false;
 let extDetailId: string | null = null;
 let extDraftName = "";
@@ -1965,28 +1975,38 @@ function getExtensionIconMeta(id: string): { bg: string; color: string; svg: str
 }
 
 function renderExtensionTile(ext: AppExtension): string {
-  const enabled = !disabledExtensions.has(ext.id);
+  const installed = !disabledExtensions.has(ext.id);
   const icon = getExtensionIconMeta(ext.id);
   return `
-    <div class="ext-tile ${enabled ? "is-enabled" : ""}" data-open-ext-detail="${escapeHtml(ext.id)}" role="button" tabindex="0">
+    <div class="ext-tile ${installed ? "is-enabled" : ""}" data-open-ext-detail="${escapeHtml(ext.id)}" role="button" tabindex="0">
       <div class="ext-tile-icon" style="background: ${icon.bg}; color: ${icon.color};">
         ${icon.svg}
       </div>
       <div class="ext-tile-body">
         <div class="ext-tile-title-row">
           <span class="ext-tile-name">${escapeHtml(ext.name)}</span>
-          ${enabled ? `<span class="ext-active-dot" title="Active"></span>` : ""}
+          ${installed ? `<span class="ext-active-dot" title="Installée"></span>` : ""}
           ${ext.source === "user" ? `<span class="ext-mini-tag">Perso</span>` : ""}
         </div>
         <div class="ext-tile-desc">${escapeHtml(ext.description)}</div>
       </div>
-      <button
-        class="ext-tile-action ${enabled ? "active" : ""}"
-        data-toggle-ext="${escapeHtml(ext.id)}"
-        title="${enabled ? "Désactiver cette compatibilité" : "Activer cette compatibilité"}"
-      >
-        ${enabled ? ICONS.dots : ICONS.plus}
-      </button>
+      ${
+        installed
+          ? `<button
+              class="ext-tile-action active"
+              data-open-ext-detail="${escapeHtml(ext.id)}"
+              title="Gérer ou désinstaller"
+            >
+              ${ICONS.dots}
+            </button>`
+          : `<button
+              class="ext-tile-action"
+              data-install-ext="${escapeHtml(ext.id)}"
+              title="Installer dans Cluser"
+            >
+              ${ICONS.plus}
+            </button>`
+      }
     </div>
   `;
 }
@@ -2003,29 +2023,28 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
     );
   };
 
-  const filteredExts = appExtensions.filter((ext) => {
-    const enabled = !disabledExtensions.has(ext.id);
-    if (extFilterTab === "skills" && ext.source === "builtin") return false;
-    if (extFilterTab === "active" && !enabled) return false;
-    return matchesQuery(ext.name, ext.description, ext.keywords, ext.category);
-  });
+  const browserMatches = matchesQuery(
+    "Browser Bridge",
+    "Lecture DOM instantanée 5 ms dans Chrome, Comet, Edge et Brave",
+    ["chrome", "comet", "edge", "brave", "navigateur", "dom", "browser"],
+    "Navigateur"
+  );
 
-  const builtinExts = filteredExts.filter((e) => e.source === "builtin");
-  const catalogExts = filteredExts.filter((e) => e.source !== "builtin");
-  const showBrowserTile =
-    extFilterTab !== "skills" &&
-    (extFilterTab !== "active" || runtimeInfo.browser_connected) &&
-    matchesQuery(
-      "Browser Bridge",
-      "Lecture DOM instantanée 5 ms dans Chrome, Comet, Edge et Brave",
-      ["chrome", "comet", "edge", "brave", "navigateur", "dom", "browser"],
-      "Navigateur"
-    );
+  const matchingExts = appExtensions.filter((ext) =>
+    matchesQuery(ext.name, ext.description, ext.keywords, ext.category)
+  );
+  const installedExts = matchingExts.filter((e) => !disabledExtensions.has(e.id));
+  const availableExts = matchingExts.filter((e) => disabledExtensions.has(e.id));
 
-  const activeCount = appExtensions.filter((e) => !disabledExtensions.has(e.id)).length;
+  const totalInstalled =
+    appExtensions.filter((e) => !disabledExtensions.has(e.id)).length +
+    (runtimeInfo.browser_connected ? 1 : 0);
+  const totalAvailable =
+    appExtensions.filter((e) => disabledExtensions.has(e.id)).length +
+    (runtimeInfo.browser_connected ? 0 : 1);
+
   const browserIcon = getExtensionIconMeta("browser-bridge");
-
-  const browserTileHtml = showBrowserTile
+  const browserTileHtml = browserMatches
     ? `
       <div class="ext-tile ${runtimeInfo.browser_connected ? "is-enabled" : ""}" data-open-ext-detail="browser-bridge" role="button" tabindex="0">
         <div class="ext-tile-icon" style="background: ${browserIcon.bg}; color: ${browserIcon.color};">
@@ -2046,16 +2065,31 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
               : "Lecture DOM instantanée dans Chrome, Comet, Edge & Brave"
           }</div>
         </div>
-        <button
-          data-open-ext-folder
-          class="ext-tile-action ${runtimeInfo.browser_connected ? "active" : ""}"
-          title="Ouvrir le dossier browser-bridge"
-        >
-          ${runtimeInfo.browser_connected ? ICONS.dots : ICONS.plus}
-        </button>
+        ${
+          runtimeInfo.browser_connected
+            ? `<button
+                class="ext-tile-action active"
+                data-open-ext-detail="browser-bridge"
+                title="Options Browser Bridge"
+              >
+                ${ICONS.dots}
+              </button>`
+            : `<button
+                data-open-ext-folder
+                class="ext-tile-action"
+                title="Installer : ouvrir le dossier browser-bridge"
+              >
+                ${ICONS.plus}
+              </button>`
+        }
       </div>
     `
     : "";
+
+  const showInstalledSection =
+    extFilterTab !== "available" && (installedExts.length > 0 || (browserMatches && runtimeInfo.browser_connected));
+  const showAvailableSection =
+    extFilterTab !== "installed" && (availableExts.length > 0 || (browserMatches && !runtimeInfo.browser_connected));
 
   return `
     <div class="ext-store-shell">
@@ -2084,9 +2118,9 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
 
       <div class="ext-store-subbar">
         <div class="ext-filter-pills" role="tablist">
-          <button class="ext-pill ${extFilterTab === "all" ? "active" : ""}" data-ext-filter="all">Extensions</button>
-          <button class="ext-pill ${extFilterTab === "skills" ? "active" : ""}" data-ext-filter="skills">Compétences (.md)</button>
-          <button class="ext-pill ${extFilterTab === "active" ? "active" : ""}" data-ext-filter="active">Actives (${activeCount})</button>
+          <button class="ext-pill ${extFilterTab === "all" ? "active" : ""}" data-ext-filter="all">Toutes</button>
+          <button class="ext-pill ${extFilterTab === "installed" ? "active" : ""}" data-ext-filter="installed">Installées (${totalInstalled})</button>
+          <button class="ext-pill ${extFilterTab === "available" ? "active" : ""}" data-ext-filter="available">Disponibles (${totalAvailable})</button>
         </div>
         <div class="ext-subbar-links">
           <button id="btn-open-skills-folder" class="ext-ghost-link">Dossier skills/ ↗</button>
@@ -2096,16 +2130,16 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
       </div>
 
       ${
-        showBrowserTile || builtinExts.length > 0
+        showInstalledSection
           ? `
             <section class="ext-section">
               <div class="ext-section-head">
-                <span class="ext-section-title">Populaire &amp; Essentiels</span>
+                <span class="ext-section-title">Installées (${installedExts.length + (browserMatches && runtimeInfo.browser_connected ? 1 : 0)})</span>
                 <span class="ext-section-chevron">›</span>
               </div>
               <div class="ext-store-grid">
-                ${browserTileHtml}
-                ${builtinExts.map(renderExtensionTile).join("")}
+                ${runtimeInfo.browser_connected ? browserTileHtml : ""}
+                ${installedExts.map(renderExtensionTile).join("")}
               </div>
             </section>
           `
@@ -2113,15 +2147,16 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
       }
 
       ${
-        catalogExts.length > 0
+        showAvailableSection
           ? `
             <section class="ext-section">
               <div class="ext-section-head">
-                <span class="ext-section-title">Applications &amp; Communauté</span>
+                <span class="ext-section-title">Disponibles à installer (${availableExts.length + (browserMatches && !runtimeInfo.browser_connected ? 1 : 0)})</span>
                 <span class="ext-section-chevron">›</span>
               </div>
               <div class="ext-store-grid">
-                ${catalogExts.map(renderExtensionTile).join("")}
+                ${!runtimeInfo.browser_connected ? browserTileHtml : ""}
+                ${availableExts.map(renderExtensionTile).join("")}
               </div>
             </section>
           `
@@ -2129,7 +2164,7 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
       }
 
       ${
-        !showBrowserTile && builtinExts.length === 0 && catalogExts.length === 0
+        !showInstalledSection && !showAvailableSection
           ? `
             <div class="ext-empty-state">
               <div class="toggle-title">Aucune extension trouvée${q ? ` pour « ${escapeHtml(extSearchQuery)} »` : ""}</div>
@@ -2265,7 +2300,7 @@ function renderExtDetailModal(): string {
             <div class="modal-title">${escapeHtml(ext.name)}</div>
             <div class="toggle-desc" style="margin-top: 2px;">${escapeHtml(ext.category)} · ${sourceLabel}</div>
           </div>
-          <span class="${enabled ? "badge-ok" : "nav-badge"}">${enabled ? "Active" : "Désactivée"}</span>
+          <span class="${enabled ? "badge-ok" : "nav-badge"}">${enabled ? "Installée" : "Disponible"}</span>
         </div>
         <p class="modal-sub" style="margin-top: 2px;">${escapeHtml(ext.description)}</p>
         ${
@@ -2282,13 +2317,15 @@ function renderExtDetailModal(): string {
         <div class="modal-actions">
           ${
             ext.source === "user"
-              ? `<button class="btn btn-danger" data-del-ext="${escapeHtml(ext.id)}" style="margin-right: auto;">Supprimer</button>`
+              ? `<button class="btn btn-danger" data-del-ext="${escapeHtml(ext.id)}" style="margin-right: auto;">Supprimer .md</button>`
               : ""
           }
           <button id="btn-close-ext-detail" class="btn">Fermer</button>
-          <button class="btn btn-primary" data-toggle-ext="${escapeHtml(ext.id)}">
-            ${enabled ? "Désactiver" : "Activer"}
-          </button>
+          ${
+            enabled
+              ? `<button class="btn btn-danger" data-uninstall-ext="${escapeHtml(ext.id)}">Désinstaller</button>`
+              : `<button class="btn btn-primary" data-install-ext="${escapeHtml(ext.id)}">Installer</button>`
+          }
         </div>
       </div>
     </div>
@@ -2925,8 +2962,8 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLButtonElement>("[data-ext-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const next = btn.dataset.extFilter as "all" | "skills" | "active";
-      if (next === "all" || next === "skills" || next === "active") {
+      const next = btn.dataset.extFilter as "all" | "installed" | "available";
+      if (next === "all" || next === "installed" || next === "available") {
         extFilterTab = next;
         render();
       }
@@ -2963,7 +3000,8 @@ function bindEvents(): void {
   });
 
   document.querySelectorAll<HTMLElement>("[data-open-ext-detail]").forEach((tile) => {
-    tile.addEventListener("click", () => {
+    tile.addEventListener("click", (e) => {
+      e.stopPropagation();
       const id = tile.dataset.openExtDetail;
       if (id) {
         extDetailId = id;
@@ -2983,17 +3021,32 @@ function bindEvents(): void {
     }
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-toggle-ext]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
+  document.querySelectorAll<HTMLButtonElement>("[data-install-ext]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
       e.stopPropagation();
-      const id = btn.dataset.toggleExt;
+      const id = btn.dataset.installExt;
       if (!id) return;
-      if (disabledExtensions.has(id)) {
-        disabledExtensions.delete(id);
-      } else {
-        disabledExtensions.add(id);
-      }
+      disabledExtensions.delete(id);
       saveDisabledExtensions();
+      const target = appExtensions.find((x) => x.id === id);
+      extDetailId = null;
+      appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => appExtensions);
+      showToast(`« ${target?.name ?? id} » installée !`);
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-uninstall-ext]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.uninstallExt;
+      if (!id) return;
+      disabledExtensions.add(id);
+      saveDisabledExtensions();
+      const target = appExtensions.find((x) => x.id === id);
+      extDetailId = null;
+      appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => appExtensions);
+      showToast(`« ${target?.name ?? id} » désinstallée.`);
       render();
     });
   });

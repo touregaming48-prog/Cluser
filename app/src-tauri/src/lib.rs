@@ -616,6 +616,8 @@ fn run_cursor_demo(app: AppHandle, state: State<SharedState>) -> Result<(), Stri
                 thread::sleep(Duration::from_millis(480));
             }
         }
+        thread::sleep(Duration::from_millis(750));
+        let _ = app.emit_to("overlay", "ai-cursor-hide", ());
     });
 
     Ok(())
