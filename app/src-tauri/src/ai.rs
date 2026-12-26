@@ -1695,13 +1695,21 @@ fn call_ollama_agent_loop(
                 "model": req.model,
                 "stream": false,
                 "messages": messages,
-                "tools": tools
+                "tools": tools,
+                "options": {
+                    "num_ctx": 16384,
+                    "temperature": 0.2
+                }
             })
         } else {
             json!({
                 "model": req.model,
                 "stream": false,
-                "messages": messages
+                "messages": messages,
+                "options": {
+                    "num_ctx": 16384,
+                    "temperature": 0.2
+                }
             })
         };
 
