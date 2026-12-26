@@ -78,6 +78,24 @@ const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
 ];
 
 pub fn resolve_repo_skills_dir() -> Option<PathBuf> {
+    // 1) Dossier embarqué dans l'installateur (.app / .dmg macOS ou .msi / .exe Windows)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in [
+                "resources/skills",
+                "skills",
+                "../Resources/resources/skills",
+                "../Resources/skills",
+            ] {
+                let cand = dir.join(rel);
+                if cand.is_dir() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+
+    // 2) Workspace dev local (skills/ à la racine du dépôt)
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
         let dir = repo_root.join("skills");

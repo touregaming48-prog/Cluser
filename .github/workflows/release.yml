@@ -38,7 +38,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p app/src-tauri/resources
+          rm -rf app/src-tauri/resources/browser-bridge app/src-tauri/resources/skills
           cp -r extensions/browser-bridge app/src-tauri/resources/browser-bridge
+          cp -r skills app/src-tauri/resources/skills
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp target/release/noname-mcp-server.exe app/src-tauri/resources/
           else
