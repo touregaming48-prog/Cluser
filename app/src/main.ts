@@ -2364,17 +2364,25 @@ function renderExtDetailModal(): string {
             }</span>
           </div>
           <div class="modal-detail">
-            <div><strong>Installation guidée (Chrome, Comet, Edge, Brave) :</strong></div>
-            <div style="color: var(--text-secondary);"><strong>1.</strong> Copie et ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong> en haut à droite.</div>
-            <div style="color: var(--text-secondary);"><strong>2.</strong> Clique sur <strong>Sélectionner le dossier</strong> ci-dessous puis glisse le dossier bleu <code>browser-bridge</code> directement dans la page Extensions.</div>
+            <div style="font-weight: 560; margin-bottom: 4px;">Installation guidée (Chrome, Comet, Edge, Brave)</div>
+            <div class="guide-steps">
+              <div class="guide-step">
+                <span class="guide-step-num">1</span>
+                <span>Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong> en haut à droite.</span>
+              </div>
+              <div class="guide-step">
+                <span class="guide-step-num">2</span>
+                <span>Clique sur <strong>Ouvrir le dossier</strong> ci-dessous puis glisse le dossier <code>browser-bridge</code> dans la page Extensions.</span>
+              </div>
+            </div>
           </div>
           <div class="modal-actions">
             <button id="btn-close-ext-detail" class="btn">Fermer</button>
             ${
               CHROME_WEB_STORE_URL
                 ? `<a class="btn btn-primary" href="${CHROME_WEB_STORE_URL}" target="_blank" rel="noreferrer">Installer (Chrome Web Store)</a>`
-                : `<button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "Copier chrome://extensions"}</button>
-                   <button data-open-ext-folder class="btn btn-primary">Sélectionner le dossier</button>`
+                : `<button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "Copier l'adresse"}</button>
+                   <button data-open-ext-folder class="btn btn-primary">Ouvrir le dossier</button>`
             }
           </div>
         </div>
@@ -2501,14 +2509,20 @@ function renderWebExtOfferModal(): string {
             ? `<div class="modal-detail">
                 <a class="btn btn-primary" href="${CHROME_WEB_STORE_URL}" target="_blank" rel="noreferrer" style="text-decoration:none; width:fit-content;">Installer en 1 clic (Chrome Web Store)</a>
               </div>`
-            : `<div class="modal-detail" style="display:flex; flex-direction:column; gap:6px;">
-                <div style="font-size:12px; color:var(--text-secondary); line-height:1.5;">
-                  <strong>1.</strong> Copie <code>chrome://extensions</code> dans ton navigateur et active <strong>Mode développeur</strong>.<br/>
-                  <strong>2.</strong> Clique <strong>Sélectionner le dossier</strong> puis glisse le dossier bleu <code>browser-bridge</code> dans cette page Extensions.
+            : `<div class="modal-detail" style="display:flex; flex-direction:column; gap:10px;">
+                <div class="guide-steps">
+                  <div class="guide-step">
+                    <span class="guide-step-num">1</span>
+                    <span>Colle <code>chrome://extensions</code> dans ton navigateur et active <strong>Mode développeur</strong>.</span>
+                  </div>
+                  <div class="guide-step">
+                    <span class="guide-step-num">2</span>
+                    <span>Clique <strong>Ouvrir le dossier</strong> puis glisse <code>browser-bridge</code> dans cette page Extensions.</span>
+                  </div>
                 </div>
-                <div class="actions-bar" style="margin-top:4px;">
-                  <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "1. Copier chrome://extensions"}</button>
-                  <button data-open-ext-folder class="btn">2. Sélectionner le dossier</button>
+                <div class="guide-btn-row">
+                  <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "1. Copier l'adresse"}</button>
+                  <button data-open-ext-folder class="btn">2. Ouvrir le dossier</button>
                 </div>
               </div>`
         }
@@ -2630,21 +2644,30 @@ function renderOnboardingModal(): string {
     title = "Installe l'extension navigateur (10 s)";
     sub = "Permet à Cluser de lire Wikipédia, YouTube, Amazon et Google en 5 ms sans capture d'écran.";
     body = `
-      <div class="modal-detail" style="display:flex; flex-direction:column; gap:8px;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <strong>Cluser Browser Bridge (Chrome / Comet / Edge)</strong>
-          <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${
+      <div class="modal-detail" style="display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+          <strong>Cluser Browser Bridge</strong>
+          <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}" style="white-space:nowrap; flex-shrink:0;">${
             runtimeInfo.browser_connected ? "Connectée · DOM 5 ms ✓" : "Non connectée"
           }</span>
         </div>
-        <div style="font-size:12px; color:var(--text-secondary); line-height:1.5;">
-          <strong>1.</strong> Colle <code>chrome://extensions</code> (ou <code>comet://extensions</code>) dans ton navigateur et active <strong>Mode développeur</strong> en haut à droite.<br/>
-          <strong>2.</strong> Clique <strong>Sélectionner le dossier</strong> ci-dessous puis glisse le dossier bleu <code>browser-bridge</code> directement dans cette page Extensions.<br/>
-          <strong>3.</strong> Reviens ici : le voyant passe au vert automatiquement !
+        <div class="guide-steps">
+          <div class="guide-step">
+            <span class="guide-step-num">1</span>
+            <span>Colle <code>chrome://extensions</code> (ou <code>comet://extensions</code>) dans ton navigateur et active <strong>Mode développeur</strong>.</span>
+          </div>
+          <div class="guide-step">
+            <span class="guide-step-num">2</span>
+            <span>Clique <strong>Ouvrir le dossier</strong> ci-dessous puis glisse le dossier <code>browser-bridge</code> dans cette page.</span>
+          </div>
+          <div class="guide-step">
+            <span class="guide-step-num">3</span>
+            <span>Reviens ici : le voyant passe au vert automatiquement !</span>
+          </div>
         </div>
-        <div class="actions-bar" style="margin-top:4px;">
-          <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "1. Copier chrome://extensions"}</button>
-          <button data-open-ext-folder class="btn btn-primary">2. Sélectionner le dossier</button>
+        <div class="guide-btn-row">
+          <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "1. Copier l'adresse"}</button>
+          <button data-open-ext-folder class="btn btn-primary">2. Ouvrir le dossier</button>
         </div>
       </div>
     `;
