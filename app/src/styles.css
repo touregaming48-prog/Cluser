@@ -224,29 +224,35 @@ body,
 }
 
 .brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: #050609;
+  width: 28px;
+  height: 28px;
+  border-radius: 0;
+  background: transparent;
   color: var(--text-primary);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  overflow: hidden;
+  border: none;
+  display: grid;
+  place-items: center;
   flex-shrink: 0;
 }
 
-.cluser-brand-img {
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  object-fit: cover;
+.cluser-brand-mask {
   display: block;
+  width: 26px;
+  height: 26px;
+  background-color: currentColor;
+  -webkit-mask-image: url("/cluser-mark.png");
+  mask-image: url("/cluser-mark.png");
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
 }
 
-.empty-icon .cluser-brand-img {
-  width: 56px;
-  height: 56px;
-  border-radius: 15px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+.empty-icon .cluser-brand-mask {
+  width: 44px;
+  height: 44px;
 }
 
 .cluser-glyph {
