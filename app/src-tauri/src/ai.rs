@@ -127,6 +127,60 @@ impl HttpPostError {
     }
 }
 
+fn format_friendly_api_error(provider: &str, raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    if lower.contains("401") || lower.contains("403") || lower.contains("api_key_invalid") || lower.contains("invalid api key") {
+        return format!(
+            "{provider} : clé API invalide ou refusée. Vérifie ta clé dans Paramètres → Modèles & API."
+        );
+    }
+    if lower.contains("429") || lower.contains("quota") || lower.contains("rate limit") || lower.contains("resource_exhausted") {
+        return format!(
+            "{provider} : limite de requêtes atteinte (429). Patiente ~30 s ou bascule sur Ollama (Local) gratuit et illimité."
+        );
+    }
+    if provider.eq_ignore_ascii_case("ollama")
+        && (lower.contains("connection refused") || lower.contains("connect") || lower.contains("dns"))
+    {
+        return "Ollama local n'est pas démarré (127.0.0.1:11434). Lance l'app Ollama ou `ollama serve` dans un terminal, puis réessaie.".to_string();
+    }
+    if provider.eq_ignore_ascii_case("ollama") && lower.contains("not found") {
+        return "Modèle Ollama introuvable en local. Télécharge-le avec `ollama pull qwen2.5:7b` puis réessaie.".to_string();
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return format!(
+            "{provider} a mis trop de temps à répondre (timeout). Vérifie ta connexion ou clique sur Réessayer."
+        );
+    }
+    raw.to_string()
+}
+
+pub fn list_ollama_models(base_url: Option<&str>) -> Vec<String> {
+    let base = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http://127.0.0.1:11434");
+    let url = format!("{}/api/tags", base.trim_end_matches('/'));
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(2))
+        .timeout_read(Duration::from_secs(3))
+        .build();
+    let Ok(resp) = agent.get(&url).call() else {
+        return Vec::new();
+    };
+    let Ok(val) = resp.into_json::<Value>() else {
+        return Vec::new();
+    };
+    val.get("models")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("name").and_then(Value::as_str).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(12))
@@ -602,7 +656,7 @@ fn execute_tool_batch(
                 .take(60)
                 .collect::<String>()
         );
-        let est_tok = ((output_str.chars().count() + 3) / 4).max(8) as u64;
+        let est_tok = output_str.chars().count().div_ceil(4).max(8) as u64;
 
         traces.push(ExecutedTrace {
             tool: call.name.clone(),
@@ -987,8 +1041,9 @@ fn call_gemini_agent_loop(
         ) {
             Ok(v) => v,
             Err(err) => {
-                let msg = err.into_string();
-                emit_debug_log(&app, "ERROR", &msg);
+                let raw = err.into_string();
+                emit_debug_log(&app, "ERROR", &raw);
+                let msg = format_friendly_api_error("Google Gemini", &raw);
                 if !traces.is_empty() {
                     final_text = format!(
                         "Actions exécutées ({} étape(s)). Note : {msg}",
@@ -1221,8 +1276,9 @@ fn call_claude_agent_loop(
         ) {
             Ok(v) => v,
             Err(err) => {
-                let msg = err.into_string();
-                emit_debug_log(&app, "ERROR", &msg);
+                let raw = err.into_string();
+                emit_debug_log(&app, "ERROR", &raw);
+                let msg = format_friendly_api_error("Anthropic Claude", &raw);
                 if !traces.is_empty() {
                     final_text = format!(
                         "Actions exécutées ({} étape(s)). Note : {msg}",
@@ -1482,11 +1538,12 @@ fn call_openai_agent_loop(
                     &[("Authorization", auth_header.as_str())],
                     &fallback_body,
                 )
-                .map_err(HttpPostError::into_string)?
+                .map_err(|e| format_friendly_api_error(provider_label, &e.into_string()))?
             }
             Err(err) => {
-                let msg = err.into_string();
-                emit_debug_log(&app, "ERROR", &msg);
+                let raw = err.into_string();
+                emit_debug_log(&app, "ERROR", &raw);
+                let msg = format_friendly_api_error(provider_label, &raw);
                 if !traces.is_empty() {
                     final_text = format!(
                         "Actions exécutées ({} étape(s)). Note : {msg}",
@@ -1622,6 +1679,27 @@ fn call_ollama_agent_loop(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("http://127.0.0.1:11434");
     let url = format!("{}/api/chat", base.trim_end_matches('/'));
+    // Auto-détecter les modèles Ollama réellement installés pour éviter un 404 si l'utilisateur
+    // a déjà tiré llama3.1 / qwen3 / mistral au lieu de qwen2.5:7b !
+    let installed_ollama = list_ollama_models(Some(base));
+    let active_model = if installed_ollama.is_empty()
+        || installed_ollama
+            .iter()
+            .any(|m| m == &req.model || m.starts_with(&format!("{}:", req.model)))
+    {
+        req.model.clone()
+    } else {
+        let fallback = installed_ollama[0].clone();
+        emit_debug_log(
+            &app,
+            "INFO",
+            &format!(
+                "Modèle '{}' absent — utilisation automatique du modèle local '{}'",
+                req.model, fallback
+            ),
+        );
+        fallback
+    };
     let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
     let tools = openai_tool_declarations();
     let bridge_live = browser.is_connected();
@@ -1692,7 +1770,7 @@ fn call_ollama_agent_loop(
 
         let body = if send_tools {
             json!({
-                "model": req.model,
+                "model": active_model,
                 "stream": false,
                 "messages": messages,
                 "tools": tools,
@@ -1703,7 +1781,7 @@ fn call_ollama_agent_loop(
             })
         } else {
             json!({
-                "model": req.model,
+                "model": active_model,
                 "stream": false,
                 "messages": messages,
                 "options": {
@@ -1727,16 +1805,20 @@ fn call_ollama_agent_loop(
                 );
                 send_tools = false;
                 let fallback_body = json!({
-                    "model": req.model,
+                    "model": active_model,
                     "stream": false,
-                    "messages": messages
+                    "messages": messages,
+                    "options": {
+                        "num_ctx": 16384,
+                        "temperature": 0.2
+                    }
                 });
                 api_calls += 1;
                 post_json_with_retry("Ollama", &url, &[], &fallback_body)
-                    .map_err(HttpPostError::into_string)?
+                    .map_err(|e| format_friendly_api_error("Ollama", &e.into_string()))?
             }
             Err(err) => {
-                let msg = err.into_string();
+                let msg = format_friendly_api_error("Ollama", &err.into_string());
                 emit_debug_log(&app, "ERROR", &msg);
                 if !traces.is_empty() {
                     final_text = format!(
@@ -1745,7 +1827,7 @@ fn call_ollama_agent_loop(
                     );
                     break;
                 }
-                return Err(format!("Ollama local injoignable ({url}) — {msg}"));
+                return Err(msg);
             }
         };
 
@@ -1931,5 +2013,12 @@ mod tests {
         assert!(has_mutating_trace(&mutated));
         assert_eq!(clamp_post_verification_limit(5, 20), 9);
         assert_eq!(clamp_post_verification_limit(18, 20), 20);
+    }
+
+    #[test]
+    fn friendly_api_errors_translate_common_failures() {
+        assert!(format_friendly_api_error("Google Gemini", "HTTP 429 quota exceeded").contains("Ollama"));
+        assert!(format_friendly_api_error("Anthropic Claude", "401 invalid api key").contains("clé API"));
+        assert!(format_friendly_api_error("Ollama", "connection refused").contains("ollama serve"));
     }
 }

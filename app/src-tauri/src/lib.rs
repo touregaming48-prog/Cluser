@@ -257,7 +257,7 @@ async fn desktop_manage(action: String, desktop_id: Option<String>) -> Result<St
         #[cfg(target_os = "windows")]
         let mut adapter = noname_os_adapter::windows::WindowsAdapter::default();
         #[cfg(target_os = "macos")]
-        let mut adapter = noname_os_adapter::macos::MacosAdapter::default();
+        let mut adapter = noname_os_adapter::macos::MacosAdapter;
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let mut adapter = noname_os_adapter::mock::MockAdapter::default();
 
@@ -275,7 +275,7 @@ async fn list_open_windows() -> Result<Vec<OpenWindowDto>, String> {
         #[cfg(target_os = "windows")]
         let mut adapter = noname_os_adapter::windows::WindowsAdapter::default();
         #[cfg(target_os = "macos")]
-        let mut adapter = noname_os_adapter::macos::MacosAdapter::default();
+        let mut adapter = noname_os_adapter::macos::MacosAdapter;
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let mut adapter = noname_os_adapter::mock::MockAdapter::default();
 
@@ -358,6 +358,45 @@ fn open_extension_folder(app: AppHandle) -> Result<String, String> {
         Ok(_) => Ok(path_str),
         Err(e) => Err(format!("Impossible d'ouvrir le dossier ({path_str}) : {e}")),
     }
+}
+
+#[tauri::command]
+fn check_accessibility_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "ApplicationServices", kind = "framework")]
+        extern "C" {
+            fn AXIsProcessTrusted() -> bool;
+        }
+        unsafe { AXIsProcessTrusted() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+#[tauri::command]
+fn open_accessibility_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .status()
+            .map_err(|e| format!("Impossible d'ouvrir Réglages Système : {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn list_ollama_models(base_url: Option<String>) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || ai::list_ollama_models(base_url.as_deref()))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -728,7 +767,7 @@ pub fn run() {
                 browser,
                 perm_gate: PermissionGate::new(),
             });
-            let _ = configure_overlay_window(&app.handle());
+            let _ = configure_overlay_window(app.handle());
             let _ = setup_system_tray(app);
             let _ = app.global_shortcut().register(emergency_shortcut);
 
@@ -773,7 +812,10 @@ pub fn run() {
             list_app_extensions,
             create_app_extension,
             delete_app_extension,
-            open_skills_folder
+            open_skills_folder,
+            check_accessibility_permission,
+            open_accessibility_settings,
+            list_ollama_models
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cluser Tauri application")

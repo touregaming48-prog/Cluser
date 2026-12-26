@@ -55,6 +55,15 @@
 > - **Prochaine étape :** ...
 > ```
 
+### 2026-12-26 — Drissa / Dev 2 (`main`, **Audit qualité V1 « Silicon Valley » : sécurité native, Accessibilité macOS, Ollama dynamique, UX 1re ouverture & 0 warning Clippy ✅**)
+- **Fait :**
+  - **Défense en profondeur (`app/src-tauri/src/macos_exec.rs`, `extensions/browser-bridge/content.js`)** : garde-fous Rust natifs bloquant les clics irréversibles (paiement / achat 1-clic / suppression compte FR+EN) et la saisie dans les champs sensibles (mot de passe / CB / CVV / OTP) jusque dans le Prompt intégré (+ test unitaire dédié).
+  - **Accessibilité macOS 1-clic (`app/src-tauri/src/lib.rs`, `app/src/main.ts`)** : détection native `AXIsProcessTrusted()` + bouton direct vers *Réglages Système → Accessibilité* + *Revérifier* pour éviter l'échec silencieux des clics sur macOS.
+  - **Ollama auto-détecté (`ai.rs`, `lib.rs`, `main.ts`)** : `num_ctx: 16384`, `temperature: 0.2`, découverte auto des modèles locaux (`GET /api/tags`) pour éviter tout `404 model not found` + messages d'erreurs humains FR/EN sur tous les providers (401/429/timeout/Ollama offline) + bouton **`↻ Réessayer`** sur les bulles d'erreur + sauvegarde instantanée des clés API sur `input`.
+  - **Onboarding 4 étapes + Extensions `Installées / Disponibles` + Browser Bridge `v0.3.0`** : popup sombre Cluser avec logo/badge, test DOM 5 ms, pause/reprise, proposition intelligente à la 1re requête Web, bilinguisme FR/EN, kit Chrome Web Store (`docs/CHROME-WEB-STORE.md`, `docs/PRIVACY-EXTENSION.md`, promo `440×280`), et bundling complet macOS `.dmg` (`8,57 Mio` avec sidecar MCP + helper Swift + `browser-bridge` + `skills/*.md` + `RunEvent::Reopen` Dock).
+  - **Qualité stricte (`app/`) :** `npm run build` (`93 ms`) ✅, `cargo clippy --all-targets -- -D warnings` (**0 warning**) ✅, `cargo test` (**13/13 passés**) ✅.
+- **Mini note macOS pour Elies (`core/mcp-server/src/main.rs:44` & `:951`) :** sous Rust macOS récent, `clippy -D warnings` signale 2 fois `MacosAdapter::default()` → `MacosAdapter` (invisible sur Windows car sous `#[cfg(target_os = "macos")]`).
+
 ### 2026-12-26 — Elies / Dev 1 (`fix/v1-windows-installer-polish`, **Finitions installateur Windows V1 validées avec Idrissa ✅**)
 - **Fait (suite au test réel de `Cluser_0.1.0_x64-setup.exe` sur Windows 11, autorisé par Idrissa) :**
   - **Extension `browser-bridge/` embarquée récursivement (`app/src-tauri/tauri.conf.json`, `lib.rs`)** : `"resources": ["resources/**/*"]` + fallback `res_dir.join("resources")` dans `resolve_mcp_binary_info` et `resolve_extension_dir`. Vérifié dans `main.wxs` (`manifest.json`, `background.js`, `content.js`, `icons/icon16|48|128.png` inclus !).

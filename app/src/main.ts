@@ -73,6 +73,7 @@ interface ChatMessage {
   traces?: Array<{ tool: string; tokens: number }>;
   isLive?: boolean;
   needsSetup?: boolean;
+  retryPrompt?: string;
 }
 
 interface ConversationThread {
@@ -326,8 +327,14 @@ function looksLikeWebPrompt(text: string): boolean {
 }
 
 let setupCardDismissed = localStorage.getItem("noname_setup_card_dismissed") === "1";
+let accessibilityGranted = true;
+let detectedOllamaModels: string[] = [];
 let pendingWebExtOffer: { promptText: string; proceed: () => void } | null = null;
 let copiedKey: string | null = null;
+
+function L(fr: string, en: string): string {
+  return locale === "en" ? en : fr;
+}
 let toastMessage: string | null = null;
 let onboardingStep: number | null = onboardingDone ? null : 1;
 let pendingPermission: PermissionReqEvent | null = null;
@@ -801,6 +808,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           text: String(err),
           timestamp: Date.now(),
           modelLabel: `${model.providerLabel} · Error`,
+          retryPrompt: text,
         },
       ];
       syncActiveConversation();
@@ -821,9 +829,12 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
     {
       id: msgSeq++,
       role: "assistant",
-      text: `Aucune clé API n'est encore configurée pour ${model.providerLabel} — Cluser n'a donc pas encore exécuté d'action réelle sur ton écran. Colle ta clé API gratuite (Google AI Studio) ou passe en 1 clic sur Ollama Local (0 €).`,
+      text: L(
+        `Aucune clé API n'est encore configurée pour ${model.providerLabel} — Cluser n'a donc pas encore exécuté d'action réelle sur ton écran. Colle ta clé API gratuite (Google AI Studio) ou passe en 1 clic sur Ollama Local (0 €).`,
+        `No API key is configured yet for ${model.providerLabel}, so Cluser didn't run any real desktop action. Paste a free API key (Google AI Studio) or switch to 100% local Ollama in 1 click.`
+      ),
       timestamp: Date.now(),
-      modelLabel: `${model.providerLabel} · Configuration requise`,
+      modelLabel: `${model.providerLabel} · ${L("Configuration requise", "Setup required")}`,
       isLive: false,
       needsSetup: true,
     },
@@ -1081,30 +1092,47 @@ function renderPromptPage(): string {
                 .join("")}
             </div>
             ${
-              (!ready || !runtimeInfo.browser_connected) && !setupCardDismissed
+              (!ready || !runtimeInfo.browser_connected || (runtimeInfo.platform === "macos" && !accessibilityGranted)) && !setupCardDismissed
                 ? `
                   <div class="setup-guide-card">
                     <div class="setup-guide-head">
-                      <span class="setup-guide-title">Démarrage rapide (2 min)</span>
+                      <span class="setup-guide-title">${L("Démarrage rapide (2 min)", "Quick Setup (2 min)")}</span>
                       <div style="display:flex; align-items:center; gap:8px;">
-                        <button class="text-btn" data-setup-action="replay-onboarding">Tuto guidé</button>
-                        <button id="btn-dismiss-setup" class="text-btn" title="Masquer">×</button>
+                        <button class="text-btn" data-setup-action="replay-onboarding">${L("Tuto guidé", "Guided Tour")}</button>
+                        <button id="btn-dismiss-setup" class="text-btn" title="${L("Masquer", "Dismiss")}">×</button>
                       </div>
                     </div>
+                    ${
+                      runtimeInfo.platform === "macos" && !accessibilityGranted
+                        ? `<div class="setup-guide-row">
+                            <div class="setup-guide-left">
+                              <span class="setup-step-dot">!</span>
+                              <div>
+                                <div class="setup-step-name">${L("Accessibilité macOS requise", "macOS Accessibility Required")}</div>
+                                <div class="setup-step-sub">${L("Autorise Cluser dans Réglages Système pour qu'il puisse cliquer et taper.", "Enable Cluser in System Settings so it can click and type on your screen.")}</div>
+                              </div>
+                            </div>
+                            <div class="actions-bar">
+                              <button class="btn" data-setup-action="recheck-ax">${L("Revérifier", "Recheck")}</button>
+                              <button class="btn btn-primary" data-setup-action="open-ax-settings">${L("Autoriser →", "Open Settings →")}</button>
+                            </div>
+                          </div>`
+                        : ""
+                    }
                     <div class="setup-guide-row">
                       <div class="setup-guide-left">
                         <span class="setup-step-dot ${ready ? "done" : ""}">${ready ? "✓" : "1"}</span>
                         <div>
-                          <div class="setup-step-name">Moteur IA (${ready ? `${escapeHtml(model.name)} prêt` : "clé API requise ou Ollama local"})</div>
-                          <div class="setup-step-sub">${ready ? "Prêt pour des actions réelles sur ton bureau." : "Sans clé API, Cluser ne peut pas encore piloter ton écran."}</div>
+                          <div class="setup-step-name">${L("Moteur IA", "AI Engine")} (${ready ? `${escapeHtml(model.name)} ${L("prêt", "ready")}` : L("clé API requise ou Ollama local", "API key or local Ollama needed")})</div>
+                          <div class="setup-step-sub">${ready ? L("Prêt pour des actions réelles sur ton bureau.", "Ready for real desktop actions.") : L("Sans clé API, Cluser ne peut pas encore piloter ton écran.", "Add a free API key or pick local Ollama to control your PC.")}</div>
                         </div>
                       </div>
                       ${
                         ready
-                          ? `<span class="badge-ok">Prêt</span>`
+                          ? `<span class="badge-ok">${L("Prêt", "Ready")}</span>`
                           : `<div class="actions-bar">
-                              <button class="btn" data-setup-action="use-ollama">Ollama Local</button>
-                              <button class="btn btn-primary" data-setup-action="goto-keys">Clé API →</button>
+                              <button class="btn" data-setup-action="use-ollama">${L("Ollama Local", "Local Ollama")}</button>
+                              <button class="btn btn-primary" data-setup-action="goto-keys">${L("Clé API →", "API Key →")}</button>
                             </div>`
                       }
                     </div>
@@ -1112,16 +1140,16 @@ function renderPromptPage(): string {
                       <div class="setup-guide-left">
                         <span class="setup-step-dot ${runtimeInfo.browser_connected ? "done" : ""}">${runtimeInfo.browser_connected ? "✓" : "2"}</span>
                         <div>
-                          <div class="setup-step-name">Extension Navigateur (Chrome / Comet / Edge)</div>
-                          <div class="setup-step-sub">${runtimeInfo.browser_connected ? "Connectée · Lecture DOM en 5 ms active." : "Recommandée pour Wikipédia, YouTube, Amazon & Google en 5 ms."}</div>
+                          <div class="setup-step-name">${L("Extension Navigateur (Chrome / Comet / Edge)", "Browser Extension (Chrome / Comet / Edge)")}</div>
+                          <div class="setup-step-sub">${runtimeInfo.browser_connected ? L("Connectée · Lecture DOM en 5 ms active.", "Connected · 5 ms DOM reading active.") : L("Recommandée pour Wikipédia, YouTube, Amazon & Google en 5 ms.", "Recommended for 5 ms DOM reading on Wikipedia, YouTube, Amazon & Google.")}</div>
                         </div>
                       </div>
                       ${
                         runtimeInfo.browser_connected
                           ? `<span class="badge-ok">DOM 5 ms</span>`
                           : `<div class="actions-bar">
-                              <button class="btn" data-setup-action="open-browser-tuto">Tuto 10 s</button>
-                              <button class="btn btn-primary" data-open-ext-folder>Ouvrir dossier</button>
+                              <button class="btn" data-setup-action="open-browser-tuto">${L("Tuto 10 s", "10s Guide")}</button>
+                              <button class="btn btn-primary" data-open-ext-folder>${L("Ouvrir dossier", "Open Folder")}</button>
                             </div>`
                       }
                     </div>
@@ -1129,11 +1157,11 @@ function renderPromptPage(): string {
                       <div class="setup-guide-left">
                         <span class="setup-step-dot done">3</span>
                         <div>
-                          <div class="setup-step-name">Extensions d'applications</div>
-                          <div class="setup-step-sub">Installe Discord, Spotify, Apple Music, Notion, Figma ou VS Code en 1 clic.</div>
+                          <div class="setup-step-name">${L("Extensions d'applications", "App Extensions")}</div>
+                          <div class="setup-step-sub">${L("Installe Discord, Spotify, Apple Music, Notion, Figma ou VS Code en 1 clic.", "Install Discord, Spotify, Apple Music, Notion, Figma or VS Code in 1 click.")}</div>
                         </div>
                       </div>
-                      <button class="btn" data-setup-action="goto-extensions">Catalogue →</button>
+                      <button class="btn" data-setup-action="goto-extensions">${L("Catalogue →", "Browse →")}</button>
                     </div>
                   </div>
                 `
@@ -1149,9 +1177,17 @@ function renderPromptPage(): string {
                   ${
                     msg.needsSetup
                       ? `<div class="setup-inline-actions">
-                          <button class="btn btn-primary" data-setup-action="goto-keys">Coller ma clé API</button>
-                          <button class="btn" data-setup-action="use-ollama">Passer sur Ollama Local (0 €)</button>
-                          <button class="text-btn" data-setup-action="replay-onboarding">Tuto guidé</button>
+                          <button class="btn btn-primary" data-setup-action="goto-keys">${L("Coller ma clé API", "Add API Key")}</button>
+                          <button class="btn" data-setup-action="use-ollama">${L("Passer sur Ollama Local (0 €)", "Switch to Local Ollama ($0)")}</button>
+                          <button class="text-btn" data-setup-action="replay-onboarding">${L("Tuto guidé", "Guided Tour")}</button>
+                        </div>`
+                      : ""
+                  }
+                  ${
+                    msg.retryPrompt
+                      ? `<div class="setup-inline-actions">
+                          <button class="btn" data-retry-prompt="${escapeHtml(msg.retryPrompt)}">${L("↻ Réessayer", "↻ Retry")}</button>
+                          <button class="text-btn" data-setup-action="use-ollama">${L("Basculer sur Ollama Local", "Switch to Local Ollama")}</button>
                         </div>`
                       : ""
                   }
@@ -2211,14 +2247,14 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
 
       <div class="ext-store-subbar">
         <div class="ext-filter-pills" role="tablist">
-          <button class="ext-pill ${extFilterTab === "all" ? "active" : ""}" data-ext-filter="all">Toutes</button>
-          <button class="ext-pill ${extFilterTab === "installed" ? "active" : ""}" data-ext-filter="installed">Installées (${totalInstalled})</button>
-          <button class="ext-pill ${extFilterTab === "available" ? "active" : ""}" data-ext-filter="available">Disponibles (${totalAvailable})</button>
+          <button class="ext-pill ${extFilterTab === "all" ? "active" : ""}" data-ext-filter="all">${L("Toutes", "All")}</button>
+          <button class="ext-pill ${extFilterTab === "installed" ? "active" : ""}" data-ext-filter="installed">${L("Installées", "Installed")} (${totalInstalled})</button>
+          <button class="ext-pill ${extFilterTab === "available" ? "active" : ""}" data-ext-filter="available">${L("Disponibles", "Available")} (${totalAvailable})</button>
         </div>
         <div class="ext-subbar-links">
-          <button id="btn-open-skills-folder" class="ext-ghost-link">Dossier skills/ ↗</button>
+          <button id="btn-open-skills-folder" class="ext-ghost-link">${L("Dossier skills/ ↗", "Skills folder ↗")}</button>
           <span class="ext-subbar-sep"></span>
-          <button id="btn-refresh-exts" class="ext-ghost-link">Rafraîchir</button>
+          <button id="btn-refresh-exts" class="ext-ghost-link">${L("Rafraîchir", "Refresh")}</button>
         </div>
       </div>
 
@@ -2227,7 +2263,7 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
           ? `
             <section class="ext-section">
               <div class="ext-section-head">
-                <span class="ext-section-title">Installées (${installedExts.length + (browserMatches && runtimeInfo.browser_connected ? 1 : 0)})</span>
+                <span class="ext-section-title">${L("Installées", "Installed")} (${installedExts.length + (browserMatches && runtimeInfo.browser_connected ? 1 : 0)})</span>
                 <span class="ext-section-chevron">›</span>
               </div>
               <div class="ext-store-grid">
@@ -2244,7 +2280,7 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
           ? `
             <section class="ext-section">
               <div class="ext-section-head">
-                <span class="ext-section-title">Disponibles à installer (${availableExts.length + (browserMatches && !runtimeInfo.browser_connected ? 1 : 0)})</span>
+                <span class="ext-section-title">${L("Disponibles à installer", "Available to install")} (${availableExts.length + (browserMatches && !runtimeInfo.browser_connected ? 1 : 0)})</span>
                 <span class="ext-section-chevron">›</span>
               </div>
               <div class="ext-store-grid">
@@ -2934,8 +2970,13 @@ function bindEvents(): void {
     });
   });
 
-  // API Keys inputs
+  // API Keys inputs (sauvegarde instantanée dès la frappe/collage pour 0 clé perdue)
   document.querySelectorAll<HTMLInputElement>("[data-api-key]").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const provider = inp.dataset.apiKey as ProviderId;
+      apiKeys[provider] = inp.value.trim();
+      saveApiKeys();
+    });
     inp.addEventListener("change", () => {
       const provider = inp.dataset.apiKey as ProviderId;
       apiKeys[provider] = inp.value.trim();
@@ -3064,8 +3105,17 @@ function bindEvents(): void {
     render();
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-setup-action]").forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>("[data-retry-prompt]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      const promptText = (btn.dataset.retryPrompt ?? "").trim();
+      if (promptText && !sendingPrompt) {
+        submitPrompt(promptText);
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-setup-action]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
       const action = btn.dataset.setupAction;
       if (action === "goto-keys") {
         activeTab = "settings";
@@ -3075,7 +3125,7 @@ function bindEvents(): void {
         const ollamaModel = MODELS.find((m) => m.provider === "ollama");
         if (ollamaModel) {
           selectedModelId = ollamaModel.id;
-          showToast(`${ollamaModel.name} activé (100 % local gratuit) !`);
+          showToast(L(`${ollamaModel.name} activé (100 % local gratuit) !`, `${ollamaModel.name} enabled (100% free & local)!`));
           render();
         }
       } else if (action === "open-browser-tuto") {
@@ -3086,6 +3136,21 @@ function bindEvents(): void {
         render();
       } else if (action === "replay-onboarding") {
         onboardingStep = 1;
+        render();
+      } else if (action === "open-ax-settings") {
+        try {
+          await invoke("open_accessibility_settings");
+          showToast(L("Active Cluser dans Accessibilité puis clique Revérifier.", "Enable Cluser in Accessibility then click Recheck."));
+        } catch (err) {
+          showToast(String(err));
+        }
+      } else if (action === "recheck-ax") {
+        accessibilityGranted = await invoke<boolean>("check_accessibility_permission").catch(() => true);
+        showToast(
+          accessibilityGranted
+            ? L("Accessibilité macOS activée ✓", "macOS Accessibility granted ✓")
+            : L("Accessibilité pas encore détectée — vérifie Réglages Système.", "Accessibility still off — check System Settings.")
+        );
         render();
       }
     });
@@ -3851,6 +3916,15 @@ async function bootstrap(): Promise<void> {
     mcpBinaryInfo = await invoke<McpBinaryInfo>("locate_mcp_binary").catch(() => mcpBinaryInfo);
     extensionDirPath = await invoke<string>("locate_extension_dir").catch(() => extensionDirPath);
     appExtensions = await invoke<AppExtension[]>("list_app_extensions").catch(() => []);
+    accessibilityGranted = await invoke<boolean>("check_accessibility_permission").catch(() => true);
+    detectedOllamaModels = await invoke<string[]>("list_ollama_models", { baseUrl: apiKeys.ollama }).catch(() => []);
+    if (detectedOllamaModels.length > 0) {
+      const ollamaEntry = MODELS.find((m) => m.provider === "ollama");
+      if (ollamaEntry && !detectedOllamaModels.some((m) => m === ollamaEntry.apiModel)) {
+        ollamaEntry.apiModel = detectedOllamaModels[0];
+        ollamaEntry.name = `${detectedOllamaModels[0]} (Local)`;
+      }
+    }
     openWindows = await invoke<OpenWindowDto[]>("list_open_windows").catch(() => []);
 
     await listen<{ x: number; y: number; label?: string }>("demo-cursor-step", (event) => {

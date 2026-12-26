@@ -7,10 +7,15 @@
   const DANGEROUS_PATTERNS = [
     /passer la commande/i,
     /acheter maintenant/i,
+    /acheter cet article/i,
     /acheter en 1[- ]?clic/i,
+    /valider la commande/i,
     /buy now/i,
     /place your order/i,
+    /place order/i,
     /proceed to checkout/i,
+    /complete purchase/i,
+    /pay now/i,
     /valider.*paiement/i,
     /confirmer.*achat/i,
     /\bpayer\b/i,
@@ -19,7 +24,7 @@
     /close.*account/i,
   ];
 
-  const SENSITIVE_INPUT_PATTERN = /(password|passwd|cc-number|cc-csc|cvv|cvc|cardnumber|iban)/i;
+  const SENSITIVE_INPUT_PATTERN = /(password|passwd|mot de passe|cc-number|cc-csc|cvv|cvc|cardnumber|iban|one-time-code|otp|2fa|totp)/i;
 
   let nodeMap = new Map();
 
@@ -35,6 +40,7 @@
       el.getAttribute("name") || "",
       el.getAttribute("id") || "",
       el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
     ].join(" ");
     return SENSITIVE_INPUT_PATTERN.test(meta);
   }

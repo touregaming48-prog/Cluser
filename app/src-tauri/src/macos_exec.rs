@@ -15,6 +15,56 @@ fn normalize_typed_text(raw: &str) -> String {
         .replace("\\t", "    ")
 }
 
+/// Garde-fou sécurité natif (défense en profondeur) : bloque les clics irréversibles
+/// (paiement, achat 1-clic, suppression de compte) même en mode Autonome.
+fn is_dangerous_click_label(label: &str) -> bool {
+    let lower = label.to_lowercase();
+    const PATTERNS: &[&str] = &[
+        "passer la commande",
+        "acheter maintenant",
+        "acheter cet article",
+        "acheter en 1-clic",
+        "acheter en 1 clic",
+        "buy now",
+        "place your order",
+        "place order",
+        "proceed to checkout",
+        "complete purchase",
+        "pay now",
+        "valider le paiement",
+        "confirmer l'achat",
+        "valider la commande",
+        "supprimer le compte",
+        "supprimer mon compte",
+        "delete account",
+        "delete my account",
+        "permanently delete",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+/// Garde-fou sécurité natif : bloque la saisie automatique dans un champ mot de passe / CB / OTP.
+fn is_sensitive_field_label(label: &str) -> bool {
+    let lower = label.to_lowercase();
+    const PATTERNS: &[&str] = &[
+        "mot de passe",
+        "password",
+        "passwd",
+        "carte bancaire",
+        "credit card",
+        "card number",
+        "numéro de carte",
+        "cvv",
+        "cvc",
+        "iban",
+        "code de sécurité",
+        "one-time code",
+        "code 2fa",
+        "otp",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     for b in input.as_bytes() {
@@ -452,7 +502,7 @@ impl DesktopExecutor {
         self.show_cursor(
             ax,
             ay,
-            &format!("Lecture DOM · {}", &title.chars().take(24).collect::<String>()),
+            &format!("Lecture DOM · {}", title.chars().take(24).collect::<String>()),
             None,
         );
         let url = res.get("url").and_then(Value::as_str).unwrap_or("");
@@ -613,6 +663,18 @@ impl DesktopExecutor {
             "courrier" | "mail" => "Mail",
             "musique" | "music" | "apple music" | "apple musique" | "itunes" => "Music",
             "aperçu" | "apercu" | "preview" => "Preview",
+            "rappels" | "reminders" => "Reminders",
+            "messages" | "imessage" => "Messages",
+            "photos" => "Photos",
+            "terminal" => "Terminal",
+            "safari" => "Safari",
+            "spotify" => "Spotify",
+            "discord" => "Discord",
+            "slack" => "Slack",
+            "whatsapp" => "WhatsApp",
+            "figma" => "Figma",
+            "notion" => "Notion",
+            "obsidian" => "Obsidian",
             _ => app_name.trim(),
         }
     }
@@ -1436,7 +1498,8 @@ if (procs.length === 0) {
             _ => ScrollDirection::Down,
         };
         let lines = amount.clamp(1, 20) as u32;
-        self.show_cursor(640.0, 420.0, &format!("Scroll · {dir}"), None);
+        let (ax, ay) = self.active_window_anchor(0.50, 0.52, 640.0, 420.0);
+        self.show_cursor(ax, ay, &format!("Scroll · {dir}"), None);
         self.win_adapter.scroll(None, scroll_dir, lines)?;
         thread::sleep(Duration::from_millis(220));
         Ok(format!("Défilement {dir} ({lines} crans) effectué sur Windows"))
@@ -1484,11 +1547,19 @@ if (procs.length === 0) {
 
         // Sinon (clic droit / milieu, élément natif, menu contextuel ou clic à coordonnées directes) :
         let node = if let Some(elem_id) = id {
-            self.last_nodes
+            let found = self
+                .last_nodes
                 .iter()
                 .find(|n| n.id == elem_id)
                 .cloned()
-                .ok_or_else(|| format!("Élément [{elem_id}] introuvable (appelle get_ui_tree d'abord)"))?
+                .ok_or_else(|| format!("Élément [{elem_id}] introuvable (appelle get_ui_tree d'abord)"))?;
+            if is_dangerous_click_label(&found.name) {
+                return Err(format!(
+                    "Sécurité Cluser : clic bloqué sur l'action critique \"{}\". L'utilisateur doit la valider manuellement.",
+                    found.name
+                ));
+            }
+            found
         } else {
             let cx = x.unwrap_or(640.0);
             let cy = y.unwrap_or(380.0);
@@ -1627,6 +1698,14 @@ if (procs.length === 0) {
             .collect();
 
         if let Some(target_id) = id {
+            if let Some(cached) = self.last_nodes.iter().find(|n| n.id == target_id) {
+                if is_sensitive_field_label(&cached.name) {
+                    return Err(format!(
+                        "Sécurité Cluser : saisie bloquée dans le champ sensible \"{}\".",
+                        cached.name
+                    ));
+                }
+            }
             if self.last_tree_from_browser && self.browser.is_connected() {
                 let res = self.browser.call(
                     "type",
@@ -1982,7 +2061,7 @@ mod macos_cg {
 
 #[cfg(test)]
 mod common_tests {
-    use super::normalize_typed_text;
+    use super::{is_dangerous_click_label, is_sensitive_field_label, normalize_typed_text};
 
     #[test]
     fn normalize_typed_text_unescapes_literal_newlines_and_tabs() {
@@ -1992,14 +2071,27 @@ mod common_tests {
         );
         assert_eq!(normalize_typed_text("A\r\nB\\r\\nC"), "A\nB\nC");
     }
+
+    #[test]
+    fn native_safety_guards_block_payments_and_passwords() {
+        assert!(is_dangerous_click_label("Acheter cet article"));
+        assert!(is_dangerous_click_label("Place Your Order"));
+        assert!(is_dangerous_click_label("Supprimer mon compte"));
+        assert!(!is_dangerous_click_label("Ajouter au panier"));
+        assert!(!is_dangerous_click_label("Rechercher"));
+
+        assert!(is_sensitive_field_label("Mot de passe"));
+        assert!(is_sensitive_field_label("Credit card number"));
+        assert!(is_sensitive_field_label("Code 2FA / OTP"));
+        assert!(!is_sensitive_field_label("Rechercher sur Wikipédia"));
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     #[test]
     fn macos_perception_helper_is_compiled_by_build_script() {
-        let bin = option_env!("NONAME_MACOS_PERCEPTION_BIN")
-            .expect("NONAME_MACOS_PERCEPTION_BIN doit être défini par build.rs sur macOS");
+        let bin = env!("NONAME_MACOS_PERCEPTION_BIN");
         assert!(
             std::path::Path::new(bin).is_file(),
             "Le helper compilé noname-macos-perception doit exister à {bin}"
