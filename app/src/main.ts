@@ -4031,9 +4031,22 @@ function render(): void {
 }
 
 window.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+  if (!(e.metaKey || e.ctrlKey)) return;
+  const k = e.key.toLowerCase();
+  if (k === "b") {
     e.preventDefault();
     toggleSidebar();
+  } else if (k === ",") {
+    e.preventDefault();
+    activeTab = "settings";
+    settingsSubTab = "general";
+    render();
+  } else if (k === "n" && !e.shiftKey) {
+    e.preventDefault();
+    activeTab = "prompt";
+    startNewConversation();
+    render();
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#prompt-input")?.focus());
   }
 });
 
@@ -4139,6 +4152,52 @@ async function bootstrap(): Promise<void> {
       demoRunning = false;
       pendingPermission = null;
       showToast(t().permissions.stopToast);
+    });
+
+    await listen<{ tab?: TabId; subtab?: SettingsSubTab; new_chat?: boolean }>(
+      "tray-navigate",
+      (event) => {
+        const { tab, subtab, new_chat } = event.payload || {};
+        if (tab) activeTab = tab;
+        if (subtab) settingsSubTab = subtab;
+        if (new_chat) {
+          activeTab = "prompt";
+          startNewConversation();
+        }
+        render();
+        if (new_chat || tab === "prompt") {
+          requestAnimationFrame(() =>
+            document.querySelector<HTMLTextAreaElement>("#prompt-input")?.focus()
+          );
+        }
+      }
+    );
+
+    await listen("tray-toggle-sidebar", () => {
+      toggleSidebar();
+    });
+
+    await listen("tray-toggle-pause", () => {
+      const nextPaused = agentState !== "paused";
+      agentState = nextPaused ? "paused" : "ready";
+      void invoke("send_pause_state", { paused: nextPaused }).catch(() => {});
+      showToast(
+        nextPaused
+          ? L("Cluser mis en pause.", "Cluser paused.")
+          : L("Cluser repris.", "Cluser resumed.")
+      );
+      render();
+    });
+
+    await listen<string>("tray-set-mode", (event) => {
+      const next = event.payload === "autonomous" ? "autonomous" : "supervised";
+      controlMode = next;
+      showToast(
+        next === "autonomous"
+          ? L("Mode Autonome activé.", "Autonomous mode enabled.")
+          : L("Mode Supervisé activé.", "Supervised mode enabled.")
+      );
+      render();
     });
 
     await listen<CoreToAppEvent>("ipc-core-event", (event) => {

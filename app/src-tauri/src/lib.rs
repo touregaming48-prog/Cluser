@@ -798,11 +798,268 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+fn open_external_link(url: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = url;
+    }
+}
+
+fn handle_menu_action(app: &AppHandle, id: &str) {
+    match id {
+        "tray_open" | "menu_open" => show_main_window(app),
+        "tray_new_prompt" | "menu_new_prompt" => {
+            show_main_window(app);
+            let _ = app.emit_to("main", "tray-navigate", json!({ "tab": "prompt", "new_chat": true }));
+        }
+        "tray_toggle_pause" | "menu_toggle_pause" => {
+            let _ = app.emit_to("main", "tray-toggle-pause", ());
+        }
+        "tray_stop" | "menu_stop" => {
+            let state = app.state::<SharedState>();
+            execute_emergency_stop(app, &state, "Emergency stop triggered from menu bar");
+        }
+        "tray_mode_supervised" | "menu_mode_supervised" => {
+            let _ = app.emit_to("main", "tray-set-mode", "supervised");
+        }
+        "tray_mode_autonomous" | "menu_mode_autonomous" => {
+            let _ = app.emit_to("main", "tray-set-mode", "autonomous");
+        }
+        "tray_nav_prompt" | "menu_nav_prompt" => {
+            show_main_window(app);
+            let _ = app.emit_to("main", "tray-navigate", json!({ "tab": "prompt" }));
+        }
+        "tray_nav_activity" | "menu_nav_activity" => {
+            show_main_window(app);
+            let _ = app.emit_to("main", "tray-navigate", json!({ "tab": "activity" }));
+        }
+        "tray_nav_desktop" | "menu_nav_desktop" => {
+            show_main_window(app);
+            let _ = app.emit_to("main", "tray-navigate", json!({ "tab": "desktop" }));
+        }
+        "tray_nav_extensions" | "menu_nav_extensions" => {
+            show_main_window(app);
+            let _ = app.emit_to("main", "tray-navigate", json!({ "tab": "extensions" }));
+        }
+        "tray_nav_permissions" | "menu_nav_permissions" => {
+            show_main_window(app);
+            let _ = app.emit_to(
+                "main",
+                "tray-navigate",
+                json!({ "tab": "settings", "subtab": "permissions" }),
+            );
+        }
+        "tray_nav_settings" | "menu_settings" => {
+            show_main_window(app);
+            let _ = app.emit_to(
+                "main",
+                "tray-navigate",
+                json!({ "tab": "settings", "subtab": "general" }),
+            );
+        }
+        "menu_toggle_sidebar" => {
+            show_main_window(app);
+            let _ = app.emit_to("main", "tray-toggle-sidebar", ());
+        }
+        "tray_accessibility" | "menu_accessibility" => {
+            let _ = open_accessibility_settings();
+        }
+        "tray_docs" | "menu_docs" => {
+            open_external_link("https://github.com/touregaming48-prog/Cluser");
+        }
+        "menu_security" => {
+            open_external_link("https://github.com/touregaming48-prog/Cluser/blob/main/SECURITY.md");
+        }
+        "menu_issue" => {
+            open_external_link("https://github.com/touregaming48-prog/Cluser/issues");
+        }
+        "tray_quit" => {
+            let state = app.state::<SharedState>();
+            execute_emergency_stop(app, &state, "Closing Cluser");
+            app.exit(0);
+        }
+        _ => {}
+    }
+}
+
+fn setup_app_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+    // 1. Cluser (Application menu on macOS)
+    let settings_item = MenuItem::with_id(app, "menu_settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+    let app_sub = Submenu::with_items(
+        app,
+        "Cluser",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, Some("About Cluser"), None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &settings_item,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, Some("Quit Cluser"))?,
+        ],
+    )?;
+
+    // 2. File
+    let new_prompt = MenuItem::with_id(app, "menu_new_prompt", "New Prompt", true, Some("CmdOrCtrl+N"))?;
+    let file_sub = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &new_prompt,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+
+    // 3. Edit (preserves native macOS Cmd+C/V/X/A/Z everywhere)
+    let edit_sub = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+
+    // 4. View
+    let toggle_sidebar = MenuItem::with_id(app, "menu_toggle_sidebar", "Toggle Sidebar", true, Some("CmdOrCtrl+B"))?;
+    let nav_prompt = MenuItem::with_id(app, "menu_nav_prompt", "Prompt", true, Some("CmdOrCtrl+1"))?;
+    let nav_activity = MenuItem::with_id(app, "menu_nav_activity", "Activity", true, Some("CmdOrCtrl+2"))?;
+    let nav_desktop = MenuItem::with_id(app, "menu_nav_desktop", "AI Desktop", true, Some("CmdOrCtrl+3"))?;
+    let nav_ext = MenuItem::with_id(app, "menu_nav_extensions", "Extensions", true, Some("CmdOrCtrl+4"))?;
+    let nav_perm = MenuItem::with_id(
+        app,
+        "menu_nav_permissions",
+        "Permissions & Displays",
+        true,
+        Some("CmdOrCtrl+5"),
+    )?;
+    let view_sub = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &toggle_sidebar,
+            &PredefinedMenuItem::separator(app)?,
+            &nav_prompt,
+            &nav_activity,
+            &nav_desktop,
+            &nav_ext,
+            &nav_perm,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::fullscreen(app, None)?,
+        ],
+    )?;
+
+    // 5. Agent (quick control right from the Apple top bar!)
+    let mode_sup = MenuItem::with_id(app, "menu_mode_supervised", "Supervised Mode (Ask)", true, None::<&str>)?;
+    let mode_auto = MenuItem::with_id(app, "menu_mode_autonomous", "Autonomous Mode", true, None::<&str>)?;
+    let toggle_pause = MenuItem::with_id(app, "menu_toggle_pause", "Pause / Resume AI", true, Some("CmdOrCtrl+Shift+P"))?;
+    let stop_item = MenuItem::with_id(app, "menu_stop", "Emergency Stop (Ctrl+Alt+Esc)", true, None::<&str>)?;
+    let agent_sub = Submenu::with_items(
+        app,
+        "Agent",
+        true,
+        &[
+            &mode_sup,
+            &mode_auto,
+            &PredefinedMenuItem::separator(app)?,
+            &toggle_pause,
+            &stop_item,
+        ],
+    )?;
+
+    // 6. Window
+    let window_sub = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+
+    // 7. Help
+    let docs_item = MenuItem::with_id(app, "menu_docs", "Cluser Documentation (GitHub)", true, None::<&str>)?;
+    let sec_item = MenuItem::with_id(app, "menu_security", "Security Policy", true, None::<&str>)?;
+    let issue_item = MenuItem::with_id(app, "menu_issue", "Report an Issue…", true, None::<&str>)?;
+    #[cfg(target_os = "macos")]
+    let help_sub = {
+        let ax_item = MenuItem::with_id(
+            app,
+            "menu_accessibility",
+            "Open macOS Accessibility Settings…",
+            true,
+            None::<&str>,
+        )?;
+        Submenu::with_items(
+            app,
+            "Help",
+            true,
+            &[
+                &docs_item,
+                &sec_item,
+                &issue_item,
+                &PredefinedMenuItem::separator(app)?,
+                &ax_item,
+            ],
+        )?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let help_sub = Submenu::with_items(app, "Help", true, &[&docs_item, &sec_item, &issue_item])?;
+
+    let menu = Menu::with_items(
+        app,
+        &[&app_sub, &file_sub, &edit_sub, &view_sub, &agent_sub, &window_sub, &help_sub],
+    )?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app_handle, event| {
+        handle_menu_action(app_handle, event.id.as_ref());
+    });
+    Ok(())
+}
+
 fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem};
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+    let status_header = MenuItem::with_id(
+        app,
+        "tray_status_hdr",
+        "Cluser v0.1 · Local AI Engine",
+        false,
+        None::<&str>,
+    )?;
     let open_item = MenuItem::with_id(app, "tray_open", "Open Cluser", true, None::<&str>)?;
+    let new_prompt = MenuItem::with_id(app, "tray_new_prompt", "New Prompt", true, None::<&str>)?;
+    let pause_item = MenuItem::with_id(app, "tray_toggle_pause", "Pause / Resume AI", true, None::<&str>)?;
     let stop_item = MenuItem::with_id(
         app,
         "tray_stop",
@@ -810,25 +1067,81 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+
+    let mode_sup = MenuItem::with_id(app, "tray_mode_supervised", "Supervised (Ask)", true, None::<&str>)?;
+    let mode_auto = MenuItem::with_id(app, "tray_mode_autonomous", "Autonomous", true, None::<&str>)?;
+    let mode_sub = Submenu::with_items(app, "Control Mode", true, &[&mode_sup, &mode_auto])?;
+
+    let nav_desktop = MenuItem::with_id(app, "tray_nav_desktop", "AI Desktop & Cursor", true, None::<&str>)?;
+    let nav_ext = MenuItem::with_id(app, "tray_nav_extensions", "Extensions", true, None::<&str>)?;
+    let nav_perm = MenuItem::with_id(app, "tray_nav_permissions", "Permissions & Displays", true, None::<&str>)?;
+    let nav_settings = MenuItem::with_id(app, "tray_nav_settings", "Settings…", true, None::<&str>)?;
+    let docs_item = MenuItem::with_id(app, "tray_docs", "Documentation (GitHub)", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "tray_quit", "Quit Cluser", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_item, &stop_item, &quit_item])?;
+
+    #[cfg(target_os = "macos")]
+    let menu = {
+        let ax_item = MenuItem::with_id(
+            app,
+            "tray_accessibility",
+            "macOS Accessibility Settings…",
+            true,
+            None::<&str>,
+        )?;
+        Menu::with_items(
+            app,
+            &[
+                &status_header,
+                &PredefinedMenuItem::separator(app)?,
+                &open_item,
+                &new_prompt,
+                &pause_item,
+                &stop_item,
+                &PredefinedMenuItem::separator(app)?,
+                &mode_sub,
+                &PredefinedMenuItem::separator(app)?,
+                &nav_desktop,
+                &nav_ext,
+                &nav_perm,
+                &nav_settings,
+                &PredefinedMenuItem::separator(app)?,
+                &ax_item,
+                &docs_item,
+                &PredefinedMenuItem::separator(app)?,
+                &quit_item,
+            ],
+        )?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let menu = Menu::with_items(
+        app,
+        &[
+            &status_header,
+            &PredefinedMenuItem::separator(app)?,
+            &open_item,
+            &new_prompt,
+            &pause_item,
+            &stop_item,
+            &PredefinedMenuItem::separator(app)?,
+            &mode_sub,
+            &PredefinedMenuItem::separator(app)?,
+            &nav_desktop,
+            &nav_ext,
+            &nav_perm,
+            &nav_settings,
+            &PredefinedMenuItem::separator(app)?,
+            &docs_item,
+            &PredefinedMenuItem::separator(app)?,
+            &quit_item,
+        ],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("cluser-tray")
         .menu(&menu)
         .tooltip("Cluser — AI Desktop Engine (Ctrl+Alt+Esc to stop)")
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "tray_open" => show_main_window(app),
-            "tray_stop" => {
-                let state = app.state::<SharedState>();
-                execute_emergency_stop(app, &state, "Emergency stop triggered from menu bar");
-            }
-            "tray_quit" => {
-                let state = app.state::<SharedState>();
-                execute_emergency_stop(app, &state, "Closing Cluser");
-                app.exit(0);
-            }
-            _ => {}
+        .on_menu_event(|app, event| {
+            handle_menu_action(app, event.id.as_ref());
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -841,8 +1154,19 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(tpl_icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png")) {
+            builder = builder.icon_templated(tpl_icon);
+        } else if let Some(icon) = app.default_window_icon().cloned() {
+            builder = builder.icon(icon);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(icon) = app.default_window_icon().cloned() {
+            builder = builder.icon(icon);
+        }
     }
 
     builder.build(app)?;
@@ -875,6 +1199,7 @@ pub fn run() {
                 perm_gate: PermissionGate::new(),
             });
             let _ = configure_overlay_window(app.handle());
+            let _ = setup_app_menu(app);
             let _ = setup_system_tray(app);
             let _ = app.global_shortcut().register(emergency_shortcut);
 
