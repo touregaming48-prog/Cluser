@@ -199,7 +199,8 @@ impl DesktopExecutor {
     fn active_window_anchor(&self, fx: f64, fy: f64, fallback_x: f64, fallback_y: f64) -> (f64, f64) {
         use noname_os_adapter::OsAdapter;
 
-        if let Ok(wins) = self.win_adapter.list_windows() {
+        let mut adapter = noname_os_adapter::windows::WindowsAdapter::default();
+        if let Ok(wins) = adapter.list_windows() {
             if let Some(fg) = wins.into_iter().find(|w| w.is_foreground) {
                 if fg.bounds.w > 60 && fg.bounds.h > 60 {
                     let scale = self.overlay_scale_factor();

@@ -64,7 +64,7 @@ impl DoctorReport {
 
     pub fn format_human(&self) -> String {
         let mut out = format!(
-            "NoNameProject MCP Server — Diagnostic (--doctor)\nVersion : {} ({}/{})\n\n",
+            "Cluser MCP Server — Diagnostic (--doctor)\nVersion : {} ({}/{})\n\n",
             self.version, self.os, self.arch
         );
         for check in &self.checks {
@@ -245,7 +245,7 @@ fn check_ipc_bridge(ipc_url: Option<&str>) -> DoctorCheck {
             label: "Pont IPC Desktop",
             status: CheckStatus::Warn,
             detail: "Mode --no-ipc actif (permissions interactives désactivées)".into(),
-            hint: Some("Retire --no-ipc lorsque l'app desktop NoNameProject est ouverte".into()),
+            hint: Some("Retire --no-ipc lorsque l'app desktop Cluser est ouverte".into()),
         };
     };
 
@@ -263,7 +263,7 @@ fn check_ipc_bridge(ipc_url: Option<&str>) -> DoctorCheck {
             status: CheckStatus::Warn,
             detail: format!("Port IPC {url} non joignable"),
             hint: Some(
-                "Lance l'app desktop NoNameProject pour activer le mode supervisé et le curseur overlay"
+                "Lance l'app desktop Cluser (ex: Cluser --background) pour activer le mode supervisé et le curseur overlay"
                     .into(),
             ),
         },

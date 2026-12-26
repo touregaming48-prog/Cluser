@@ -917,7 +917,9 @@ fn resolve_ipc_url_from_args(args: &[String]) -> Option<String> {
     if args.iter().any(|a| a == "--no-ipc") {
         return None;
     }
-    let mut url = std::env::var("NONAME_IPC_URL").unwrap_or_else(|_| DEFAULT_IPC_URL.to_string());
+    let mut url = std::env::var("CLUSER_IPC_URL")
+        .or_else(|_| std::env::var("NONAME_IPC_URL"))
+        .unwrap_or_else(|_| DEFAULT_IPC_URL.to_string());
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--ipc" {
@@ -966,7 +968,7 @@ fn format_version_line() -> String {
 
 fn format_help_text() -> String {
     format!(
-        "{}\n\
+        "Cluser MCP Server — {}\n\
 Usage: noname-mcp-server [OPTIONS]\n\
 \n\
 Options:\n\
@@ -974,7 +976,7 @@ Options:\n\
   --version, -V       Affiche la version, l'OS et l'architecture\n\
   --help, -h          Affiche cette aide\n\
   --mock              Utilise l'adaptateur simulé (développement/tests)\n\
-  --ipc <ws://...>    URL WebSocket IPC (défaut: {DEFAULT_IPC_URL} ou NONAME_IPC_URL)\n\
+  --ipc <ws://...>    URL WebSocket IPC (défaut: {DEFAULT_IPC_URL} ou CLUSER_IPC_URL / NONAME_IPC_URL)\n\
   --no-ipc            Désactive la connexion WebSocket IPC (sans popup interactive)\n",
         format_version_line()
     )

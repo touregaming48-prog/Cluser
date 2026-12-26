@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Suite de benchmarks reproductibles — NoNameProject (A13)
+ * Suite de benchmarks reproductibles — Cluser (A13)
  *
  * Compare sur 5 scénarios standards + mesures OS natives réelles :
  * - Latence (ms) : Arbre UI + Delta vs baseline screenshots plein écran
@@ -451,7 +451,7 @@ async function runLiveMeasurements() {
 function buildReportMarkdown(data) {
   const { env, mock, live, totals } = data;
   const lines = [
-    "# Rapport de Benchmarks — NoNameProject (`noname-mcp-server`)",
+    "# Rapport de Benchmarks — Cluser (`noname-mcp-server`)",
     "",
     `> Généré automatiquement par \`node benchmarks/bench.mjs\` le **${env.timestamp}**.`,
     "",

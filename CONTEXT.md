@@ -55,6 +55,19 @@
 > - **Prochaine étape :** ...
 > ```
 
+### 2026-12-26 — Elies / Dev 1 (`feat/r2-a16-cluser-core-rebrand`, **A16 Cluser Core + auto-wake `--background` + fix Windows `E0596` + installateurs `.msi`/`.exe` vérifiés ✅**)
+- **Fait :**
+  - **Fix compil Windows (`app/src-tauri/src/macos_exec.rs:202`)** : les 8 commits Cluser d'Idrissa (`2dfc89f`) cassaient la compil Windows (`E0596: cannot borrow self.win_adapter as mutable` dans `active_window_anchor(&self, ...)`). Corrigé avec un `WindowsAdapter::default()` local (strictement Windows-only, 0 impact macOS).
+  - **A16 — Rebranding `Cluser` (`core/` + `benchmarks/` + `docs/RUN2-ROADMAP.md`)** : bannières/messages `--doctor`, `--help`, fail-closed IPC et rapports `benchmarks/` passés à **Cluser** (noms Cargo/binaire `noname-mcp-server` conservés pour compatibilité) + support des variables `CLUSER_IPC_URL`, `CLUSER_INSTANT_MOUSE`, `CLUSER_KEEP_CURSOR` (fallback `NONAME_*`).
+  - **Réveil automatique `Cluser --background` (`core/mcp-server/src/ipc.rs`)** : si `127.0.0.1:47890` est fermé au démarrage de `IpcClient::start`, tente un lancement silencieux du binaire `Cluser` en `--background` (désactivable via `CLUSER_NO_AUTO_WAKE=1`, chemin surchargeable via `CLUSER_APP_BIN`).
+  - **Installateurs Windows réels générés et vérifiés (`npx tauri build`)** :
+    - **`Cluser_0.1.0_x64_en-US.msi`** : **`4,94 Mio` (`5 181 440` o)**
+    - **`Cluser_0.1.0_x64-setup.exe`** : **`3,40 Mio` (`3 564 521` o)**
+    - Sidecar embarqué `noname-mcp-server.exe` : **`0,91 Mo` (`951 296` o)** + `resources/browser-bridge/` inclus.
+  - **Tests :** `cargo fmt --all -- --check` ✅, `cargo clippy --workspace --all-targets -- -D warnings` (**0 warning**) ✅, `cargo test --workspace` (**85/85 passés** : `44` mcp-server, `37` os-adapter + 6 ignorés, `4` protocol) ✅, `app/src-tauri` `cargo test` (**10/10 passés**) ✅, `app/` build (**285 ms**) ✅.
+- **Décisions / Changements de contrat :** Un seul correctif minimal Windows-only dans `app/src-tauri/src/macos_exec.rs` (2 lignes) pour débloquer la release Windows 11.
+- **Prochaine étape :** Merge PR #22, test rapide de `Cluser_0.1.0_x64-setup.exe` / `.msi` avec Idrissa demain à 10h, puis passage en **Public** + tag Release **`v1.0.0`** !
+
 ### 2026-12-25 — Drissa / Dev 2 (`main`, **Identité officielle Cluser + Logo OS + Mode Arrière-Plan Tray transparent ✅**)
 - **Fait :**
   - **Identité Cluser & Logos natifs** : logo obsidienne `#05060A` détouré en variantes dédiées macOS (`icon.icns` squircle + `icon.png`), Windows (`icon.ico` multi-résolutions `16→256 px`), glyphe vectoriel minimaliste dans la sidebar, icônes extension `browser-bridge`, hero logo `README.md` et assets GitHub (`docs/assets/cluser-avatar-github.png`, `cluser-social-preview.png`).

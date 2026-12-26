@@ -48,6 +48,92 @@ pub struct IpcClient {
     stop_worker: Arc<AtomicBool>,
 }
 
+pub(crate) fn resolve_cluser_app_candidates(
+    current_exe: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(custom) = std::env::var("CLUSER_APP_BIN") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            out.push(std::path::PathBuf::from(trimmed));
+        }
+    }
+    if let Some(exe) = current_exe {
+        if let Some(dir) = exe.parent() {
+            #[cfg(target_os = "windows")]
+            {
+                out.push(dir.join("Cluser.exe"));
+                if let Some(parent) = dir.parent() {
+                    out.push(parent.join("Cluser.exe"));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(contents_dir) = dir.parent() {
+                    out.push(contents_dir.join("MacOS").join("Cluser"));
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            out.push(
+                std::path::PathBuf::from(local_app_data)
+                    .join("Cluser")
+                    .join("Cluser.exe"),
+            );
+        }
+        if let Ok(program_files) = std::env::var("ProgramFiles") {
+            out.push(
+                std::path::PathBuf::from(program_files)
+                    .join("Cluser")
+                    .join("Cluser.exe"),
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        out.push(std::path::PathBuf::from(
+            "/Applications/Cluser.app/Contents/MacOS/Cluser",
+        ));
+    }
+    out
+}
+
+#[cfg(not(test))]
+fn try_auto_wake_cluser_background(url: &str) {
+    if url != DEFAULT_IPC_URL {
+        return;
+    }
+    let disabled = std::env::var("CLUSER_NO_AUTO_WAKE")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if disabled {
+        return;
+    }
+    if let Ok(addr) = "127.0.0.1:47890".parse() {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+            return;
+        }
+    }
+    let current_exe = std::env::current_exe().ok();
+    for candidate in resolve_cluser_app_candidates(current_exe.as_deref()) {
+        if candidate.is_file() {
+            let _ = std::process::Command::new(&candidate)
+                .arg("--background")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+fn try_auto_wake_cluser_background(_url: &str) {}
+
 impl IpcClient {
     pub fn disabled() -> Self {
         Self {
@@ -66,6 +152,7 @@ impl IpcClient {
     }
 
     pub fn start(url: String) -> Self {
+        try_auto_wake_cluser_background(&url);
         let (tx, rx): (Sender<String>, Receiver<String>) = mpsc::channel();
         let connected = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
@@ -184,7 +271,7 @@ impl IpcClient {
     ) -> Result<(), String> {
         if !self.is_connected() {
             return Err(format!(
-                "Application NoNameProject non connectée ({DEFAULT_IPC_URL}) : impossible de valider la permission '{scope}' pour '{tool_name}'. Ouvre l'app desktop ou passe --no-ipc."
+                "Application Cluser non connectée ({DEFAULT_IPC_URL}) : impossible de valider la permission '{scope}' pour '{tool_name}'. Ouvre Cluser (`Cluser --background`) ou passe --no-ipc."
             ));
         }
 
@@ -839,5 +926,20 @@ mod tests {
         );
 
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn resolve_cluser_app_candidates_returns_relative_and_standard_paths() {
+        let fake_exe = if cfg!(target_os = "windows") {
+            std::path::Path::new(r"C:\Program Files\Cluser\resources\noname-mcp-server.exe")
+        } else {
+            std::path::Path::new("/Applications/Cluser.app/Contents/Resources/noname-mcp-server")
+        };
+        let candidates = resolve_cluser_app_candidates(Some(fake_exe));
+        assert!(!candidates.is_empty());
+        assert!(candidates.iter().any(|p| {
+            let s = p.to_string_lossy();
+            s.contains("Cluser")
+        }));
     }
 }
