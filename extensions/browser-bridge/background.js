@@ -184,36 +184,53 @@ async function handleCommand(cmd) {
 
 function connect(force = false) {
   if (force && ws) {
+    const prev = ws;
+    prev.onopen = prev.onmessage = prev.onclose = prev.onerror = null;
+    ws = null;
     try {
-      ws.close();
+      prev.close();
     } catch {
       // ignore
     }
-    ws = null;
   }
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
+  let socket;
   try {
-    ws = new WebSocket(WS_URL);
+    socket = new WebSocket(WS_URL);
+    ws = socket;
   } catch {
     updateBadge();
     scheduleReconnect();
     return;
   }
 
-  ws.onopen = () => {
-    ws.send(JSON.stringify({ type: "hello", version: "0.3.0", browser: navigator.userAgent }));
+  socket.onopen = () => {
+    if (ws !== socket) {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    try {
+      socket.send(JSON.stringify({ type: "hello", version: "0.3.0", browser: navigator.userAgent }));
+    } catch {
+      // ignore
+    }
     updateBadge();
   };
 
-  ws.onmessage = async (event) => {
+  socket.onmessage = async (event) => {
+    if (ws !== socket) return;
     try {
       const cmd = JSON.parse(event.data);
       if (cmd && cmd.req_id) {
         const reply = await handleCommand(cmd);
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(reply));
+        if (ws === socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify(reply));
         }
       }
     } catch {
@@ -221,15 +238,16 @@ function connect(force = false) {
     }
   };
 
-  ws.onclose = () => {
+  socket.onclose = () => {
+    if (ws !== socket) return;
     ws = null;
     updateBadge();
     scheduleReconnect();
   };
 
-  ws.onerror = () => {
+  socket.onerror = () => {
     try {
-      ws?.close();
+      socket.close();
     } catch {
       // ignore
     }

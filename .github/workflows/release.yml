@@ -112,6 +112,7 @@ jobs:
             echo "- **Standalone Rust MCP Server**: noname-mcp-server-macos-arm64 and noname-mcp-server-windows-x64.exe"
           } > release-notes.md
           gh release create "$TAG" release-files/* \
+            --repo "${GITHUB_REPOSITORY}" \
             --draft \
             --title "Cluser $TAG" \
             --notes-file release-notes.md
