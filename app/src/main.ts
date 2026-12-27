@@ -70,7 +70,10 @@ interface ChatMessage {
   text: string;
   timestamp: number;
   modelLabel?: string;
-  traces?: Array<{ tool: string; tokens: number }>;
+  traces?: Array<{ tool: string; summary?: string; tokens: number }>;
+  inputTokens?: number;
+  outputTokens?: number;
+  durationMs?: number;
   isLive?: boolean;
   needsSetup?: boolean;
   isOffline?: boolean;
@@ -542,8 +545,18 @@ let conversations: ConversationThread[] = loadConversations();
 let activeConversationId: string | null = conversations[0]?.id ?? null;
 let messages: ChatMessage[] = conversations[0]?.messages ? [...conversations[0].messages] : [];
 
-// ───────── Voice Dictation (16 kHz mono WAV + 3-tier Rust transcription) ─────────
+// ───────── Voice Dictation (Real-time live streaming + 16 kHz mono WAV) ─────────
 type VoiceState = "idle" | "recording" | "transcribing";
+interface BrowserSpeechRecognition {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
 let voiceState: VoiceState = "idle";
 let voiceElapsedSec = 0;
 let voiceBackendMode: "web" | "native" = "web";
@@ -558,6 +571,52 @@ let voiceSampleRate = 48000;
 let voiceTimerId: number | null = null;
 let voiceAutoStopId: number | null = null;
 let voiceMeterRafId: number | null = null;
+let voiceLiveIntervalId: number | null = null;
+let voiceLiveInFlight = false;
+let voiceBaseText = "";
+let voiceLastLiveText = "";
+let voiceLastSampleCount = 0;
+let voiceLastNativeB64Len = 0;
+let voiceSpeechRec: BrowserSpeechRecognition | null = null;
+let voiceSpeechRecWorking = false;
+
+const expandedDebriefIds = new Set<number>();
+
+function joinVoiceText(base: string, spoken: string): string {
+  const b = base.trimEnd();
+  const s = spoken.trim();
+  if (!b) return s;
+  if (!s) return b;
+  return `${b} ${s}`;
+}
+
+function applyLiveVoiceText(spokenText: string): void {
+  const cleaned = spokenText.trim();
+  if (!cleaned) return;
+  voiceLastLiveText = cleaned;
+  draftPrompt = joinVoiceText(voiceBaseText, cleaned);
+  const inp = document.querySelector<HTMLTextAreaElement>("#prompt-input");
+  if (inp) {
+    inp.value = draftPrompt;
+    inp.style.height = "auto";
+    inp.style.height = `${Math.min(inp.scrollHeight, 130)}px`;
+    inp.scrollTop = inp.scrollHeight;
+  }
+}
+
+function computeChunksRms(chunks: Float32Array[], fromChunkIdx: number): number {
+  let sumSq = 0;
+  let count = 0;
+  for (let i = Math.max(0, fromChunkIdx); i < chunks.length; i++) {
+    const arr = chunks[i];
+    for (let j = 0; j < arr.length; j += 4) {
+      const v = arr[j];
+      sumSq += v * v;
+      count += 1;
+    }
+  }
+  return count > 0 ? Math.sqrt(sumSq / count) : 0;
+}
 
 function formatVoiceTimer(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -636,6 +695,10 @@ function cleanupVoiceCapture(): void {
     window.clearInterval(voiceTimerId);
     voiceTimerId = null;
   }
+  if (voiceLiveIntervalId !== null) {
+    window.clearInterval(voiceLiveIntervalId);
+    voiceLiveIntervalId = null;
+  }
   if (voiceAutoStopId !== null) {
     window.clearTimeout(voiceAutoStopId);
     voiceAutoStopId = null;
@@ -644,6 +707,19 @@ function cleanupVoiceCapture(): void {
     cancelAnimationFrame(voiceMeterRafId);
     voiceMeterRafId = null;
   }
+  if (voiceSpeechRec) {
+    try {
+      voiceSpeechRec.onresult = null;
+      voiceSpeechRec.onerror = null;
+      voiceSpeechRec.onend = null;
+      voiceSpeechRec.stop();
+    } catch {
+      // ignore stop errors
+    }
+    voiceSpeechRec = null;
+  }
+  voiceSpeechRecWorking = false;
+  voiceLiveInFlight = false;
   try {
     voiceProcessor?.disconnect();
     voiceSource?.disconnect();
@@ -663,6 +739,112 @@ function cleanupVoiceCapture(): void {
   if (voiceStream) {
     voiceStream.getTracks().forEach((tr) => tr.stop());
     voiceStream = null;
+  }
+}
+
+function tryStartBrowserSpeechRecognition(): void {
+  const w = window as unknown as {
+    SpeechRecognition?: new () => BrowserSpeechRecognition;
+    webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+  };
+  const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+  if (!Ctor) return;
+  try {
+    const rec = new Ctor();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = locale === "fr" ? "fr-FR" : locale === "zh" ? "zh-CN" : "en-US";
+    rec.onresult = (ev) => {
+      if (voiceState !== "recording") return;
+      let combined = "";
+      for (let i = 0; i < ev.results.length; i++) {
+        const piece = ev.results[i]?.[0]?.transcript ?? "";
+        if (piece) combined += piece;
+      }
+      if (combined.trim()) {
+        voiceSpeechRecWorking = true;
+        applyLiveVoiceText(combined);
+      }
+    };
+    rec.onerror = () => {
+      // Silently fall back to rolling WAV live transcription
+    };
+    rec.onend = () => {
+      // If still recording and browser speech paused on silence, keep rolling WAV active
+    };
+    rec.start();
+    voiceSpeechRec = rec;
+  } catch {
+    voiceSpeechRec = null;
+  }
+}
+
+async function runLiveRollingTranscriptionTick(): Promise<void> {
+  if (voiceState !== "recording" || voiceLiveInFlight || voiceSpeechRecWorking) return;
+  // Need at least one configured fast STT backend (Gemini, OpenAI, or macOS Speech)
+  const hasCloudStt = Boolean(apiKeys.gemini.trim() || apiKeys.openai.trim());
+  if (!hasCloudStt && runtimeInfo.platform !== "macos") return;
+
+  let audioBase64 = "";
+  if (voiceBackendMode === "web") {
+    let totalSamples = 0;
+    for (const c of voicePcmChunks) totalSamples += c.length;
+    const minDeltaSamples = Math.floor(voiceSampleRate * 0.55);
+    if (totalSamples - voiceLastSampleCount < minDeltaSamples) return;
+
+    // Check recent speech energy so dead silence doesn't trigger pointless API calls
+    const recentChunksStart = Math.max(0, voicePcmChunks.length - 12);
+    const rms = computeChunksRms(voicePcmChunks, recentChunksStart);
+    if (rms < 0.006 && voiceLastSampleCount > 0) return;
+
+    // Cap live rolling window to last ~28 seconds for low latency
+    const maxWindowSamples = voiceSampleRate * 28;
+    let sliceChunks = voicePcmChunks;
+    if (totalSamples > maxWindowSamples) {
+      let acc = 0;
+      let startIdx = voicePcmChunks.length - 1;
+      while (startIdx > 0 && acc < maxWindowSamples) {
+        acc += voicePcmChunks[startIdx].length;
+        startIdx -= 1;
+      }
+      sliceChunks = voicePcmChunks.slice(startIdx);
+    }
+
+    voiceLastSampleCount = totalSamples;
+    audioBase64 = encodePcmToWavBase64(sliceChunks, voiceSampleRate);
+  } else {
+    try {
+      const peek = await invoke<string>("peek_native_mic_audio");
+      if (!peek || peek.length - voiceLastNativeB64Len < 12000) return;
+      voiceLastNativeB64Len = peek.length;
+      audioBase64 = peek;
+    } catch {
+      return;
+    }
+  }
+
+  voiceLiveInFlight = true;
+  try {
+    const activeModel = getSelectedModel();
+    const geminiModel =
+      activeModel.provider === "gemini" ? activeModel.apiModel : "gemini-3.5-flash-lite";
+    const transcript = await invoke<string>("transcribe_voice_audio", {
+      request: {
+        audio_base64: audioBase64,
+        mime_type: "audio/wav",
+        gemini_api_key: apiKeys.gemini.trim(),
+        openai_api_key: apiKeys.openai.trim(),
+        gemini_model: geminiModel,
+        locale,
+      },
+    });
+    if (voiceState === "recording" && transcript && transcript.trim()) {
+      applyLiveVoiceText(transcript);
+    }
+  } catch {
+    // Ignore transient live errors; final pass on Stop will handle cleanly
+  } finally {
+    voiceLiveInFlight = false;
   }
 }
 
@@ -706,6 +888,12 @@ async function startVoiceRecording(): Promise<void> {
   voicePcmChunks = [];
   voiceElapsedSec = 0;
   voiceBackendMode = "web";
+  voiceBaseText = draftPrompt;
+  voiceLastLiveText = "";
+  voiceLastSampleCount = 0;
+  voiceLastNativeB64Len = 0;
+  voiceSpeechRecWorking = false;
+  voiceLiveInFlight = false;
 
   let started = false;
   if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
@@ -778,6 +966,12 @@ async function startVoiceRecording(): Promise<void> {
   voiceState = "recording";
   render();
 
+  // Start instant browser SpeechRecognition if available, plus rolling WAV live fallback every 1.4s
+  tryStartBrowserSpeechRecognition();
+  voiceLiveIntervalId = window.setInterval(() => {
+    void runLiveRollingTranscriptionTick();
+  }, 1400);
+
   voiceTimerId = window.setInterval(() => {
     voiceElapsedSec += 1;
     const timerEl = document.querySelector<HTMLSpanElement>("#voice-timer");
@@ -799,6 +993,8 @@ async function cancelVoiceRecording(): Promise<void> {
   const wasNative = voiceBackendMode === "native";
   voiceState = "idle";
   voicePcmChunks = [];
+  draftPrompt = voiceBaseText;
+  voiceLastLiveText = "";
   cleanupVoiceCapture();
   render();
   if (wasNative) {
@@ -811,11 +1007,35 @@ async function stopAndTranscribeVoice(): Promise<void> {
   const wasNative = voiceBackendMode === "native";
   const chunksSnapshot = voicePcmChunks;
   const sampleRateSnapshot = voiceSampleRate;
+  const liveFallback = voiceLastLiveText.trim();
+  const baseSnapshot = voiceBaseText;
   voicePcmChunks = [];
 
   voiceState = "transcribing";
   cleanupVoiceCapture();
   render();
+
+  const finishWithText = (finalSpoken: string) => {
+    voiceState = "idle";
+    const cleaned = finalSpoken.trim();
+    if (cleaned) {
+      draftPrompt = joinVoiceText(baseSnapshot, cleaned);
+      render();
+      requestAnimationFrame(() => {
+        const inp = document.querySelector<HTMLTextAreaElement>("#prompt-input");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+          inp.style.height = "auto";
+          inp.style.height = `${Math.min(inp.scrollHeight, 130)}px`;
+        }
+      });
+    } else {
+      draftPrompt = baseSnapshot;
+      render();
+      showToast(L("Aucune parole détectée.", "No speech detected."));
+    }
+  };
 
   try {
     let audioBase64 = "";
@@ -823,6 +1043,10 @@ async function stopAndTranscribeVoice(): Promise<void> {
       audioBase64 = await invoke<string>("stop_native_mic_record");
     } else {
       if (chunksSnapshot.length === 0) {
+        if (liveFallback) {
+          finishWithText(liveFallback);
+          return;
+        }
         throw new Error(L("Aucun audio capturé.", "No audio captured."));
       }
       audioBase64 = encodePcmToWavBase64(chunksSnapshot, sampleRateSnapshot);
@@ -843,27 +1067,15 @@ async function stopAndTranscribeVoice(): Promise<void> {
       },
     });
 
-    const cleaned = (transcript ?? "").trim();
-    voiceState = "idle";
-    if (cleaned) {
-      const prefix = draftPrompt.trim().length > 0 ? `${draftPrompt.trimEnd()} ` : "";
-      draftPrompt = `${prefix}${cleaned}`;
-      render();
-      requestAnimationFrame(() => {
-        const inp = document.querySelector<HTMLTextAreaElement>("#prompt-input");
-        if (inp) {
-          inp.focus();
-          inp.setSelectionRange(inp.value.length, inp.value.length);
-          inp.style.height = "auto";
-          inp.style.height = `${Math.min(inp.scrollHeight, 130)}px`;
-        }
-      });
-    } else {
-      render();
-      showToast(L("Aucune parole détectée.", "No speech detected."));
-    }
+    finishWithText((transcript ?? "").trim() || liveFallback);
   } catch (err) {
+    // If live streaming already captured speech, preserve it gracefully!
+    if (liveFallback) {
+      finishWithText(liveFallback);
+      return;
+    }
     voiceState = "idle";
+    draftPrompt = baseSnapshot;
     render();
     const raw = String(err);
     if (raw.includes("OFFLINE::")) {
@@ -1161,6 +1373,7 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
     render();
     const threadBefore = document.querySelector<HTMLDivElement>(".prompt-thread");
     if (threadBefore) threadBefore.scrollTop = threadBefore.scrollHeight;
+    const startedAt = performance.now();
     try {
       const recentHistory = messages
         .slice(0, -1)
@@ -1182,16 +1395,17 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           allowed_monitors: [...allowedMonitors],
           show_active_border: showActiveBorder,
           system_prompt:
-            "Tu es l'agent desktop Cluser. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, close_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, wait_ms) sans jamais utiliser de captures d'écran.",
+            "Tu es l'agent desktop Cluser. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, close_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, wait_ms) puis rédige un débrief final clair et détaillé en Markdown.",
         },
       });
+      const durationMs = Math.max(100, Math.round(performance.now() - startedAt));
       recordUsage(model, resp.input_tokens, resp.output_tokens, resp.api_calls);
       pushActionLog("ai_prompt", `${model.name} · ${text.slice(0, 40)}`, resp.total_tokens);
-      const displayTraces = [
-        ...resp.traces.map((tr) => ({ tool: tr.tool, tokens: tr.tokens })),
-        { tool: "in", tokens: resp.input_tokens },
-        { tool: "out", tokens: resp.output_tokens },
-      ];
+      const stepTraces = resp.traces.map((tr) => ({
+        tool: tr.tool,
+        summary: tr.summary,
+        tokens: tr.tokens,
+      }));
       messages = [
         ...messages,
         {
@@ -1201,7 +1415,10 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           timestamp: Date.now(),
           modelLabel: `${model.providerLabel} · ${model.name}`,
           isLive: true,
-          traces: displayTraces,
+          traces: stepTraces,
+          inputTokens: resp.input_tokens,
+          outputTokens: resp.output_tokens,
+          durationMs,
         },
       ];
       syncActiveConversation();
@@ -1482,6 +1699,182 @@ function toggleSidebar(): void {
   }
 }
 
+function formatInlineMarkdown(escaped: string): string {
+  return escaped
+    .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
+}
+
+function renderAssistantMarkdown(rawText: string): string {
+  const lines = escapeHtml(rawText).replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let listType: "ul" | "ol" | null = null;
+
+  const closeList = () => {
+    if (listType) {
+      out.push(`</${listType}>`);
+      listType = null;
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      closeList();
+      continue;
+    }
+    const headingMatch = line.match(/^#{1,3}\s+(.+)$/);
+    if (headingMatch) {
+      closeList();
+      out.push(`<div class="md-h">${formatInlineMarkdown(headingMatch[1])}</div>`);
+      continue;
+    }
+    const bulletMatch = line.match(/^(?:[-*•])\s+(.+)$/);
+    if (bulletMatch) {
+      if (listType !== "ul") {
+        closeList();
+        out.push('<ul class="md-list">');
+        listType = "ul";
+      }
+      out.push(`<li>${formatInlineMarkdown(bulletMatch[1])}</li>`);
+      continue;
+    }
+    const numMatch = line.match(/^\d+[.)]\s+(.+)$/);
+    if (numMatch) {
+      if (listType !== "ol") {
+        closeList();
+        out.push('<ol class="md-list">');
+        listType = "ol";
+      }
+      out.push(`<li>${formatInlineMarkdown(numMatch[1])}</li>`);
+      continue;
+    }
+    closeList();
+    out.push(`<p class="md-p">${formatInlineMarkdown(line)}</p>`);
+  }
+  closeList();
+  return `<div class="md-content">${out.join("")}</div>`;
+}
+
+function getToolDisplayLabel(tool: string): { label: string; badge: string } {
+  const map: Record<string, { fr: string; en: string; badge: string }> = {
+    open_search: { fr: "Recherche web", en: "Web search", badge: "WEB" },
+    open_url: { fr: "Ouverture de lien", en: "Open URL", badge: "URL" },
+    browser_extract: { fr: "Lecture page DOM", en: "Read DOM page", badge: "DOM" },
+    browser_list_tabs: { fr: "Liste des onglets", en: "List tabs", badge: "TAB" },
+    browser_switch_tab: { fr: "Changement d'onglet", en: "Switch tab", badge: "TAB" },
+    browser_history: { fr: "Historique navigateur", en: "Browser history", badge: "HIST" },
+    browser_media: { fr: "Contrôle média", en: "Media control", badge: "MEDIA" },
+    get_ui_tree: { fr: "Analyse interface OS", en: "Inspect UI tree", badge: "UI" },
+    click_element: { fr: "Clic curseur", en: "Cursor click", badge: "CLIC" },
+    type_text: { fr: "Saisie clavier", en: "Type text", badge: "TEXT" },
+    press_hotkey: { fr: "Raccourci clavier", en: "Keyboard shortcut", badge: "KEY" },
+    hold_key: { fr: "Touche maintenue", en: "Hold key", badge: "KEY" },
+    scroll: { fr: "Défilement", en: "Scroll", badge: "SCROLL" },
+    drag_mouse: { fr: "Glisser-déposer / 3D", en: "Drag / 3D pan", badge: "DRAG" },
+    launch_app: { fr: "Ouverture d'application", en: "Launch app", badge: "APP" },
+    close_app: { fr: "Fermeture d'application", en: "Close app", badge: "APP" },
+    manage_desktop: { fr: "Gestion bureau virtuel", en: "Virtual desktop", badge: "DESK" },
+    clipboard: { fr: "Presse-papiers OS", en: "OS Clipboard", badge: "CLIP" },
+    inspect_canvas: { fr: "Vision 3D / Canvas", en: "3D Canvas vision", badge: "3D" },
+    inspect_screen: { fr: "Vision écran natif", en: "Native screen vision", badge: "VIS" },
+    batch_actions: { fr: "Séquence d'actions", en: "Action batch", badge: "BATCH" },
+    set_cursor_speed: { fr: "Vitesse du curseur", en: "Cursor speed", badge: "SPD" },
+    wait_ms: { fr: "Synchronisation", en: "Sync wait", badge: "SYNC" },
+  };
+  const found = map[tool];
+  if (found) {
+    return { label: L(found.fr, found.en), badge: found.badge };
+  }
+  return { label: tool, badge: "ACT" };
+}
+
+function renderExecutionDebrief(msg: ChatMessage): string {
+  if (!msg.traces || msg.traces.length === 0) return "";
+  // Support both new structured format and legacy localStorage messages with in/out chips
+  let inTok = msg.inputTokens ?? 0;
+  let outTok = msg.outputTokens ?? 0;
+  const actionSteps: Array<{ tool: string; summary?: string; tokens: number }> = [];
+  for (const tr of msg.traces) {
+    if (tr.tool === "in") {
+      if (!msg.inputTokens) inTok = tr.tokens;
+    } else if (tr.tool === "out") {
+      if (!msg.outputTokens) outTok = tr.tokens;
+    } else {
+      actionSteps.push(tr);
+    }
+  }
+  const totalTok = inTok + outTok || actionSteps.reduce((s, a) => s + a.tokens, 0);
+  const meaningfulCount = actionSteps.filter((a) => a.tool !== "wait_ms").length || actionSteps.length;
+  const expanded = expandedDebriefIds.has(msg.id);
+  const durLabel = msg.durationMs
+    ? msg.durationMs >= 1000
+      ? `${(msg.durationMs / 1000).toFixed(1)} s`
+      : `${msg.durationMs} ms`
+    : "";
+
+  return `
+    <div class="debrief-card ${expanded ? "is-open" : ""}">
+      <button class="debrief-header" type="button" data-toggle-debrief="${msg.id}">
+        <span class="debrief-header-left">
+          <span class="debrief-check">${ICONS.check}</span>
+          <span class="debrief-title">
+            ${L(
+              `${meaningfulCount} action${meaningfulCount > 1 ? "s" : ""} exécutée${meaningfulCount > 1 ? "s" : ""}`,
+              `${meaningfulCount} action${meaningfulCount > 1 ? "s" : ""} executed`
+            )}
+          </span>
+          ${durLabel ? `<span class="debrief-dot">·</span><span class="debrief-sub">${durLabel}</span>` : ""}
+        </span>
+        <span class="debrief-header-right">
+          ${totalTok > 0 ? `<span class="debrief-tok-pill">${formatNumber(totalTok)} tok</span>` : ""}
+          <span class="debrief-chevron">${expanded ? L("Masquer", "Hide") : L("Détails", "Details")} ${ICONS.chevron}</span>
+        </span>
+      </button>
+      ${
+        expanded
+          ? `<div class="debrief-body">
+              ${
+                actionSteps.length > 0
+                  ? `<ol class="debrief-timeline">
+                      ${actionSteps
+                        .map((step, idx) => {
+                          const meta = getToolDisplayLabel(step.tool);
+                          const detail = step.summary?.trim();
+                          return `
+                            <li class="debrief-step">
+                              <span class="debrief-step-num">${idx + 1}</span>
+                              <span class="debrief-step-badge">${meta.badge}</span>
+                              <div class="debrief-step-main">
+                                <span class="debrief-step-name">${escapeHtml(meta.label)}</span>
+                                ${detail ? `<span class="debrief-step-summary">${escapeHtml(detail)}</span>` : ""}
+                              </div>
+                              <span class="debrief-step-tok">${step.tokens} tok</span>
+                            </li>`;
+                        })
+                        .join("")}
+                    </ol>`
+                  : ""
+              }
+              ${
+                inTok > 0 || outTok > 0
+                  ? `<div class="debrief-footer">
+                      <span>${L("Entrée", "Input")} : <strong>${formatNumber(inTok)}</strong> tok</span>
+                      <span>·</span>
+                      <span>${L("Sortie", "Output")} : <strong>${formatNumber(outTok)}</strong> tok</span>
+                      <span>·</span>
+                      <span>${L("Total", "Total")} : <strong>${formatNumber(inTok + outTok)}</strong> tok</span>
+                    </div>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
 function renderPromptPage(): string {
   const dict = t();
   const model = getSelectedModel();
@@ -1613,6 +2006,8 @@ function renderPromptPage(): string {
                           <span>${L("Vous êtes actuellement hors ligne", "You are currently offline")}</span>
                         </div>
                         <div class="offline-sub">${escapeHtml(msg.text)}</div>`
+                      : msg.role === "assistant"
+                      ? renderAssistantMarkdown(msg.text)
                       : `<div>${escapeHtml(msg.text)}</div>`
                   }
                   ${
@@ -1632,15 +2027,7 @@ function renderPromptPage(): string {
                         </div>`
                       : ""
                   }
-                  ${
-                    msg.traces
-                      ? `<div class="trace-list">
-                          ${msg.traces
-                            .map((tr) => `<span class="trace-chip">${tr.tool} · ${tr.tokens} tok</span>`)
-                            .join("")}
-                        </div>`
-                      : ""
-                  }
+                  ${renderExecutionDebrief(msg)}
                 </div>
                 <div class="msg-meta">
                   <span>${msg.modelLabel ?? dict.prompt.you}</span>
@@ -1718,6 +2105,7 @@ function renderPromptPage(): string {
                 voiceState === "recording"
                   ? `<div class="voice-pill" role="status" aria-live="polite">
                       <span class="voice-rec-dot"></span>
+                      <span class="voice-live-tag">${L("En direct", "Live")}</span>
                       <span class="voice-bars" aria-hidden="true">
                         <span class="voice-bar"></span>
                         <span class="voice-bar"></span>
@@ -1728,7 +2116,7 @@ function renderPromptPage(): string {
                       <span id="voice-timer" class="voice-timer">${formatVoiceTimer(voiceElapsedSec)}</span>
                       <button id="btn-voice-cancel" class="voice-cancel-btn" type="button" title="${L("Annuler (Échap)", "Cancel (Esc)")}">×</button>
                     </div>
-                    <button id="btn-voice-toggle" class="mic-btn recording" type="button" title="${L("Arrêter et transcrire", "Stop & transcribe")}">
+                    <button id="btn-voice-toggle" class="mic-btn recording" type="button" title="${L("Terminer la dictée", "Finish dictation")}">
                       ${ICONS.stop}
                     </button>`
                   : voiceState === "transcribing"
@@ -4333,6 +4721,19 @@ function bindEvents(): void {
 
   document.querySelector("#btn-voice-cancel")?.addEventListener("click", () => {
     void cancelVoiceRecording();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle-debrief]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.toggleDebrief);
+      if (!Number.isFinite(id)) return;
+      if (expandedDebriefIds.has(id)) {
+        expandedDebriefIds.delete(id);
+      } else {
+        expandedDebriefIds.add(id);
+      }
+      render();
+    });
   });
 
   document.querySelector("#btn-stop-prompt")?.addEventListener("click", () => {

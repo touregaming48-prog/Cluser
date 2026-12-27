@@ -392,6 +392,67 @@ exit(0)
     }
 }
 
+#[cfg(target_os = "macos")]
+fn patch_live_wav_header(bytes: &mut [u8]) -> bool {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return false;
+    }
+    let riff_size = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+
+    // Locate the "data" subchunk dynamically (AVAudioRecorder may insert FLLR/JUNK before data)
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let tag = &bytes[pos..pos + 4];
+        let chunk_size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        if tag == b"data" {
+            let actual_data = (bytes.len() - (pos + 8)) as u32;
+            bytes[pos + 4..pos + 8].copy_from_slice(&actual_data.to_le_bytes());
+            return actual_data >= 1600;
+        }
+        let step = 8usize.saturating_add(chunk_size).saturating_add(chunk_size & 1);
+        if step == 0 || pos + step > bytes.len() {
+            break;
+        }
+        pos += step;
+    }
+    false
+}
+
+#[tauri::command]
+fn peek_native_mic_audio(state: State<'_, SharedState>) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let wav_path = {
+            let guard = state
+                .mic_recorder
+                .lock()
+                .map_err(|_| "Recorder lock poisoned".to_string())?;
+            guard.as_ref().map(|(_, p)| p.clone())
+        };
+        let Some(path) = wav_path else {
+            return Ok(String::new());
+        };
+        let Ok(mut bytes) = std::fs::read(&path) else {
+            return Ok(String::new());
+        };
+        if !patch_live_wav_header(&mut bytes) {
+            return Ok(String::new());
+        }
+        Ok(macos_exec::encode_base64_bytes(&bytes))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = state;
+        Ok(String::new())
+    }
+}
+
 #[tauri::command]
 fn stop_native_mic_record(state: State<'_, SharedState>) -> Result<String, String> {
     use std::io::Write;
@@ -1354,6 +1415,7 @@ pub fn run() {
             list_monitors,
             transcribe_voice_audio,
             start_native_mic_record,
+            peek_native_mic_audio,
             stop_native_mic_record
         ])
         .build(tauri::generate_context!())
@@ -1366,4 +1428,29 @@ pub fn run() {
             #[cfg(not(target_os = "macos"))]
             let _ = (app_handle, event);
         });
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod live_wav_tests {
+    use super::patch_live_wav_header;
+
+    #[test]
+    fn patch_live_wav_header_fixes_in_progress_recording_sizes() {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&0u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&[0u8; 16]);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&0u32.to_le_bytes());
+        wav.extend_from_slice(&vec![1u8; 3200]);
+
+        assert!(patch_live_wav_header(&mut wav));
+        let riff_sz = u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize;
+        let data_sz = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
+        assert_eq!(riff_sz, wav.len() - 8);
+        assert_eq!(data_sz, 3200);
+    }
 }
