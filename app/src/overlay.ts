@@ -15,6 +15,7 @@ interface CursorMovePayload {
   target_bounds?: RectPayload | null;
   monitor_index?: number | null;
   show_border?: boolean | null;
+  speed?: number | null;
 }
 
 interface CursorClickPayload {
@@ -80,7 +81,7 @@ function spawnTrailDot(x: number, y: number): void {
 /// Silky 120 FPS human-like cubic Bézier motion with subtle wrist-tilt & luminous breadcrumbs.
 /// Combines requestAnimationFrame (120Hz ProMotion foreground) with an 8ms background watchdog
 /// so macOS WebKit never freezes the cursor when another app (Chrome, Dock, Word) is active.
-function animateCursorTo(targetX: number, targetY: number): void {
+function animateCursorTo(targetX: number, targetY: number, speed = 1.0): void {
   stopAnim();
   cursorEl.classList.remove("hidden");
 
@@ -104,8 +105,10 @@ function animateCursorTo(targetX: number, targetY: number): void {
     return;
   }
 
-  // Fitts's-law timing synchronized with click_element (~320-360ms) so the cursor lands right at impact
-  const duration = Math.max(190, Math.min(350, 155 + Math.sqrt(dist) * 7.2));
+  // Fitts's-law timing scaled by dynamic user/AI cursor speed (0.25 = ultra slow, 1.0 = normal, 2.0 = fast)
+  const clampedSpeed = Math.max(0.22, Math.min(2.5, Number(speed) || 1.0));
+  const baseDuration = Math.max(190, Math.min(350, 155 + Math.sqrt(dist) * 7.2));
+  const duration = Math.max(120, Math.min(1500, baseDuration / clampedSpeed));
 
   arcSign = -arcSign;
   const arcMag1 = Math.max(18, Math.min(86, dist * 0.18));
@@ -206,8 +209,8 @@ function spawnExpressiveClick(x: number, y: number, button: string): void {
 
 async function initOverlay(): Promise<void> {
   await listen<CursorMovePayload>("ai-cursor-move", (event) => {
-    const { x, y, label, target_bounds, monitor_index, show_border } = event.payload;
-    animateCursorTo(x, y);
+    const { x, y, label, target_bounds, monitor_index, show_border, speed } = event.payload;
+    animateCursorTo(x, y, speed ?? 1.0);
 
     if (show_border !== false) {
       screenBadgeTextEl.textContent = monitor_index

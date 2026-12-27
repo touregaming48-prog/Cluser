@@ -494,7 +494,59 @@ fn canonical_tools() -> Vec<CanonicalTool> {
                 "required": ["action"]
             }),
         },
+        CanonicalTool {
+            name: "set_cursor_speed",
+            description: "Adjusts the AI cursor movement and drag speed in real time when the user asks to move slower, gently, cinematically, or faster (mode: \"cinematic\" | \"slow\" | \"normal\" | \"fast\", or custom multiplier 0.25..2.5).",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "mode": { "type": "string", "description": "One of: \"cinematic\" (0.28x), \"slow\" (0.42x), \"normal\" (1.0x), \"fast\" (1.75x)." },
+                    "multiplier": { "type": "number", "description": "Optional explicit speed multiplier in 0.22..2.5 (lower = slower)." }
+                }
+            }),
+        },
     ]
+}
+
+fn detect_prompt_cursor_speed(prompt: &str) -> f64 {
+    let lower = prompt.to_lowercase();
+    if [
+        "très lent",
+        "tres lent",
+        "ultra lent",
+        "ralenti",
+        "slow motion",
+        "cinematic",
+        "cinématique",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return 0.28;
+    }
+    if [
+        "plus lent",
+        "lentement",
+        "doucement",
+        "moins vite",
+        "slower",
+        "slowly",
+        "gently",
+        "slow cursor",
+        "curseur lent",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return 0.42;
+    }
+    if ["plus vite", "très vite", "tres vite", "rapidement", "faster", "speed up"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        return 1.75;
+    }
+    1.0
 }
 
 /// Convertit un JSON Schema standard (types minuscules) vers le format Gemini (types MAJUSCULES).
@@ -1184,7 +1236,11 @@ fn call_gemini_agent_loop(
         req.control_mode.clone(),
         req.policies.clone(),
     )
-    .with_display_prefs(req.allowed_monitors.clone(), req.show_active_border);
+    .with_display_prefs(
+        req.allowed_monitors.clone(),
+        req.show_active_border,
+        detect_prompt_cursor_speed(&req.prompt),
+    );
 
     let mut contents: Vec<Value> = req
         .history
@@ -1443,7 +1499,11 @@ fn call_claude_agent_loop(
         req.control_mode.clone(),
         req.policies.clone(),
     )
-    .with_display_prefs(req.allowed_monitors.clone(), req.show_active_border);
+    .with_display_prefs(
+        req.allowed_monitors.clone(),
+        req.show_active_border,
+        detect_prompt_cursor_speed(&req.prompt),
+    );
 
     let mut messages: Vec<Value> = req
         .history
@@ -1718,7 +1778,11 @@ fn call_openai_agent_loop(
         req.control_mode.clone(),
         req.policies.clone(),
     )
-    .with_display_prefs(req.allowed_monitors.clone(), req.show_active_border);
+    .with_display_prefs(
+        req.allowed_monitors.clone(),
+        req.show_active_border,
+        detect_prompt_cursor_speed(&req.prompt),
+    );
     let auth_header = format!("Bearer {}", req.api_key.trim());
 
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_instruction })];
@@ -2027,7 +2091,11 @@ fn call_ollama_agent_loop(
         req.control_mode.clone(),
         req.policies.clone(),
     )
-    .with_display_prefs(req.allowed_monitors.clone(), req.show_active_border);
+    .with_display_prefs(
+        req.allowed_monitors.clone(),
+        req.show_active_border,
+        detect_prompt_cursor_speed(&req.prompt),
+    );
 
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_instruction })];
     for h in req.history.iter().rev().take(6).rev() {
@@ -2278,7 +2346,11 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 21);
+        assert_eq!(count, 22);
+        assert!(detect_prompt_cursor_speed("bouge plus lentement stp") < 0.5);
+        assert!(detect_prompt_cursor_speed("fais ça au ralenti") < 0.35);
+        assert!(detect_prompt_cursor_speed("va plus vite") > 1.5);
+        assert_eq!(detect_prompt_cursor_speed("ouvre Spotify"), 1.0);
 
         let gemini = gemini_tool_declarations();
         let g_decls = gemini[0]["functionDeclarations"].as_array().unwrap();

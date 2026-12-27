@@ -146,6 +146,7 @@ pub struct DesktopExecutor {
     last_viewport_bounds: Option<UiRect>,
     allowed_monitors: Vec<usize>,
     show_active_border: bool,
+    cursor_speed: f64,
     #[cfg(target_os = "windows")]
     win_adapter: noname_os_adapter::windows::WindowsAdapter,
     #[cfg(target_os = "windows")]
@@ -175,6 +176,7 @@ impl DesktopExecutor {
             last_viewport_bounds: None,
             allowed_monitors: Vec::new(),
             show_active_border: true,
+            cursor_speed: 1.0,
             #[cfg(target_os = "windows")]
             win_adapter: noname_os_adapter::windows::WindowsAdapter::default(),
             #[cfg(target_os = "windows")]
@@ -186,10 +188,16 @@ impl DesktopExecutor {
         mut self,
         allowed_monitors: Vec<usize>,
         show_active_border: bool,
+        cursor_speed: f64,
     ) -> Self {
         self.allowed_monitors = allowed_monitors;
         self.show_active_border = show_active_border;
+        self.cursor_speed = cursor_speed.clamp(0.22, 2.5);
         self
+    }
+
+    fn glide_wait_ms(&self, base_ms: u64) -> u64 {
+        ((base_ms as f64) / self.cursor_speed).round().clamp(140.0, 1550.0) as u64
     }
 
     fn ensure_monitor_allowed(&self, gx: f64, gy: f64) -> Result<(), String> {
@@ -278,6 +286,10 @@ impl DesktopExecutor {
             "clipboard" => format!(
                 "Clipboard ({})",
                 args.get("action").and_then(Value::as_str).unwrap_or("copy")
+            ),
+            "set_cursor_speed" => format!(
+                "Cursor speed ({})",
+                args.get("mode").and_then(Value::as_str).unwrap_or("normal")
             ),
             "manage_desktop" => format!(
                 "Gérer le bureau virtuel ({})",
@@ -381,6 +393,7 @@ impl DesktopExecutor {
                 "target_bounds": local_bounds,
                 "monitor_index": monitor_idx,
                 "show_border": self.show_active_border,
+                "speed": self.cursor_speed,
             }),
         );
         let _ = self.app.emit_to(
@@ -609,6 +622,21 @@ impl DesktopExecutor {
                 let text = args.get("text").and_then(Value::as_str);
                 let id = args.get("id").and_then(Value::as_u64).map(|v| v as u32);
                 self.clipboard(action, text, id)
+            }
+            "set_cursor_speed" => {
+                let mode = args.get("mode").and_then(Value::as_str).unwrap_or("normal");
+                let mult = args.get("multiplier").and_then(Value::as_f64);
+                let next = mult.unwrap_or_else(|| match mode.trim().to_lowercase().as_str() {
+                    "ultra_slow" | "cinematic" | "très lent" => 0.28,
+                    "slow" | "lent" | "doucement" => 0.42,
+                    "fast" | "rapide" => 1.75,
+                    _ => 1.0,
+                });
+                self.cursor_speed = next.clamp(0.22, 2.5);
+                Ok(format!(
+                    "Cursor movement speed set to {:.2}x (mode={mode}). All following glides and drags will use this pace.",
+                    self.cursor_speed
+                ))
             }
             "manage_desktop" => {
                 let action = args
@@ -883,7 +911,7 @@ impl DesktopExecutor {
             let cy = bounds.y + bounds.h / 2.0;
             if self.ensure_monitor_allowed(cx, cy).is_ok() {
                 self.show_cursor(cx, cy, &format!("Dock · {dock_label}"), Some(bounds.clone()));
-                thread::sleep(Duration::from_millis(360));
+                thread::sleep(Duration::from_millis(self.glide_wait_ms(360)));
                 if self.is_stopped() {
                     return Err("Emergency stop".into());
                 }
@@ -1772,7 +1800,7 @@ if (procs.length === 0) {
                             &format!("Clic · {}", if c.name.is_empty() { &c.role } else { &c.name }),
                             Some(c.bounds.clone()),
                         );
-                        thread::sleep(Duration::from_millis(320));
+                        thread::sleep(Duration::from_millis(self.glide_wait_ms(330)));
                         if self.is_stopped() {
                             return Err("Arrêt d'urgence".into());
                         }
@@ -1868,7 +1896,7 @@ if (procs.length === 0) {
             &format!("{verb} · {}", if node.name.is_empty() { &node.role } else { &node.name }),
             if node.id > 0 { Some(node.bounds.clone()) } else { None },
         );
-        thread::sleep(Duration::from_millis(360));
+        thread::sleep(Duration::from_millis(self.glide_wait_ms(360)));
         if self.is_stopped() {
             return Err("Arrêt d'urgence".into());
         }
@@ -2227,7 +2255,10 @@ if (procs.length === 0) {
         let app_clone = self.app.clone();
         let stop = self.stop_flag.clone();
         let show_border = self.show_active_border;
-        macos_cg::drag_mouse((sx, sy), (ex, ey), button, duration_ms, &stop, |cx, cy| {
+        let effective_drag_ms = ((duration_ms as f64) / self.cursor_speed)
+            .round()
+            .clamp(160.0, 3200.0) as u64;
+        macos_cg::drag_mouse((sx, sy), (ex, ey), button, effective_drag_ms, &stop, |cx, cy| {
             let (lx, ly, _, _, monitor_idx) =
                 crate::move_overlay_to_monitor_for_point(&app_clone, cx, cy);
             let _ = app_clone.emit_to(
@@ -2274,7 +2305,10 @@ if (procs.length === 0) {
         let app_clone = self.app.clone();
         let stop = self.stop_flag.clone();
         let show_border = self.show_active_border;
-        win32_3d::drag_mouse((sx, sy), (ex, ey), button, duration_ms, &stop, |cx, cy| {
+        let effective_drag_ms = ((duration_ms as f64) / self.cursor_speed)
+            .round()
+            .clamp(160.0, 3200.0) as u64;
+        win32_3d::drag_mouse((sx, sy), (ex, ey), button, effective_drag_ms, &stop, |cx, cy| {
             let (lx, ly, _, _, monitor_idx) =
                 crate::move_overlay_to_monitor_for_point(&app_clone, cx / scale, cy / scale);
             let _ = app_clone.emit_to(
