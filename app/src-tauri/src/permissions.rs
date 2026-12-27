@@ -85,6 +85,7 @@ impl PermissionGate {
             | "browser_extract"
             | "browser_list_tabs"
             | "inspect_canvas"
+            | "inspect_screen"
             | "set_cursor_speed" => "read_ui_tree",
             "launch_app" | "close_app" | "open_url" | "open_search" => "launch_app",
             "manage_desktop" => "manage_desktop",

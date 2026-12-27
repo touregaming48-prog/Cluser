@@ -283,6 +283,10 @@ impl DesktopExecutor {
                 args.get("duration_ms").and_then(Value::as_u64).unwrap_or(500)
             ),
             "inspect_canvas" => "Inspect 3D/WebGL viewport frame (<=640px)".to_string(),
+            "inspect_screen" => format!(
+                "Inspect native desktop ({})",
+                args.get("scope").and_then(Value::as_str).unwrap_or("window")
+            ),
             "clipboard" => format!(
                 "Clipboard ({})",
                 args.get("action").and_then(Value::as_str).unwrap_or("copy")
@@ -319,7 +323,7 @@ impl DesktopExecutor {
     }
 
     #[cfg(target_os = "macos")]
-    fn active_window_anchor(&self, fx: f64, fy: f64, fallback_x: f64, fallback_y: f64) -> (f64, f64) {
+    fn active_window_rect(&self) -> Option<UiRect> {
         use std::process::Command;
 
         let script = r#"
@@ -335,42 +339,55 @@ impl DesktopExecutor {
                 return ""
             end try
         "#;
-        if let Ok(out) = Command::new("osascript").args(["-e", script]).output() {
-            let txt = String::from_utf8_lossy(&out.stdout);
-            let parts: Vec<f64> = txt
-                .trim()
-                .split(',')
-                .filter_map(|s| s.trim().parse::<f64>().ok())
-                .collect();
-            if parts.len() == 4 && parts[2] > 60.0 && parts[3] > 60.0 {
-                let x = parts[0] + parts[2] * fx.clamp(0.08, 0.92);
-                let y = parts[1] + parts[3] * fy.clamp(0.08, 0.92);
-                return (x, y);
-            }
+        let out = Command::new("osascript").args(["-e", script]).output().ok()?;
+        let txt = String::from_utf8_lossy(&out.stdout);
+        let parts: Vec<f64> = txt
+            .trim()
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f64>().ok())
+            .collect();
+        if parts.len() == 4 && parts[2] > 60.0 && parts[3] > 60.0 {
+            return Some(UiRect {
+                x: parts[0],
+                y: parts[1],
+                w: parts[2],
+                h: parts[3],
+            });
         }
-        (fallback_x, fallback_y)
+        None
     }
 
     #[cfg(target_os = "windows")]
-    fn active_window_anchor(&self, fx: f64, fy: f64, fallback_x: f64, fallback_y: f64) -> (f64, f64) {
+    fn active_window_rect(&self) -> Option<UiRect> {
         use noname_os_adapter::OsAdapter;
 
         let mut adapter = noname_os_adapter::windows::WindowsAdapter::default();
-        if let Ok(wins) = adapter.list_windows() {
-            if let Some(fg) = wins.into_iter().find(|w| w.is_foreground) {
-                if fg.bounds.w > 60 && fg.bounds.h > 60 {
-                    let scale = self.overlay_scale_factor();
-                    let x = (fg.bounds.x as f64 + fg.bounds.w as f64 * fx.clamp(0.08, 0.92)) / scale;
-                    let y = (fg.bounds.y as f64 + fg.bounds.h as f64 * fy.clamp(0.08, 0.92)) / scale;
-                    return (x, y);
-                }
-            }
+        let wins = adapter.list_windows().ok()?;
+        let fg = wins.into_iter().find(|w| w.is_foreground)?;
+        if fg.bounds.w > 60 && fg.bounds.h > 60 {
+            let scale = self.overlay_scale_factor();
+            return Some(UiRect {
+                x: fg.bounds.x as f64 / scale,
+                y: fg.bounds.y as f64 / scale,
+                w: fg.bounds.w as f64 / scale,
+                h: fg.bounds.h as f64 / scale,
+            });
         }
-        (fallback_x, fallback_y)
+        None
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    fn active_window_anchor(&self, _fx: f64, _fy: f64, fallback_x: f64, fallback_y: f64) -> (f64, f64) {
+    fn active_window_rect(&self) -> Option<UiRect> {
+        None
+    }
+
+    fn active_window_anchor(&self, fx: f64, fy: f64, fallback_x: f64, fallback_y: f64) -> (f64, f64) {
+        if let Some(r) = self.active_window_rect() {
+            return (
+                r.x + r.w * fx.clamp(0.08, 0.92),
+                r.y + r.h * fy.clamp(0.08, 0.92),
+            );
+        }
         (fallback_x, fallback_y)
     }
 
@@ -613,6 +630,18 @@ impl DesktopExecutor {
                     .unwrap_or(640)
                     .clamp(240, 640) as u32;
                 self.inspect_canvas(max_dim)
+            }
+            "inspect_screen" => {
+                let scope = args
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("window");
+                let max_dim = args
+                    .get("max_dim")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(800)
+                    .clamp(320, 960) as u32;
+                self.inspect_screen(scope, max_dim)
             }
             "clipboard" => {
                 let action = args
@@ -899,6 +928,13 @@ impl DesktopExecutor {
             "figma" => "Figma",
             "notion" => "Notion",
             "obsidian" => "Obsidian",
+            "fl studio" | "flstudio" | "fl" => "FL Studio",
+            "ableton" | "ableton live" => "Ableton Live",
+            "logic" | "logic pro" => "Logic Pro",
+            "garageband" | "garage band" => "GarageBand",
+            "blender" => "Blender",
+            "photoshop" | "adobe photoshop" => "Adobe Photoshop",
+            "premiere" | "premiere pro" => "Adobe Premiere Pro",
             _ => app_name.trim(),
         }
     }
@@ -2252,6 +2288,79 @@ if (procs.length === 0) {
         ))
     }
 
+    fn inspect_screen(&mut self, scope: &str, max_dim: u32) -> Result<String, String> {
+        let want_monitor = matches!(scope.trim().to_lowercase().as_str(), "monitor" | "full" | "screen");
+        let rect = if want_monitor {
+            let monitors = crate::collect_monitors(&self.app);
+            let anchor = self.active_window_anchor(0.5, 0.5, 640.0, 400.0);
+            crate::find_monitor_for_point(&monitors, anchor.0, anchor.1)
+                .map(|m| UiRect {
+                    x: m.x as f64,
+                    y: m.y as f64,
+                    w: m.width as f64,
+                    h: m.height as f64,
+                })
+                .unwrap_or(UiRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1440.0,
+                    h: 900.0,
+                })
+        } else {
+            self.active_window_rect().unwrap_or_else(|| {
+                let monitors = crate::collect_monitors(&self.app);
+                monitors
+                    .iter()
+                    .find(|m| m.is_primary)
+                    .or_else(|| monitors.first())
+                    .map(|m| UiRect {
+                        x: m.x as f64,
+                        y: m.y as f64,
+                        w: m.width as f64,
+                        h: m.height as f64,
+                    })
+                    .unwrap_or(UiRect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 1440.0,
+                        h: 900.0,
+                    })
+            })
+        };
+
+        let cx = rect.x + rect.w / 2.0;
+        let cy = rect.y + rect.h / 2.0;
+        self.ensure_monitor_allowed(cx, cy)?;
+
+        let (jpeg_bytes, out_w, out_h) = os_capture_rect_jpeg(&rect, max_dim)?;
+        let base64 = encode_base64_bytes(&jpeg_bytes);
+
+        // Lock viewport bounds onto this exact captured window/monitor so click_element(0..1)
+        // and drag_mouse(0..1) hit FL Studio pads, Blender controls, or Finder files pixel-exact!
+        self.last_viewport_bounds = Some(rect.clone());
+        self.prefer_browser_dom = false;
+        self.last_tree_from_browser = false;
+
+        self.show_cursor(
+            cx,
+            cy,
+            &format!("Desktop Vision · {out_w}x{out_h}"),
+            None,
+        );
+
+        self.pending_image = Some(CapturedImage {
+            mime_type: "image/jpeg".to_string(),
+            base64,
+            width: out_w,
+            height: out_h,
+        });
+
+        Ok(format!(
+            "Captured native desktop ({scope}, {out_w}x{out_h} JPEG, screen rect x={:.0},y={:.0},w={:.0},h={:.0}). Image attached for this turn — click ANY button, FL Studio pad, mixer slider, or Finder file with click_element(x=0.0..1.0, y=0.0..1.0) or drag-and-drop across windows with drag_mouse(from_x, from_y, to_x, to_y)!",
+            rect.x, rect.y, rect.w, rect.h
+        ))
+    }
+
     fn ensure_browser_focused_for_canvas(&mut self) {
         if self.prefer_browser_dom && self.browser.is_connected() {
             let _ = self.browser.call("focus_tab", json!({}));
@@ -2566,6 +2675,122 @@ if (procs.length === 0) {
     fn press_hotkey(&mut self, _keys: &[String]) -> Result<String, String> {
         Err("press_hotkey non supporté sur cet OS".into())
     }
+}
+
+fn encode_base64_bytes(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn os_capture_rect_jpeg(rect: &UiRect, max_dim: u32) -> Result<(Vec<u8>, u32, u32), String> {
+    use std::process::Command;
+
+    let tmp_dir = std::env::temp_dir();
+    let raw_png = tmp_dir.join("cluser_screen_raw.png");
+    let out_jpg = tmp_dir.join("cluser_screen_bounded.jpg");
+    let _ = std::fs::remove_file(&raw_png);
+    let _ = std::fs::remove_file(&out_jpg);
+
+    let region = format!(
+        "{},{},{},{}",
+        rect.x.round() as i32,
+        rect.y.round() as i32,
+        rect.w.round().max(32.0) as i32,
+        rect.h.round().max(32.0) as i32
+    );
+    let cap = Command::new("screencapture")
+        .args(["-x", "-R", &region])
+        .arg(&raw_png)
+        .output()
+        .map_err(|e| format!("screencapture failed: {e}"))?;
+    if !cap.status.success() || !raw_png.is_file() {
+        return Err(
+            "Unable to capture native desktop on macOS. Grant Screen Recording permission to Cluser in System Settings → Privacy & Security → Screen Recording.".into(),
+        );
+    }
+
+    let cap_dim = max_dim.clamp(320, 960).to_string();
+    let sips = Command::new("sips")
+        .args(["-Z", &cap_dim, "-s", "format", "jpeg", "-s", "formatOptions", "68"])
+        .arg(&raw_png)
+        .arg("--out")
+        .arg(&out_jpg)
+        .output()
+        .map_err(|e| format!("sips resize failed: {e}"))?;
+    if !sips.status.success() || !out_jpg.is_file() {
+        return Err("Failed to compress captured screen frame to JPEG".into());
+    }
+
+    let bytes = std::fs::read(&out_jpg).map_err(|e| format!("Failed reading JPEG frame: {e}"))?;
+    let scale = (max_dim as f64 / rect.w.max(rect.h).max(1.0)).min(1.0);
+    let out_w = (rect.w * scale).round().max(1.0) as u32;
+    let out_h = (rect.h * scale).round().max(1.0) as u32;
+    Ok((bytes, out_w, out_h))
+}
+
+#[cfg(target_os = "windows")]
+fn os_capture_rect_jpeg(rect: &UiRect, max_dim: u32) -> Result<(Vec<u8>, u32, u32), String> {
+    use std::process::Command;
+
+    let out_jpg = std::env::temp_dir().join("cluser_screen_bounded.jpg");
+    let _ = std::fs::remove_file(&out_jpg);
+    let x = rect.x.round() as i32;
+    let y = rect.y.round() as i32;
+    let w = rect.w.round().max(32.0) as i32;
+    let h = rect.h.round().max(32.0) as i32;
+    let cap = max_dim.clamp(320, 960) as i32;
+    let scale = (cap as f64 / (w.max(h) as f64).max(1.0)).min(1.0);
+    let out_w = ((w as f64) * scale).round().max(1.0) as i32;
+    let out_h = ((h as f64) * scale).round().max(1.0) as i32;
+    let path_str = out_jpg.to_string_lossy().replace('\'', "''");
+
+    let ps = format!(
+        "Add-Type -AssemblyName System.Drawing; \
+         $bmp = New-Object System.Drawing.Bitmap({w}, {h}); \
+         $g = [System.Drawing.Graphics]::FromImage($bmp); \
+         $g.CopyFromScreen({x}, {y}, 0, 0, $bmp.Size); \
+         $res = New-Object System.Drawing.Bitmap({out_w}, {out_h}); \
+         $gr = [System.Drawing.Graphics]::FromImage($res); \
+         $gr.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; \
+         $gr.DrawImage($bmp, 0, 0, {out_w}, {out_h}); \
+         $res.Save('{path_str}', [System.Drawing.Imaging.ImageFormat]::Jpeg); \
+         $gr.Dispose(); $res.Dispose(); $g.Dispose(); $bmp.Dispose()"
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("Windows desktop capture failed: {e}"))?;
+    if !out.status.success() || !out_jpg.is_file() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("Windows desktop capture failed: {err}"));
+    }
+    let bytes = std::fs::read(&out_jpg).map_err(|e| format!("Failed reading JPEG frame: {e}"))?;
+    Ok((bytes, out_w as u32, out_h as u32))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_capture_rect_jpeg(_rect: &UiRect, _max_dim: u32) -> Result<(Vec<u8>, u32, u32), String> {
+    Err("inspect_screen is not supported on this OS".into())
 }
 
 fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
@@ -3571,6 +3796,7 @@ mod common_tests {
     fn base64_image_data_url_decodes_cleanly() {
         let decoded = super::fetch_image_bytes("data:image/png;base64,iVBORw0KGgo=").unwrap();
         assert_eq!(&decoded[0..4], &[0x89, b'P', b'N', b'G']);
+        assert_eq!(super::encode_base64_bytes(&decoded), "iVBORw0KGgo=");
         assert!(super::fetch_image_bytes("javascript:alert(1)").is_err());
     }
 

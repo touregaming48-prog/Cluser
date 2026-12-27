@@ -482,6 +482,17 @@ fn canonical_tools() -> Vec<CanonicalTool> {
             }),
         },
         CanonicalTool {
+            name: "inspect_screen",
+            description: "Captures ONE compact bounded JPEG frame (<=800px) of the active native desktop app window (scope=\"window\") or full active monitor (scope=\"monitor\"). Use ONLY for custom-drawn / creative / visual native apps where get_ui_tree lacks buttons (FL Studio, Ableton, GarageBand, Photoshop, Blender, Figma, games) OR for cross-window drag-and-drop (e.g. Finder Downloads -> Discord). Sets exact viewport coordinates so click_element(x=0..1, y=0..1) and drag_mouse(0..1) hit any button, step-sequencer pad, knob, or file accurately!",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "description": "\"window\" (default, active native app window) or \"monitor\" (full active display for dragging between two windows)." },
+                    "max_dim": { "type": "integer", "description": "Max width/height in pixels (320..960, default 800)." }
+                }
+            }),
+        },
+        CanonicalTool {
             name: "clipboard",
             description: "Native OS copy, cut, paste, select-all+copy, read, write, or copy_image (copies a real PNG/JPEG image bitmap to the OS clipboard so you can paste real images into Discord, Word, Messages, Slack, etc.!). Automatically uses Cmd on macOS and Ctrl on Windows, with secret redaction.",
             schema: json!({
@@ -666,7 +677,7 @@ fn build_system_instruction(
     };
 
     format!(
-        "{}\n\n{}{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub quand tu n'es PAS déjà sur le bon site, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n4) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n5) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.{}",
+        "{}\n\n{}{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub quand tu n'es PAS déjà sur le bon site, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n4) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n5) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.\n6) INTELLIGENCE ADAPTATIVE & APPS CRÉATIVES (FL Studio, Photoshop, Blender, Finder, Drag & Drop) : n'abandonne JAMAIS après un premier chemin bloqué — trouve une alternative ! Si une app native a une interface graphique personnalisée (FL Studio, Ableton, GarageBand, Blender, Photoshop, jeux) ou si `get_ui_tree` renvoie peu de boutons utiles, appelle `inspect_screen(scope=\"window\")` (ou `scope=\"monitor\"` pour un glisser-déposer entre 2 fenêtres comme Téléchargements → Discord) puis clique/glisse avec précision en coordonnées `0.0..1.0` (`click_element(x, y)` / `drag_mouse`).{}",
         base_prompt,
         os_hint,
         tab_block,
@@ -780,6 +791,7 @@ fn execute_tool_batch(
         if call.name == "get_ui_tree"
             || call.name == "browser_extract"
             || call.name == "inspect_canvas"
+            || call.name == "inspect_screen"
         {
             has_new_tree = true;
         }
@@ -861,7 +873,8 @@ fn execute_tool_batch(
             }),
         );
 
-        let captured_img = if ok && call.name == "inspect_canvas" {
+        let captured_img = if ok && (call.name == "inspect_canvas" || call.name == "inspect_screen")
+        {
             executor.take_pending_image()
         } else {
             let _ = executor.take_pending_image();
@@ -962,7 +975,9 @@ fn maybe_run_final_verification(
     let last_canvas_action_idx = traces
         .iter()
         .rposition(|t| t.tool == "drag_mouse" || t.tool == "hold_key");
-    let last_inspect_idx = traces.iter().rposition(|t| t.tool == "inspect_canvas");
+    let last_inspect_idx = traces
+        .iter()
+        .rposition(|t| t.tool == "inspect_canvas" || t.tool == "inspect_screen");
     let needs_visual_check = match (last_canvas_action_idx, last_inspect_idx) {
         (Some(act_i), Some(ins_i)) => act_i > ins_i,
         (Some(_), None) => true,
@@ -1077,6 +1092,7 @@ fn prune_old_ui_trees_gemini(contents: &mut [Value]) {
                     if fname == Some("get_ui_tree")
                         || fname == Some("browser_extract")
                         || fname == Some("inspect_canvas")
+                        || fname == Some("inspect_screen")
                     {
                         if let Some(resp) = fr.get_mut("response") {
                             *resp = json!({
@@ -1147,6 +1163,7 @@ fn prune_old_ui_trees_openai(messages: &mut [Value]) {
         if tool_name == Some("get_ui_tree")
             || tool_name == Some("browser_extract")
             || tool_name == Some("inspect_canvas")
+            || tool_name == Some("inspect_screen")
         {
             msg["content"] = Value::String(PRUNED_UI_TREE_NOTE.to_string());
         }
@@ -1716,7 +1733,11 @@ fn call_claude_agent_loop(
 
         let mut tool_result_blocks: Vec<Value> = Vec::with_capacity(results.len());
         for r in results {
-            if r.name == "get_ui_tree" || r.name == "browser_extract" || r.name == "inspect_canvas" {
+            if r.name == "get_ui_tree"
+                || r.name == "browser_extract"
+                || r.name == "inspect_canvas"
+                || r.name == "inspect_screen"
+            {
                 ui_tree_tool_ids.insert(r.id.clone());
             }
             let content_val = if let Some(img) = r.image {
@@ -2359,7 +2380,7 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 22);
+        assert_eq!(count, 23);
         assert!(detect_prompt_cursor_speed("bouge plus lentement stp") < 0.5);
         assert!(detect_prompt_cursor_speed("fais ça au ralenti") < 0.35);
         assert!(detect_prompt_cursor_speed("va plus vite") > 1.5);
