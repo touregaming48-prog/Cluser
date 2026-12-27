@@ -262,7 +262,7 @@ fn canonical_tools() -> Vec<CanonicalTool> {
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "site": { "type": "string", "description": "Un parmi: wikipedia, amazon, youtube, google, github." },
+                    "site": { "type": "string", "description": "Un parmi: wikipedia, amazon, youtube, google, google_images, github." },
                     "query": { "type": "string", "description": "Mots-clés de recherche (ex: \"DualSense\", \"Alan Turing\")." },
                     "browser": { "type": "string", "description": "Navigateur optionnel (laisser vide pour utiliser l'onglet actif)." }
                 },
@@ -483,13 +483,14 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "clipboard",
-            description: "Native OS copy, cut, paste, select-all+copy, read, or write clipboard (automatically uses Cmd on macOS and Ctrl on Windows, with secret redaction). Prefer clipboard(action=\"paste\", text=\"...\") for inserting long multi-line paragraphs or code cleanly and instantly.",
+            description: "Native OS copy, cut, paste, select-all+copy, read, write, or copy_image (copies a real PNG/JPEG image bitmap to the OS clipboard so you can paste real images into Discord, Word, Messages, Slack, etc.!). Automatically uses Cmd on macOS and Ctrl on Windows, with secret redaction.",
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "description": "One of: \"copy\", \"cut\", \"paste\", \"select_all_copy\", \"read\", \"write\"." },
-                    "text": { "type": "string", "description": "Optional text to write (for action=\"write\") or write-and-paste immediately (for action=\"paste\")." },
-                    "id": { "type": "integer", "description": "Optional UI element ID to focus/click before running the clipboard action." }
+                    "action": { "type": "string", "description": "One of: \"copy\", \"cut\", \"paste\", \"select_all_copy\", \"read\", \"write\", \"copy_image\"." },
+                    "text": { "type": "string", "description": "Optional text to write/paste, or direct image URL for action=\"copy_image\"." },
+                    "url": { "type": "string", "description": "Optional image URL (https:// or data:image/) for action=\"copy_image\"." },
+                    "id": { "type": "integer", "description": "Optional UI/IMG element ID (from browser_extract) to focus/click or copy image from." }
                 },
                 "required": ["action"]
             }),

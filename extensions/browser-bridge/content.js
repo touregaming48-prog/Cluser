@@ -518,6 +518,38 @@
       };
     }
 
+    // Extract real visible photos/images (e.g. Google Images, Wikipedia, Unsplash) for copy_image!
+    const images = [];
+    const seenSrc = new Set();
+    const imgEls = Array.from(document.querySelectorAll("img"));
+    for (const img of imgEls) {
+      if (images.length >= 6) break;
+      if (!isVisible(img)) continue;
+      const rect = img.getBoundingClientRect();
+      if (rect.width < 95 || rect.height < 75) continue;
+      if (img.naturalWidth < 120 || img.naturalHeight < 90) continue;
+      const src = img.currentSrc || img.src || "";
+      if (!src || src.startsWith("data:image/svg") || src.includes("gstatic.com/images/branding")) {
+        continue;
+      }
+      if (!(src.startsWith("https://") || src.startsWith("http://") || src.startsWith("data:image/"))) {
+        continue;
+      }
+      if (seenSrc.has(src)) continue;
+      seenSrc.add(src);
+      const id = items.length + images.length + 1;
+      nodeMap.set(id, img);
+      const alt = cleanText(img.alt || img.title || `Image ${images.length + 1}`, 70);
+      images.push({
+        id,
+        alt,
+        src,
+        width: Math.round(img.naturalWidth),
+        height: Math.round(img.naturalHeight),
+        bounds: toScreenBounds(rect),
+      });
+    }
+
     return {
       kind,
       url: location.href,
@@ -532,6 +564,7 @@
       canvas3d: canvasInfo,
       summary,
       items,
+      images,
     };
   }
 

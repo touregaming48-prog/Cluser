@@ -619,7 +619,10 @@ impl DesktopExecutor {
                     .get("action")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "Missing parameter: action".to_string())?;
-                let text = args.get("text").and_then(Value::as_str);
+                let text = args
+                    .get("text")
+                    .or_else(|| args.get("url"))
+                    .and_then(Value::as_str);
                 let id = args.get("id").and_then(Value::as_u64).map(|v| v as u32);
                 self.clipboard(action, text, id)
             }
@@ -745,6 +748,39 @@ impl DesktopExecutor {
         }
         if items.is_empty() && summary.is_empty() {
             out.push_str("(Aucun résultat structuré — appelle get_ui_tree())\n");
+        }
+        let images = res
+            .get("images")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if !images.is_empty() {
+            out.push_str("IMAGES (copiables dans le presse-papiers OS via clipboard(action=\"copy_image\", id=<id>)):\n");
+            for img in &images {
+                let id = img.get("id").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let alt = img.get("alt").and_then(Value::as_str).unwrap_or("Image");
+                let src = img.get("src").and_then(Value::as_str).unwrap_or("");
+                let iw = img.get("width").and_then(Value::as_u64).unwrap_or(0);
+                let ih = img.get("height").and_then(Value::as_u64).unwrap_or(0);
+                let bounds = img
+                    .get("bounds")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<UiRect>(v).ok())
+                    .unwrap_or(UiRect {
+                        x: 400.0,
+                        y: 300.0,
+                        w: 180.0,
+                        h: 120.0,
+                    });
+                self.last_nodes.push(CachedNode {
+                    id,
+                    role: "image".to_string(),
+                    name: alt.to_string(),
+                    value: Some(src.to_string()),
+                    bounds,
+                });
+                out.push_str(&format!("[{id}] IMG \"{alt}\" ({iw}x{ih})\n"));
+            }
         }
         Ok(out)
     }
@@ -1212,6 +1248,9 @@ impl DesktopExecutor {
             "amazon" | "amazon.fr" => format!("https://www.amazon.fr/s?k={q}"),
             "youtube" | "yt" => format!("https://www.youtube.com/results?search_query={q}"),
             "github" => format!("https://github.com/search?q={q}"),
+            "google_images" | "images" | "google images" | "image" => {
+                format!("https://www.google.com/search?tbm=isch&udm=2&q={q}")
+            }
             _ => format!("https://www.google.com/search?q={q}"),
         };
         self.open_url(&url, browser)
@@ -2379,6 +2418,50 @@ if (procs.length === 0) {
     fn clipboard(&mut self, action: &str, text: Option<&str>, id: Option<u32>) -> Result<String, String> {
         let act = action.trim().to_lowercase();
 
+        if act == "copy_image" {
+            let mut target_src = text.map(String::from);
+            let mut target_label = "Image".to_string();
+            let mut target_bounds: Option<UiRect> = None;
+
+            if let Some(target_id) = id {
+                if let Some(cached) = self.last_nodes.iter().find(|n| n.id == target_id).cloned() {
+                    if target_src.is_none() {
+                        target_src = cached.value.clone();
+                    }
+                    if !cached.name.is_empty() {
+                        target_label = cached.name.clone();
+                    }
+                    target_bounds = Some(cached.bounds);
+                }
+            } else if target_src.is_none() {
+                if let Some(first_img) = self.last_nodes.iter().find(|n| n.role == "image").cloned() {
+                    target_src = first_img.value.clone();
+                    target_label = first_img.name.clone();
+                    target_bounds = Some(first_img.bounds);
+                }
+            }
+
+            let src = target_src.ok_or_else(|| {
+                "No image source found. Call browser_extract() on Google Images/Wikipedia first, then pass id or url.".to_string()
+            })?;
+
+            if let Some(b) = target_bounds {
+                let cx = b.x + b.w / 2.0;
+                let cy = b.y + b.h / 2.0;
+                self.ensure_monitor_allowed(cx, cy)?;
+                self.show_cursor(cx, cy, &format!("Copy Image · {target_label}"), Some(b));
+                thread::sleep(Duration::from_millis(self.glide_wait_ms(320)));
+                self.pulse_click(cx, cy, "left", false);
+            }
+
+            let bytes = fetch_image_bytes(&src)?;
+            os_clipboard_write_image(&bytes)?;
+            return Ok(format!(
+                "Image \"{target_label}\" ({} KB) copied to OS clipboard! Switch to Discord/Word/Messages and call clipboard(action=\"paste\") to paste the real image.",
+                bytes.len().div_ceil(1024)
+            ));
+        }
+
         if let Some(target_id) = id {
             if let Some(cached) = self.last_nodes.iter().find(|n| n.id == target_id) {
                 if is_sensitive_field_label(&cached.name) {
@@ -2474,7 +2557,7 @@ if (procs.length === 0) {
                 Ok(format!("Wrote {} chars to OS clipboard.", clean.chars().count()))
             }
             other => Err(format!(
-                "Unknown clipboard action \"{other}\". Use one of: copy, cut, paste, select_all_copy, read, write."
+                "Unknown clipboard action \"{other}\". Use one of: copy, cut, paste, select_all_copy, read, write, copy_image."
             )),
         }
     }
@@ -2483,6 +2566,142 @@ if (procs.length === 0) {
     fn press_hotkey(&mut self, _keys: &[String]) -> Result<String, String> {
         Err("press_hotkey non supporté sur cet OS".into())
     }
+}
+
+fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return Err("Invalid base64 byte in image data URL".into()),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn fetch_image_bytes(src: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    const MAX_IMG_BYTES: usize = 8 * 1024 * 1024;
+    let trimmed = src.trim();
+    if let Some(rest) = trimmed.strip_prefix("data:image/") {
+        let comma = rest
+            .find(',')
+            .ok_or_else(|| "Malformed data:image URL".to_string())?;
+        let header = &rest[..comma];
+        if !header.contains(";base64") {
+            return Err("Only base64 data:image URLs are supported".into());
+        }
+        let bytes = decode_base64_bytes(&rest[comma + 1..])?;
+        if bytes.is_empty() || bytes.len() > MAX_IMG_BYTES {
+            return Err("Decoded image size out of bounds".into());
+        }
+        return Ok(bytes);
+    }
+
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Image URL must start with https://, http://, or data:image/".into());
+    }
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(6))
+        .timeout_read(Duration::from_secs(12))
+        .build();
+    let resp = agent
+        .get(trimmed)
+        .set("User-Agent", "Mozilla/5.0 Cluser/2.0")
+        .call()
+        .map_err(|e| format!("Failed to download image: {e}"))?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take((MAX_IMG_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read image bytes: {e}"))?;
+    if bytes.is_empty() || bytes.len() > MAX_IMG_BYTES {
+        return Err("Image is empty or exceeds 8 MB limit".into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(target_os = "macos")]
+fn os_clipboard_write_image(bytes: &[u8]) -> Result<(), String> {
+    use std::process::Command;
+
+    let tmp_dir = std::env::temp_dir();
+    let raw_path = tmp_dir.join("cluser_clip_raw.img");
+    let png_path = tmp_dir.join("cluser_clip_ready.png");
+    std::fs::write(&raw_path, bytes).map_err(|e| format!("Failed to write temp image: {e}"))?;
+
+    // Convert any JPEG/WebP/GIF/PNG cleanly to PNG via macOS native `sips`
+    let sips_ok = Command::new("sips")
+        .args(["-s", "format", "png"])
+        .arg(&raw_path)
+        .arg("--out")
+        .arg(&png_path)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    let final_path = if sips_ok && png_path.is_file() {
+        png_path
+    } else {
+        raw_path
+    };
+    let path_str = final_path.to_string_lossy().replace('"', "\\\"");
+    let script = format!(
+        "set the clipboard to (read (POSIX file \"{path_str}\") as «class PNGf»)"
+    );
+    let out = Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .map_err(|e| format!("Failed to set macOS image clipboard: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("macOS image clipboard failed: {err}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn os_clipboard_write_image(bytes: &[u8]) -> Result<(), String> {
+    use std::process::Command;
+
+    let img_path = std::env::temp_dir().join("cluser_clip_ready.img");
+    std::fs::write(&img_path, bytes).map_err(|e| format!("Failed to write temp image: {e}"))?;
+    let path_str = img_path.to_string_lossy().replace('\'', "''");
+    let ps = format!(
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+         $img = [System.Drawing.Image]::FromFile('{path_str}'); \
+         [System.Windows.Forms.Clipboard]::SetImage($img); \
+         $img.Dispose()"
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("Failed to set Windows image clipboard: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("Windows image clipboard failed: {err}"));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_clipboard_write_image(_bytes: &[u8]) -> Result<(), String> {
+    Err("Image clipboard copy is not supported on this OS".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -3346,6 +3565,13 @@ mod common_tests {
         assert!(looks_like_clipboard_secret("-----BEGIN RSA PRIVATE KEY-----\nabc"));
         assert!(!looks_like_clipboard_secret("Alan Turing was a pioneer of computer science."));
         assert!(!looks_like_clipboard_secret("Order #12345 shipped today"));
+    }
+
+    #[test]
+    fn base64_image_data_url_decodes_cleanly() {
+        let decoded = super::fetch_image_bytes("data:image/png;base64,iVBORw0KGgo=").unwrap();
+        assert_eq!(&decoded[0..4], &[0x89, b'P', b'N', b'G']);
+        assert!(super::fetch_image_bytes("javascript:alert(1)").is_err());
     }
 
     #[test]
