@@ -540,11 +540,23 @@ fn detect_prompt_cursor_speed(prompt: &str) -> f64 {
     {
         return 0.42;
     }
-    if ["plus vite", "très vite", "tres vite", "rapidement", "faster", "speed up"]
-        .iter()
-        .any(|kw| lower.contains(kw))
+    if [
+        "x2",
+        "2x",
+        "fois 2",
+        "deux fois",
+        "plus vite",
+        "plus rapide",
+        "très vite",
+        "tres vite",
+        "rapidement",
+        "faster",
+        "speed up",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
     {
-        return 1.75;
+        return 2.0;
     }
     1.0
 }
