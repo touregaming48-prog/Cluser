@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Cluser uses your microphone to transcribe voice commands into text prompts locally or with your chosen AI provider.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Cluser can transcribe spoken commands on-device on macOS when no cloud API key is configured.</string>
+</dict>
+</plist>

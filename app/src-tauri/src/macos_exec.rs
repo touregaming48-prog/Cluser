@@ -2677,7 +2677,7 @@ if (procs.length === 0) {
     }
 }
 
-fn encode_base64_bytes(bytes: &[u8]) -> String {
+pub(crate) fn encode_base64_bytes(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -2793,7 +2793,7 @@ fn os_capture_rect_jpeg(_rect: &UiRect, _max_dim: u32) -> Result<(Vec<u8>, u32, 
     Err("inspect_screen is not supported on this OS".into())
 }
 
-fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
     let mut bits: u32 = 0;

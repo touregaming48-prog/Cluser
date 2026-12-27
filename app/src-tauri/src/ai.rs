@@ -1181,6 +1181,236 @@ fn ollama_model_supports_vision(model: &str) -> bool {
         || m.contains("moondream")
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct AudioTranscribeRequest {
+    pub audio_base64: String,
+    #[serde(default = "default_audio_mime")]
+    pub mime_type: String,
+    #[serde(default)]
+    pub gemini_api_key: String,
+    #[serde(default)]
+    pub openai_api_key: String,
+    #[serde(default)]
+    pub gemini_model: String,
+    #[serde(default)]
+    pub locale: String,
+}
+
+fn default_audio_mime() -> String {
+    "audio/wav".to_string()
+}
+
+pub fn transcribe_audio(req: AudioTranscribeRequest) -> Result<String, String> {
+    let clean_b64 = req.audio_base64.trim();
+    if clean_b64.is_empty() {
+        return Err("Empty audio recording.".into());
+    }
+    let mime = if req.mime_type.trim().is_empty() {
+        "audio/wav"
+    } else {
+        req.mime_type.trim()
+    };
+
+    // Tier 1: Google Gemini multimodal audio (fast ~500ms, top accuracy on FR/EN + tech terms)
+    let gemini_key = req.gemini_api_key.trim();
+    if !gemini_key.is_empty() {
+        let model = if req.gemini_model.trim().is_empty() {
+            "gemini-2.5-flash"
+        } else {
+            req.gemini_model.trim()
+        };
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
+        );
+        let lang_hint = match req.locale.as_str() {
+            "fr" => "French (or English if spoken in English)",
+            "zh" => "Chinese (or English if spoken in English)",
+            _ => "English (or French if spoken in French)",
+        };
+        let prompt = format!(
+            "Transcribe this spoken audio verbatim in its original language (likely {lang_hint}). \
+             Keep natural punctuation and proper spelling of app/tech names (Cluser, FL Studio, Discord, Spotify, SpaceX, YouTube, Word, Google Maps, Ollama). \
+             Return ONLY the transcribed text, with no quotes, prefix, or commentary. If there is only silence/noise, return an empty string."
+        );
+        let body = json!({
+            "contents": [{
+                "role": "user",
+                "parts": [
+                    { "text": prompt },
+                    { "inlineData": { "mimeType": mime, "data": clean_b64 } }
+                ]
+            }],
+            "generationConfig": {
+                "temperature": 0.0,
+                "maxOutputTokens": 512
+            }
+        });
+        match post_json_with_retry("Google Gemini STT", &url, &[], &body) {
+            Ok(val) => {
+                let text = val["candidates"][0]["content"]["parts"]
+                    .as_array()
+                    .map(|parts| {
+                        parts
+                            .iter()
+                            .filter_map(|p| p.get("text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                let cleaned = clean_transcription_output(&text);
+                return Ok(cleaned);
+            }
+            Err(err) => {
+                // If OpenAI key or macOS on-device speech is available, fall through cleanly;
+                // otherwise return a friendly error!
+                if req.openai_api_key.trim().is_empty() && !cfg!(target_os = "macos") {
+                    return Err(format_friendly_api_error("Google Gemini", &err.into_string()));
+                }
+            }
+        }
+    }
+
+    // Tier 2: OpenAI Whisper (multipart/form-data, zero extra crates)
+    let openai_key = req.openai_api_key.trim();
+    if !openai_key.is_empty() {
+        let wav_bytes = crate::macos_exec::decode_base64_bytes(clean_b64)?;
+        let boundary = "----CluserVoiceBoundary7MA4YWxkTrZu0gW";
+        let mut payload: Vec<u8> = Vec::with_capacity(wav_bytes.len() + 512);
+        payload.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n\
+                 --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        payload.extend_from_slice(&wav_bytes);
+        payload.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(30))
+            .build();
+        let resp = agent
+            .post("https://api.openai.com/v1/audio/transcriptions")
+            .set("Authorization", &format!("Bearer {openai_key}"))
+            .set(
+                "Content-Type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            )
+            .send_bytes(&payload);
+        match resp {
+            Ok(ok) => {
+                let val: Value = ok
+                    .into_json()
+                    .map_err(|e| format!("Invalid Whisper JSON: {e}"))?;
+                let text = val.get("text").and_then(Value::as_str).unwrap_or("");
+                return Ok(clean_transcription_output(text));
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                let detail = r.into_string().unwrap_or_default();
+                if !cfg!(target_os = "macos") {
+                    return Err(format_friendly_api_error(
+                        "OpenAI Whisper",
+                        &format!("HTTP {code}: {detail}"),
+                    ));
+                }
+            }
+            Err(ureq::Error::Transport(t)) => {
+                if !cfg!(target_os = "macos") {
+                    return Err(format_friendly_api_error("OpenAI Whisper", &t.to_string()));
+                }
+            }
+        }
+    }
+
+    // Tier 3: macOS native Apple Speech (SFSpeechRecognizer — 100% free & local-friendly!)
+    #[cfg(target_os = "macos")]
+    {
+        let wav_bytes = crate::macos_exec::decode_base64_bytes(clean_b64)?;
+        let wav_path = std::env::temp_dir().join("cluser_stt_input.wav");
+        std::fs::write(&wav_path, &wav_bytes)
+            .map_err(|e| format!("Failed writing temp WAV: {e}"))?;
+        let locale_id = match req.locale.as_str() {
+            "fr" => "fr-FR",
+            "zh" => "zh-CN",
+            _ => "en-US",
+        };
+        let swift_code = r#"
+import Foundation
+import Speech
+
+let args = CommandLine.arguments
+guard args.count >= 3 else { exit(1) }
+let wavURL = URL(fileURLWithPath: args[1])
+let localeId = args[2]
+let sem = DispatchSemaphore(value: 0)
+var authOk = false
+SFSpeechRecognizer.requestAuthorization { status in
+    authOk = (status == .authorized)
+    sem.signal()
+}
+_ = sem.wait(timeout: .now() + 10)
+guard authOk else {
+    fputs("Speech recognition permission not granted in macOS System Settings.", stderr)
+    exit(2)
+}
+guard let rec = SFSpeechRecognizer(locale: Locale(identifier: localeId)) ?? SFSpeechRecognizer(), rec.isAvailable else {
+    fputs("macOS Speech recognizer unavailable.", stderr)
+    exit(3)
+}
+let req = SFSpeechURLRecognitionRequest(url: wavURL)
+req.shouldReportPartialResults = false
+let sem2 = DispatchSemaphore(value: 0)
+var bestText = ""
+var recErr: String? = nil
+rec.recognitionTask(with: req) { result, error in
+    if let r = result {
+        bestText = r.bestTranscription.formattedString
+        if r.isFinal { sem2.signal() }
+    } else if let e = error {
+        recErr = e.localizedDescription
+        sem2.signal()
+    }
+}
+_ = sem2.wait(timeout: .now() + 15)
+if !bestText.isEmpty {
+    print(bestText)
+    exit(0)
+}
+if let e = recErr { fputs(e, stderr) }
+exit(4)
+"#;
+        let out = std::process::Command::new("swift")
+            .args(["-e", swift_code])
+            .arg(&wav_path)
+            .arg(locale_id)
+            .output()
+            .map_err(|e| format!("macOS speech transcription failed: {e}"))?;
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return Ok(clean_transcription_output(&text));
+        }
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "Configure a Google Gemini or OpenAI API key (or grant macOS Speech Recognition permission) to transcribe audio.".into()
+        } else {
+            err
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    Err("Add a Google Gemini or OpenAI API key in Settings → Models & API to transcribe voice recordings.".into())
+}
+
+fn clean_transcription_output(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('"')
+        .trim_matches('«')
+        .trim_matches('»')
+        .trim()
+        .to_string()
+}
+
 pub fn call_provider(
     app: AppHandle,
     stop_flag: Arc<AtomicBool>,
@@ -2461,6 +2691,15 @@ mod tests {
         assert!(has_mutating_trace(&mutated));
         assert_eq!(clamp_post_verification_limit(5, 20), 9);
         assert_eq!(clamp_post_verification_limit(18, 20), 20);
+    }
+
+    #[test]
+    fn clean_transcription_strips_quotes_and_whitespace() {
+        assert_eq!(
+            clean_transcription_output("  \"Ouvre FL Studio et fais un beat\" \n"),
+            "Ouvre FL Studio et fais un beat"
+        );
+        assert_eq!(clean_transcription_output("  «Test vocal» "), "Test vocal");
     }
 
     #[test]

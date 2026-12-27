@@ -542,6 +542,338 @@ let conversations: ConversationThread[] = loadConversations();
 let activeConversationId: string | null = conversations[0]?.id ?? null;
 let messages: ChatMessage[] = conversations[0]?.messages ? [...conversations[0].messages] : [];
 
+// ───────── Voice Dictation (16 kHz mono WAV + 3-tier Rust transcription) ─────────
+type VoiceState = "idle" | "recording" | "transcribing";
+let voiceState: VoiceState = "idle";
+let voiceElapsedSec = 0;
+let voiceBackendMode: "web" | "native" = "web";
+let voiceStream: MediaStream | null = null;
+let voiceAudioCtx: AudioContext | null = null;
+let voiceSource: MediaStreamAudioSourceNode | null = null;
+let voiceProcessor: ScriptProcessorNode | null = null;
+let voiceGain: GainNode | null = null;
+let voiceAnalyser: AnalyserNode | null = null;
+let voicePcmChunks: Float32Array[] = [];
+let voiceSampleRate = 48000;
+let voiceTimerId: number | null = null;
+let voiceAutoStopId: number | null = null;
+let voiceMeterRafId: number | null = null;
+
+function formatVoiceTimer(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
+}
+
+function encodePcmToWavBase64(chunks: Float32Array[], inputRate: number): string {
+  let totalLen = 0;
+  for (const c of chunks) totalLen += c.length;
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+
+  // Downsample to 16 kHz mono (optimal for Gemini Audio, OpenAI Whisper & Apple Speech)
+  const targetRate = 16000;
+  let samples: Float32Array;
+  if (inputRate > targetRate && totalLen > 0) {
+    const ratio = inputRate / targetRate;
+    const outLen = Math.max(1, Math.floor(totalLen / ratio));
+    samples = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = merged[idx] ?? 0;
+      const s1 = merged[Math.min(idx + 1, totalLen - 1)] ?? s0;
+      samples[i] = s0 + (s1 - s0) * frac;
+    }
+  } else {
+    samples = merged;
+  }
+
+  const dataByteLen = samples.length * 2;
+  const buffer = new ArrayBuffer(44 + dataByteLen);
+  const view = new DataView(buffer);
+  const writeStr = (pos: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+  };
+
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataByteLen, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeStr(36, "data");
+  view.setUint32(40, dataByteLen, true);
+
+  let bytePos = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(bytePos, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    bytePos += 2;
+  }
+
+  const bytes = new Uint8Array(buffer);
+  const CHUNK = 8192;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+function cleanupVoiceCapture(): void {
+  if (voiceTimerId !== null) {
+    window.clearInterval(voiceTimerId);
+    voiceTimerId = null;
+  }
+  if (voiceAutoStopId !== null) {
+    window.clearTimeout(voiceAutoStopId);
+    voiceAutoStopId = null;
+  }
+  if (voiceMeterRafId !== null) {
+    cancelAnimationFrame(voiceMeterRafId);
+    voiceMeterRafId = null;
+  }
+  try {
+    voiceProcessor?.disconnect();
+    voiceSource?.disconnect();
+    voiceGain?.disconnect();
+    voiceAnalyser?.disconnect();
+  } catch {
+    // ignore disconnect errors
+  }
+  voiceProcessor = null;
+  voiceSource = null;
+  voiceGain = null;
+  voiceAnalyser = null;
+  if (voiceAudioCtx) {
+    void voiceAudioCtx.close().catch(() => {});
+    voiceAudioCtx = null;
+  }
+  if (voiceStream) {
+    voiceStream.getTracks().forEach((tr) => tr.stop());
+    voiceStream = null;
+  }
+}
+
+function startVoiceMeterLoop(): void {
+  const freqData = voiceAnalyser ? new Uint8Array(voiceAnalyser.frequencyBinCount) : null;
+  const startTime = performance.now();
+
+  const tick = (now: number) => {
+    if (voiceState !== "recording") return;
+    const bars = document.querySelectorAll<HTMLSpanElement>(".voice-bar");
+    if (bars.length === 5) {
+      if (voiceAnalyser && freqData) {
+        voiceAnalyser.getByteFrequencyData(freqData);
+        const buckets = [2, 6, 12, 20, 30];
+        bars.forEach((bar, idx) => {
+          const val = (freqData[buckets[idx]] ?? 0) / 255;
+          const pct = Math.max(22, Math.min(100, Math.round(22 + val * 92)));
+          bar.style.height = `${pct}%`;
+        });
+      } else {
+        // Gentle live waveform pulse when using native macOS AVAudioRecorder fallback
+        const tSec = (now - startTime) / 1000;
+        bars.forEach((bar, idx) => {
+          const wave = 0.5 + 0.5 * Math.sin(tSec * 5.2 + idx * 1.15);
+          const pct = Math.round(28 + wave * 64);
+          bar.style.height = `${pct}%`;
+        });
+      }
+    }
+    voiceMeterRafId = requestAnimationFrame(tick);
+  };
+  voiceMeterRafId = requestAnimationFrame(tick);
+}
+
+async function startVoiceRecording(): Promise<void> {
+  if (sendingPrompt || voiceState !== "idle") return;
+  if (activeTab !== "prompt") {
+    activeTab = "prompt";
+  }
+
+  voicePcmChunks = [];
+  voiceElapsedSec = 0;
+  voiceBackendMode = "web";
+
+  let started = false;
+  if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtxCtor();
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+      analyser.smoothingTimeConstant = 0.72;
+
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+
+      processor.onaudioprocess = (ev) => {
+        if (voiceState !== "recording") return;
+        const ch0 = ev.inputBuffer.getChannelData(0);
+        voicePcmChunks.push(new Float32Array(ch0));
+      };
+
+      source.connect(analyser);
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(ctx.destination);
+
+      voiceStream = stream;
+      voiceAudioCtx = ctx;
+      voiceSource = source;
+      voiceAnalyser = analyser;
+      voiceProcessor = processor;
+      voiceGain = silentGain;
+      voiceSampleRate = ctx.sampleRate || 48000;
+      started = true;
+    } catch {
+      cleanupVoiceCapture();
+    }
+  }
+
+  // Fallback for macOS bare dev binaries where WKWebView denies getUserMedia
+  if (!started) {
+    try {
+      await invoke<string>("start_native_mic_record");
+      voiceBackendMode = "native";
+      started = true;
+    } catch (err) {
+      const msg = String(err);
+      showToast(
+        L(
+          `Micro indisponible : vérifie l'autorisation Microphone dans Réglages Système (${msg.slice(0, 80)})`,
+          `Microphone unavailable: check Microphone permission in System Settings (${msg.slice(0, 80)})`
+        )
+      );
+      return;
+    }
+  }
+
+  voiceState = "recording";
+  render();
+
+  voiceTimerId = window.setInterval(() => {
+    voiceElapsedSec += 1;
+    const timerEl = document.querySelector<HTMLSpanElement>("#voice-timer");
+    if (timerEl) timerEl.textContent = formatVoiceTimer(voiceElapsedSec);
+  }, 1000);
+
+  // Safety cap at 90s so recordings stay lightweight and fast to transcribe
+  voiceAutoStopId = window.setTimeout(() => {
+    if (voiceState === "recording") {
+      void stopAndTranscribeVoice();
+    }
+  }, 90_000);
+
+  startVoiceMeterLoop();
+}
+
+async function cancelVoiceRecording(): Promise<void> {
+  if (voiceState !== "recording") return;
+  const wasNative = voiceBackendMode === "native";
+  voiceState = "idle";
+  voicePcmChunks = [];
+  cleanupVoiceCapture();
+  render();
+  if (wasNative) {
+    await invoke<string>("stop_native_mic_record").catch(() => {});
+  }
+}
+
+async function stopAndTranscribeVoice(): Promise<void> {
+  if (voiceState !== "recording") return;
+  const wasNative = voiceBackendMode === "native";
+  const chunksSnapshot = voicePcmChunks;
+  const sampleRateSnapshot = voiceSampleRate;
+  voicePcmChunks = [];
+
+  voiceState = "transcribing";
+  cleanupVoiceCapture();
+  render();
+
+  try {
+    let audioBase64 = "";
+    if (wasNative) {
+      audioBase64 = await invoke<string>("stop_native_mic_record");
+    } else {
+      if (chunksSnapshot.length === 0) {
+        throw new Error(L("Aucun audio capturé.", "No audio captured."));
+      }
+      audioBase64 = encodePcmToWavBase64(chunksSnapshot, sampleRateSnapshot);
+    }
+
+    const activeModel = getSelectedModel();
+    const geminiModel =
+      activeModel.provider === "gemini" ? activeModel.apiModel : "gemini-3.5-flash-lite";
+
+    const transcript = await invoke<string>("transcribe_voice_audio", {
+      request: {
+        audio_base64: audioBase64,
+        mime_type: "audio/wav",
+        gemini_api_key: apiKeys.gemini.trim(),
+        openai_api_key: apiKeys.openai.trim(),
+        gemini_model: geminiModel,
+        locale,
+      },
+    });
+
+    const cleaned = (transcript ?? "").trim();
+    voiceState = "idle";
+    if (cleaned) {
+      const prefix = draftPrompt.trim().length > 0 ? `${draftPrompt.trimEnd()} ` : "";
+      draftPrompt = `${prefix}${cleaned}`;
+      render();
+      requestAnimationFrame(() => {
+        const inp = document.querySelector<HTMLTextAreaElement>("#prompt-input");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+          inp.style.height = "auto";
+          inp.style.height = `${Math.min(inp.scrollHeight, 130)}px`;
+        }
+      });
+    } else {
+      render();
+      showToast(L("Aucune parole détectée.", "No speech detected."));
+    }
+  } catch (err) {
+    voiceState = "idle";
+    render();
+    const raw = String(err);
+    if (raw.includes("OFFLINE::")) {
+      showToast(L("Vous êtes actuellement hors ligne.", "You are currently offline."));
+    } else {
+      showToast(raw.length > 120 ? `${raw.slice(0, 118)}…` : raw);
+    }
+  }
+}
+
 function syncActiveConversation(firstPromptText?: string): void {
   if (messages.length === 0) return;
   const now = Date.now();
@@ -633,6 +965,7 @@ const ICONS = {
   play: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
   pause: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`,
   stop: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>`,
+  mic: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>`,
   arrowUp: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>`,
   chevron: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
@@ -1380,15 +1713,48 @@ function renderPromptPage(): string {
               </button>
               <span class="mcp-pill">${ready ? dict.prompt.liveModeBadge : dict.prompt.simModeBadge}</span>
             </div>
-            ${
-              sendingPrompt
-                ? `<button id="btn-stop-prompt" class="send-btn" type="button" title="${dict.activity.stop}">
-                    ${ICONS.stop}
-                  </button>`
-                : `<button id="btn-send-prompt" class="send-btn" type="button" ${draftPrompt.trim() ? "" : "disabled"} title="${dict.prompt.send}">
-                    ${ICONS.arrowUp}
-                  </button>`
-            }
+            <div class="composer-right">
+              ${
+                voiceState === "recording"
+                  ? `<div class="voice-pill" role="status" aria-live="polite">
+                      <span class="voice-rec-dot"></span>
+                      <span class="voice-bars" aria-hidden="true">
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                      </span>
+                      <span id="voice-timer" class="voice-timer">${formatVoiceTimer(voiceElapsedSec)}</span>
+                      <button id="btn-voice-cancel" class="voice-cancel-btn" type="button" title="${L("Annuler (Échap)", "Cancel (Esc)")}">×</button>
+                    </div>
+                    <button id="btn-voice-toggle" class="mic-btn recording" type="button" title="${L("Arrêter et transcrire", "Stop & transcribe")}">
+                      ${ICONS.stop}
+                    </button>`
+                  : voiceState === "transcribing"
+                  ? `<div class="voice-pill transcribing" role="status" aria-live="polite">
+                      <span class="spinner-ring voice-spinner"></span>
+                      <span>${L("Transcription…", "Transcribing…")}</span>
+                    </div>`
+                  : `<button id="btn-voice-toggle" class="mic-btn" type="button" ${sendingPrompt ? "disabled" : ""} title="${L(
+                      `Dictée vocale (${runtimeInfo.platform === "macos" ? "⌘⇧V" : "Ctrl+Shift+V"})`,
+                      `Voice dictation (${runtimeInfo.platform === "macos" ? "⌘⇧V" : "Ctrl+Shift+V"})`
+                    )}">
+                      ${ICONS.mic}
+                    </button>`
+              }
+              ${
+                sendingPrompt
+                  ? `<button id="btn-stop-prompt" class="send-btn" type="button" title="${dict.activity.stop}">
+                      ${ICONS.stop}
+                    </button>`
+                  : `<button id="btn-send-prompt" class="send-btn" type="button" ${
+                      draftPrompt.trim() && voiceState === "idle" ? "" : "disabled"
+                    } title="${dict.prompt.send}">
+                      ${ICONS.arrowUp}
+                    </button>`
+              }
+            </div>
           </div>
         </div>
       </div>
@@ -3957,6 +4323,18 @@ function bindEvents(): void {
     if (input) submitPrompt(input.value);
   });
 
+  document.querySelector("#btn-voice-toggle")?.addEventListener("click", () => {
+    if (voiceState === "recording") {
+      void stopAndTranscribeVoice();
+    } else if (voiceState === "idle") {
+      void startVoiceRecording();
+    }
+  });
+
+  document.querySelector("#btn-voice-cancel")?.addEventListener("click", () => {
+    void cancelVoiceRecording();
+  });
+
   document.querySelector("#btn-stop-prompt")?.addEventListener("click", () => {
     agentState = "stopped";
     overlayVisible = false;
@@ -4096,8 +4474,22 @@ function render(): void {
 }
 
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && voiceState === "recording") {
+    e.preventDefault();
+    void cancelVoiceRecording();
+    return;
+  }
   if (!(e.metaKey || e.ctrlKey)) return;
   const k = e.key.toLowerCase();
+  if (k === "v" && e.shiftKey) {
+    e.preventDefault();
+    if (voiceState === "recording") {
+      void stopAndTranscribeVoice();
+    } else if (voiceState === "idle" && !sendingPrompt) {
+      void startVoiceRecording();
+    }
+    return;
+  }
   if (k === "b") {
     e.preventDefault();
     toggleSidebar();

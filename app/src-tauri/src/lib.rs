@@ -5,14 +5,15 @@ mod macos_exec;
 mod permissions;
 mod skills;
 
-use ai::{call_provider, AiPromptRequest, AiPromptResponse};
+use ai::{call_provider, transcribe_audio, AiPromptRequest, AiPromptResponse, AudioTranscribeRequest};
 use browser_bridge::{BrowserBridge, BROWSER_BRIDGE_ADDR};
 use ipc::{IpcBridge, IPC_ADDR};
 use permissions::PermissionGate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
@@ -23,6 +24,7 @@ struct SharedState {
     ipc: IpcBridge,
     browser: BrowserBridge,
     perm_gate: PermissionGate,
+    mic_recorder: Mutex<Option<(Child, std::path::PathBuf)>>,
 }
 
 #[derive(Serialize)]
@@ -319,6 +321,106 @@ fn execute_emergency_stop(app: &AppHandle, state: &SharedState, reason: &str) {
         "reason": reason
     }));
     let _ = app.emit_to("main", "emergency-stop-triggered", reason);
+}
+
+#[tauri::command]
+async fn transcribe_voice_audio(request: AudioTranscribeRequest) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || transcribe_audio(request))
+        .await
+        .map_err(|e| format!("Transcription task error: {e}"))?
+}
+
+#[tauri::command]
+fn start_native_mic_record(state: State<'_, SharedState>) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+
+        let mut guard = state
+            .mic_recorder
+            .lock()
+            .map_err(|_| "Recorder lock poisoned".to_string())?;
+        if let Some((mut old, _)) = guard.take() {
+            let _ = old.kill();
+            let _ = old.wait();
+        }
+        let wav_path = std::env::temp_dir().join("cluser_native_mic.wav");
+        let _ = std::fs::remove_file(&wav_path);
+
+        let swift_rec = r#"
+import Foundation
+import AVFoundation
+
+let outPath = CommandLine.arguments[1]
+let url = URL(fileURLWithPath: outPath)
+let settings: [String: Any] = [
+    AVFormatIDKey: Int(kAudioFormatLinearPCM),
+    AVSampleRateKey: 16000.0,
+    AVNumberOfChannelsKey: 1,
+    AVLinearPCMBitDepthKey: 16,
+    AVLinearPCMIsFloatKey: false,
+    AVLinearPCMIsBigEndianKey: false
+]
+let rec = try AVAudioRecorder(url: url, settings: settings)
+rec.prepareToRecord()
+guard rec.record() else {
+    fputs("Microphone access denied or busy.", stderr)
+    exit(2)
+}
+signal(SIGTERM) { _ in }
+signal(SIGINT) { _ in }
+// Wait until parent sends newline on stdin (clean stop & flush WAV header!)
+_ = readLine()
+rec.stop()
+exit(0)
+"#;
+        let child = Command::new("swift")
+            .args(["-e", swift_rec])
+            .arg(&wav_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to start native macOS mic recorder: {e}"))?;
+        *guard = Some((child, wav_path));
+        Ok("recording".into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = state;
+        Err("Native fallback recorder is macOS-only; use browser MediaDevices on Windows.".into())
+    }
+}
+
+#[tauri::command]
+fn stop_native_mic_record(state: State<'_, SharedState>) -> Result<String, String> {
+    use std::io::Write;
+
+    let entry = {
+        let mut guard = state
+            .mic_recorder
+            .lock()
+            .map_err(|_| "Recorder lock poisoned".to_string())?;
+        guard.take()
+    };
+    let Some((mut child, wav_path)) = entry else {
+        return Err("No active native recording.".into());
+    };
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(b"stop\n");
+        let _ = stdin.flush();
+    }
+    let _ = child.wait();
+    if !wav_path.is_file() {
+        return Err("No audio captured — check macOS Microphone permission in System Settings.".into());
+    }
+    let bytes = std::fs::read(&wav_path).map_err(|e| format!("Failed reading recorded WAV: {e}"))?;
+    let _ = std::fs::remove_file(&wav_path);
+    if bytes.len() < 128 {
+        return Err("Recording was too short or silent.".into());
+    }
+    Ok(macos_exec::encode_base64_bytes(&bytes))
 }
 
 #[tauri::command]
@@ -1197,6 +1299,7 @@ pub fn run() {
                 ipc,
                 browser,
                 perm_gate: PermissionGate::new(),
+                mic_recorder: Mutex::new(None),
             });
             let _ = configure_overlay_window(app.handle());
             let _ = setup_app_menu(app);
@@ -1248,7 +1351,10 @@ pub fn run() {
             check_accessibility_permission,
             open_accessibility_settings,
             list_ollama_models,
-            list_monitors
+            list_monitors,
+            transcribe_voice_audio,
+            start_native_mic_record,
+            stop_native_mic_record
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cluser Tauri application")
