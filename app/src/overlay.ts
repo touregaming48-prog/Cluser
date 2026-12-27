@@ -25,6 +25,7 @@ interface CursorClickPayload {
 }
 
 const cursorEl = document.querySelector<HTMLDivElement>("#ai-cursor")!;
+const cursorSvgEl = document.querySelector<SVGSVGElement>(".cursor-svg")!;
 const labelEl = document.querySelector<HTMLSpanElement>("#cursor-label")!;
 const targetBoxEl = document.querySelector<HTMLDivElement>("#target-box")!;
 const rippleLayer = document.querySelector<HTMLDivElement>("#ripple-layer")!;
@@ -35,10 +36,16 @@ let hasPosition = false;
 let currentX = window.innerWidth * 0.5;
 let currentY = window.innerHeight * 0.45;
 let animTimer: number | null = null;
+let animRaf: number | null = null;
 let arcSign = 1;
+let lastTrailX = 0;
+let lastTrailY = 0;
 
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+/// Human hand minimum-jerk profile (Flash & Hogan 1985): smooth acceleration, peak mid-flight,
+/// zero-jerk deceleration right onto the button.
+function minimumJerk(t: number): number {
+  const t3 = t * t * t;
+  return t3 * (10 + t * (-15 + 6 * t));
 }
 
 function stopAnim(): void {
@@ -46,27 +53,44 @@ function stopAnim(): void {
     window.clearInterval(animTimer);
     animTimer = null;
   }
+  if (animRaf !== null) {
+    window.cancelAnimationFrame(animRaf);
+    animRaf = null;
+  }
 }
 
-function renderCursorAt(x: number, y: number): void {
+function renderCursorAt(x: number, y: number, tiltDeg = 0): void {
   currentX = x;
   currentY = y;
   cursorEl.style.transform = `translate3d(${x - 4}px, ${y - 3}px, 0)`;
+  if (!cursorEl.classList.contains("clicking")) {
+    cursorSvgEl.style.transform = Math.abs(tiltDeg) > 0.15 ? `rotate(${tiltDeg.toFixed(2)}deg)` : "";
+  }
 }
 
-/// Déplacement fluide en courbe de Bézier quadratique (arc naturel + vitesse proportionnelle à la distance).
-/// Utilise un timer 12 ms plutôt que requestAnimationFrame seul afin de ne JAMAIS être mis en pause
-/// par macOS WebKit lorsqu'une autre app (Calculatrice, Chrome, Terminal) est au premier plan.
+function spawnTrailDot(x: number, y: number): void {
+  const dot = document.createElement("div");
+  dot.className = "trail-dot";
+  dot.style.left = `${x}px`;
+  dot.style.top = `${y}px`;
+  rippleLayer.appendChild(dot);
+  window.setTimeout(() => dot.remove(), 260);
+}
+
+/// Silky 120 FPS human-like cubic Bézier motion with subtle wrist-tilt & luminous breadcrumbs.
+/// Combines requestAnimationFrame (120Hz ProMotion foreground) with an 8ms background watchdog
+/// so macOS WebKit never freezes the cursor when another app (Chrome, Dock, Word) is active.
 function animateCursorTo(targetX: number, targetY: number): void {
   stopAnim();
-
   cursorEl.classList.remove("hidden");
 
   if (!hasPosition) {
     hasPosition = true;
-    const startX = Math.max(40, Math.min(window.innerWidth - 40, targetX - 130));
-    const startY = Math.max(40, Math.min(window.innerHeight - 40, targetY + 90));
+    const startX = Math.max(40, Math.min(window.innerWidth - 40, targetX - 150));
+    const startY = Math.max(40, Math.min(window.innerHeight - 40, targetY + 110));
     renderCursorAt(startX, startY);
+    lastTrailX = startX;
+    lastTrailY = startY;
   }
 
   const startX = currentX;
@@ -76,48 +100,108 @@ function animateCursorTo(targetX: number, targetY: number): void {
   const dist = Math.hypot(dx, dy);
 
   if (dist < 2) {
-    renderCursorAt(targetX, targetY);
+    renderCursorAt(targetX, targetY, 0);
     return;
   }
 
-  // Durée synchronisée avec click_node_native (~360 ms) pour arriver pile au clic
-  const duration = Math.max(210, Math.min(360, 180 + dist * 0.28));
+  // Fitts's-law timing synchronized with click_element (~320-360ms) so the cursor lands right at impact
+  const duration = Math.max(190, Math.min(350, 155 + Math.sqrt(dist) * 7.2));
 
   arcSign = -arcSign;
-  const arcMagnitude = Math.max(20, Math.min(82, dist * 0.16));
+  const arcMag1 = Math.max(18, Math.min(86, dist * 0.18));
+  const arcMag2 = Math.max(10, Math.min(48, dist * 0.09));
   const nx = -dy / dist;
   const ny = dx / dist;
-  const ctrlX = (startX + targetX) / 2 + nx * arcMagnitude * arcSign;
-  const ctrlY = (startY + targetY) / 2 + ny * arcMagnitude * arcSign;
+
+  // Natural asymmetric cubic Bézier S-curve (human hand swings slightly wider early, tightens on aim)
+  const c1x = startX + dx * 0.30 + nx * arcMag1 * arcSign;
+  const c1y = startY + dy * 0.30 + ny * arcMag1 * arcSign;
+  const c2x = startX + dx * 0.74 + nx * arcMag2 * arcSign;
+  const c2y = startY + dy * 0.74 + ny * arcMag2 * arcSign;
 
   const startTime = performance.now();
+  let lastX = startX;
+  let finished = false;
 
   const tick = () => {
+    if (finished) return;
     const rawT = Math.min(1, (performance.now() - startTime) / duration);
-    const t = easeInOutCubic(rawT);
+    const t = minimumJerk(rawT);
     const inv = 1 - t;
 
-    const x = inv * inv * startX + 2 * inv * t * ctrlX + t * t * targetX;
-    const y = inv * inv * startY + 2 * inv * t * ctrlY + t * t * targetY;
-    renderCursorAt(x, y);
+    const x =
+      inv * inv * inv * startX +
+      3 * inv * inv * t * c1x +
+      3 * inv * t * t * c2x +
+      t * t * t * targetX;
+    const y =
+      inv * inv * inv * startY +
+      3 * inv * inv * t * c1y +
+      3 * inv * t * t * c2y +
+      t * t * t * targetY;
+
+    // Gentle expressive wrist-tilt proportional to horizontal speed, smoothly settling to 0°
+    const vx = x - lastX;
+    lastX = x;
+    const tilt = rawT < 0.94 ? Math.max(-9, Math.min(9, vx * 0.45)) : 0;
+    renderCursorAt(x, y, tilt);
+
+    if (dist > 130 && rawT > 0.08 && rawT < 0.88 && Math.hypot(x - lastTrailX, y - lastTrailY) >= 42) {
+      lastTrailX = x;
+      lastTrailY = y;
+      spawnTrailDot(x, y);
+    }
 
     if (rawT >= 1) {
+      finished = true;
       stopAnim();
-      renderCursorAt(targetX, targetY);
+      renderCursorAt(targetX, targetY, 0);
+    }
+  };
+
+  const rafLoop = () => {
+    tick();
+    if (!finished) {
+      animRaf = window.requestAnimationFrame(rafLoop);
     }
   };
 
   tick();
-  animTimer = window.setInterval(tick, 12);
+  animRaf = window.requestAnimationFrame(rafLoop);
+  animTimer = window.setInterval(tick, 8);
 }
 
-function spawnRipple(x: number, y: number): void {
+function spawnExpressiveClick(x: number, y: number, button: string): void {
+  const isRight = button === "right";
+  const cls = isRight ? " right-click" : "";
+
+  // 1. Central luminous impact flash
+  const flash = document.createElement("div");
+  flash.className = `click-flash${cls}`;
+  flash.style.left = `${x}px`;
+  flash.style.top = `${y}px`;
+  rippleLayer.appendChild(flash);
+  window.setTimeout(() => flash.remove(), 290);
+
+  // 2. Outer shockwave ring
   const ring = document.createElement("div");
-  ring.className = "click-ripple";
+  ring.className = `click-ripple${cls}`;
   ring.style.left = `${x}px`;
   ring.style.top = `${y}px`;
   rippleLayer.appendChild(ring);
-  setTimeout(() => ring.remove(), 550);
+  window.setTimeout(() => ring.remove(), 520);
+
+  // 3. Four crisp minimalist directional impact sparks
+  const angles = [-35, 25, 145, 210];
+  for (const ang of angles) {
+    const spark = document.createElement("div");
+    spark.className = `click-spark${cls}`;
+    spark.style.left = `${x}px`;
+    spark.style.top = `${y}px`;
+    spark.style.setProperty("--ang", `${ang}deg`);
+    rippleLayer.appendChild(spark);
+    window.setTimeout(() => spark.remove(), 300);
+  }
 }
 
 async function initOverlay(): Promise<void> {
@@ -149,13 +233,17 @@ async function initOverlay(): Promise<void> {
   });
 
   await listen<CursorClickPayload>("ai-cursor-click", (event) => {
-    const { x, y, double_click } = event.payload;
+    const { x, y, button, double_click } = event.payload;
     cursorEl.classList.add("clicking");
-    spawnRipple(x, y);
+    targetBoxEl.classList.add("impact");
+    spawnExpressiveClick(x, y, button || "left");
     if (double_click) {
-      setTimeout(() => spawnRipple(x, y), 140);
+      window.setTimeout(() => spawnExpressiveClick(x, y, button || "left"), 135);
     }
-    setTimeout(() => cursorEl.classList.remove("clicking"), 170);
+    window.setTimeout(() => {
+      cursorEl.classList.remove("clicking");
+      targetBoxEl.classList.remove("impact");
+    }, 200);
   });
 
   await listen("ai-cursor-hide", () => {
@@ -163,6 +251,7 @@ async function initOverlay(): Promise<void> {
     hasPosition = false;
     cursorEl.classList.add("hidden");
     targetBoxEl.classList.remove("visible");
+    targetBoxEl.classList.remove("impact");
     screenFrameEl.classList.remove("visible");
   });
 }

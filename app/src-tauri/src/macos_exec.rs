@@ -394,7 +394,7 @@ impl DesktopExecutor {
         );
     }
 
-    fn pulse_click(&self, x: f64, y: f64, double_click: bool) {
+    fn pulse_click(&self, x: f64, y: f64, button: &str, double_click: bool) {
         let (lx, ly, _, _, _) = crate::move_overlay_to_monitor_for_point(&self.app, x, y);
         let _ = self.app.emit_to(
             "overlay",
@@ -402,7 +402,7 @@ impl DesktopExecutor {
             json!({
                 "x": lx,
                 "y": ly,
-                "button": "left",
+                "button": button,
                 "double_click": double_click,
             }),
         );
@@ -785,7 +785,7 @@ impl DesktopExecutor {
             let cy = b.y + b.h / 2.0;
             self.show_cursor(cx, cy, &format!("Vidéo · {msg}"), Some(b));
             thread::sleep(Duration::from_millis(320));
-            self.pulse_click(cx, cy, false);
+            self.pulse_click(cx, cy, "left", false);
         }
         Ok(msg)
     }
@@ -840,74 +840,131 @@ impl DesktopExecutor {
     }
 
     #[cfg(target_os = "macos")]
+    fn find_macos_dock_icon(normalized: &str, raw_name: &str) -> Option<(String, UiRect)> {
+        use std::process::Command;
+
+        let script = r#"
+            tell application "System Events"
+                tell process "Dock"
+                    set outText to ""
+                    repeat with itemEl in UI elements of list 1
+                        try
+                            set nm to name of itemEl
+                            set p to position of itemEl
+                            set s to size of itemEl
+                            if nm is not missing value then
+                                set outText to outText & nm & "|" & (item 1 of p) & "," & (item 2 of p) & "," & (item 1 of s) & "," & (item 2 of s) & linefeed
+                            end if
+                        end try
+                    end repeat
+                    return outText
+                end tell
+            end tell
+        "#;
+        let out = Command::new("osascript").args(["-e", script]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        match_dock_icon_entry(&stdout, normalized, raw_name)
+    }
+
+    #[cfg(target_os = "macos")]
     fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
         use std::process::Command;
 
         let normalized = Self::normalize_macos_app_name(app_name);
 
-        self.show_cursor(420.0, 220.0, &format!("Ouverture · {normalized}"), None);
-
-        if normalized.eq_ignore_ascii_case("finder") {
-            let script = r#"
-                tell application "Finder"
-                    activate
-                    if (count of windows) is 0 then
-                        make new Finder window
-                    end if
-                end tell
-            "#;
-            let status = Command::new("osascript")
-                .args(["-e", script])
-                .status()
-                .map_err(|e| format!("Impossible d'ouvrir Finder: {e}"))?;
-            if !status.success() {
-                return Err("osascript Finder a échoué".into());
-            }
-        } else {
-            let status = Command::new("open")
-                .args(["-a", normalized])
-                .status()
-                .map_err(|e| format!("Impossible de lancer {normalized}: {e}"))?;
-            if !status.success() {
-                return Err(format!("Application introuvable sur macOS: {normalized}"));
-            }
-            // Forcer l'application au tout premier plan (évite que Discord/Comet garde le focus)
-            let safe_app = normalized.replace('"', "\\\"");
-            let _ = Command::new("osascript")
-                .args(["-e", &format!("tell application \"{safe_app}\" to activate")])
-                .output();
-            if normalized == "Microsoft Word" {
-                thread::sleep(Duration::from_millis(650));
-                let word_script = r#"
-                    tell application "Microsoft Word"
-                        activate
-                        if (count of documents) is 0 then
-                            make new document
-                        end if
-                    end tell
-                "#;
-                let _ = Command::new("osascript").args(["-e", word_script]).output();
-                thread::sleep(Duration::from_millis(350));
-            } else if normalized == "TextEdit" {
-                thread::sleep(Duration::from_millis(350));
-                let te_script = r#"
-                    tell application "TextEdit"
-                        activate
-                        if (count of documents) is 0 then
-                            make new document
-                        end if
-                    end tell
-                "#;
-                let _ = Command::new("osascript").args(["-e", te_script]).output();
+        // v2: If the app is right there in the user's macOS Dock, glide the human-like AI cursor
+        // directly onto the Dock icon and perform an expressive tactile click to launch it!
+        let mut clicked_dock = false;
+        if let Some((dock_label, bounds)) = Self::find_macos_dock_icon(normalized, app_name) {
+            let cx = bounds.x + bounds.w / 2.0;
+            let cy = bounds.y + bounds.h / 2.0;
+            if self.ensure_monitor_allowed(cx, cy).is_ok() {
+                self.show_cursor(cx, cy, &format!("Dock · {dock_label}"), Some(bounds.clone()));
+                thread::sleep(Duration::from_millis(360));
+                if self.is_stopped() {
+                    return Err("Emergency stop".into());
+                }
+                self.pulse_click(cx, cy, "left", false);
+                macos_cg::click_at(cx, cy, "left", false);
+                thread::sleep(Duration::from_millis(450));
+                clicked_dock = true;
             }
         }
 
-        thread::sleep(Duration::from_millis(280));
+        if !clicked_dock {
+            self.show_cursor(420.0, 220.0, &format!("Ouverture · {normalized}"), None);
+            if normalized.eq_ignore_ascii_case("finder") {
+                let script = r#"
+                    tell application "Finder"
+                        activate
+                        if (count of windows) is 0 then
+                            make new Finder window
+                        end if
+                    end tell
+                "#;
+                let status = Command::new("osascript")
+                    .args(["-e", script])
+                    .status()
+                    .map_err(|e| format!("Impossible d'ouvrir Finder: {e}"))?;
+                if !status.success() {
+                    return Err("osascript Finder a échoué".into());
+                }
+            } else {
+                let status = Command::new("open")
+                    .args(["-a", normalized])
+                    .status()
+                    .map_err(|e| format!("Impossible de lancer {normalized}: {e}"))?;
+                if !status.success() {
+                    return Err(format!("Application introuvable sur macOS: {normalized}"));
+                }
+            }
+        }
+
+        // Ensure frontmost focus & ready document for Word / TextEdit / Finder
+        let safe_app = normalized.replace('"', "\\\"");
+        let _ = Command::new("osascript")
+            .args(["-e", &format!("tell application \"{safe_app}\" to activate")])
+            .output();
+        if normalized == "Microsoft Word" {
+            thread::sleep(Duration::from_millis(650));
+            let word_script = r#"
+                tell application "Microsoft Word"
+                    activate
+                    if (count of documents) is 0 then
+                        make new document
+                    end if
+                end tell
+            "#;
+            let _ = Command::new("osascript").args(["-e", word_script]).output();
+            thread::sleep(Duration::from_millis(350));
+        } else if normalized == "TextEdit" {
+            thread::sleep(Duration::from_millis(350));
+            let te_script = r#"
+                tell application "TextEdit"
+                    activate
+                    if (count of documents) is 0 then
+                        make new document
+                    end if
+                end tell
+            "#;
+            let _ = Command::new("osascript").args(["-e", te_script]).output();
+        }
+
+        thread::sleep(Duration::from_millis(260));
         let (ax, ay) = self.active_window_anchor(0.48, 0.30, 520.0, 240.0);
-        self.show_cursor(ax, ay, &format!("Ouverture · {normalized}"), None);
-        Ok(format!(
-            "Application '{normalized}' ouverte et mise au premier plan (document prêt)."
-        ))
+        self.show_cursor(ax, ay, &format!("Ouvert · {normalized}"), None);
+        if clicked_dock {
+            Ok(format!(
+                "Application '{normalized}' ouverte par clic direct sur son icône dans le Dock."
+            ))
+        } else {
+            Ok(format!(
+                "Application '{normalized}' ouverte et mise au premier plan (document prêt)."
+            ))
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1693,13 +1750,33 @@ if (procs.length === 0) {
             _ => "left",
         };
 
-        // Pour un clic gauche sur un élément DOM déjà lu via Browser Bridge : clic DOM + curseur en arc
+        // v2: Pour un clic gauche sur un élément DOM déjà lu via Browser Bridge :
+        // glisser le curseur fluide EN PREMIER sur la cible, puis déclencher l'impact expressif + clic DOM en même temps !
         if btn == "left" && self.last_tree_from_browser && self.browser.is_connected() {
             if let Some(elem_id) = id {
-                if let Some(cached) = self.last_nodes.iter().find(|n| n.id == elem_id) {
-                    let cx = cached.bounds.x + cached.bounds.w / 2.0;
-                    let cy = cached.bounds.y + cached.bounds.h / 2.0;
+                let cached = self.last_nodes.iter().find(|n| n.id == elem_id).cloned();
+                if let Some(ref c) = cached {
+                    if is_dangerous_click_label(&c.name) {
+                        return Err(format!(
+                            "Sécurité Cluser : clic bloqué sur l'action critique \"{}\". L'utilisateur doit la valider manuellement.",
+                            c.name
+                        ));
+                    }
+                    let cx = c.bounds.x + c.bounds.w / 2.0;
+                    let cy = c.bounds.y + c.bounds.h / 2.0;
                     self.ensure_monitor_allowed(cx, cy)?;
+                    if c.bounds.w > 2.0 && c.bounds.h > 2.0 {
+                        self.show_cursor(
+                            cx,
+                            cy,
+                            &format!("Clic · {}", if c.name.is_empty() { &c.role } else { &c.name }),
+                            Some(c.bounds.clone()),
+                        );
+                        thread::sleep(Duration::from_millis(320));
+                        if self.is_stopped() {
+                            return Err("Arrêt d'urgence".into());
+                        }
+                    }
                 }
                 let res = self.browser.call("click", json!({ "id": elem_id }))?;
                 let clicked = res.get("clicked").and_then(Value::as_str).unwrap_or("élément");
@@ -1710,11 +1787,13 @@ if (procs.length === 0) {
                 {
                     let cx = b.x + b.w / 2.0;
                     let cy = b.y + b.h / 2.0;
-                    self.show_cursor(cx, cy, &format!("Clic DOM · {clicked}"), Some(b));
-                    thread::sleep(Duration::from_millis(340));
-                    self.pulse_click(cx, cy, double_click);
+                    if cached.is_none() {
+                        self.show_cursor(cx, cy, &format!("Clic · {clicked}"), Some(b));
+                        thread::sleep(Duration::from_millis(320));
+                    }
+                    self.pulse_click(cx, cy, "left", double_click);
                 }
-                thread::sleep(Duration::from_millis(320));
+                thread::sleep(Duration::from_millis(240));
                 return Ok(format!("Clic DOM effectué sur [{elem_id}] \"{clicked}\""));
             }
         }
@@ -1794,7 +1873,7 @@ if (procs.length === 0) {
             return Err("Arrêt d'urgence".into());
         }
 
-        self.pulse_click(cx, cy, double_click);
+        self.pulse_click(cx, cy, button, double_click);
         macos_cg::click_at(cx, cy, button, double_click);
         thread::sleep(Duration::from_millis(90));
 
@@ -1841,7 +1920,7 @@ if (procs.length === 0) {
             return Err("Arrêt d'urgence".into());
         }
 
-        self.pulse_click(log_x, log_y, double_click);
+        self.pulse_click(log_x, log_y, button, double_click);
         self.win_adapter.click_point(
             phys_x.round() as i32,
             phys_y.round() as i32,
@@ -2456,6 +2535,63 @@ fn os_clipboard_read() -> Result<String, String> {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn os_clipboard_write(_text: &str) -> Result<(), String> {
     Err("Clipboard write not supported on this OS".into())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn match_dock_icon_entry(raw_lines: &str, normalized: &str, raw_name: &str) -> Option<(String, UiRect)> {
+    let mut targets: Vec<String> = vec![
+        normalized.trim().to_lowercase(),
+        raw_name.trim().to_lowercase(),
+    ];
+    match normalized.to_lowercase().as_str() {
+        "music" => {
+            targets.push("musique".into());
+            targets.push("apple music".into());
+        }
+        "system settings" => {
+            targets.push("réglages système".into());
+            targets.push("reglages systeme".into());
+            targets.push("préférences système".into());
+        }
+        "microsoft word" => targets.push("word".into()),
+        "google chrome" => targets.push("chrome".into()),
+        "visual studio code" => targets.push("code".into()),
+        _ => {}
+    }
+    targets.retain(|t| !t.is_empty());
+
+    for line in raw_lines.lines() {
+        let Some((name_part, coords_part)) = line.split_once('|') else {
+            continue;
+        };
+        let label = name_part.replace('\u{00A0}', " ").trim().to_string();
+        if label.is_empty() {
+            continue;
+        }
+        let lower_label = label.to_lowercase();
+        let matched = targets
+            .iter()
+            .any(|t| lower_label == *t || lower_label.contains(t.as_str()));
+        if !matched {
+            continue;
+        }
+        let nums: Vec<f64> = coords_part
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f64>().ok())
+            .collect();
+        if nums.len() == 4 && nums[2] > 10.0 && nums[3] > 10.0 {
+            return Some((
+                label,
+                UiRect {
+                    x: nums[0],
+                    y: nums[1],
+                    w: nums[2],
+                    h: nums[3],
+                },
+            ));
+        }
+    }
+    None
 }
 
 fn macos_virtual_keycode(key: &str) -> Option<u16> {
@@ -3176,6 +3312,22 @@ mod common_tests {
         assert!(looks_like_clipboard_secret("-----BEGIN RSA PRIVATE KEY-----\nabc"));
         assert!(!looks_like_clipboard_secret("Alan Turing was a pioneer of computer science."));
         assert!(!looks_like_clipboard_secret("Order #12345 shipped today"));
+    }
+
+    #[test]
+    fn dock_icon_matcher_finds_fr_and_en_apps() {
+        let sample = "Finder|1838,80,72,56\nSpotify|1838,417,72,56\nMusique|1838,473,72,56\nRéglages\u{00A0}Système|1838,361,72,56\nMicrosoft Word|1838,667,72,56\n";
+        let (lbl, rect) = super::match_dock_icon_entry(sample, "Music", "apple musique").unwrap();
+        assert_eq!(lbl, "Musique");
+        assert_eq!(rect.x, 1838.0);
+        assert_eq!(rect.y, 473.0);
+
+        let (lbl2, _) = super::match_dock_icon_entry(sample, "System Settings", "settings").unwrap();
+        assert_eq!(lbl2, "Réglages Système");
+
+        let (lbl3, _) = super::match_dock_icon_entry(sample, "Spotify", "spotify").unwrap();
+        assert_eq!(lbl3, "Spotify");
+        assert!(super::match_dock_icon_entry(sample, "Photoshop", "photoshop").is_none());
     }
 
     #[test]
