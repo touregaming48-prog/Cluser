@@ -1,6 +1,6 @@
 {
   "env": {
-    "timestamp": "2026-12-23T11:56:37.433Z",
+    "timestamp": "2026-12-29T01:31:07.706Z",
     "platform": "win32",
     "release": "10.0.26300",
     "arch": "x64",
@@ -9,12 +9,12 @@
     "nodeVersion": "v26.15.1",
     "rustcVersion": "rustc 1.100.1 (20ddd0171 2026-11-25)",
     "iterations": 5,
-    "binarySizeBytes": 979968,
-    "binarySizeMb": 0.93
+    "binarySizeBytes": 1005056,
+    "binarySizeMb": 0.96
   },
   "mock": {
-    "initMedianMs": 7.36,
-    "mockRamMb": 7.6,
+    "initMedianMs": 7.24,
+    "mockRamMb": 6.96,
     "scenarios": [
       {
         "id": "S1",
@@ -23,9 +23,9 @@
         "tokens": 93,
         "baselineTokens": 7500,
         "tokenReductionPct": 98.8,
-        "medianLatencyMs": 11.25,
+        "medianLatencyMs": 11.03,
         "baselineLatencyMs": 2250,
-        "speedupVsScreenshot": 200,
+        "speedupVsScreenshot": 204,
         "errors": 0,
         "note": "Inclut 10 ms de wait_ms réel"
       },
@@ -36,9 +36,9 @@
         "tokens": 41,
         "baselineTokens": 3000,
         "tokenReductionPct": 98.6,
-        "medianLatencyMs": 0.32,
+        "medianLatencyMs": 0.38,
         "baselineLatencyMs": 900,
-        "speedupVsScreenshot": 2812.5,
+        "speedupVsScreenshot": 2368.4,
         "errors": 0,
         "note": "Ref Browser Bridge v2 : ~80 tok / ~5 ms"
       },
@@ -49,9 +49,9 @@
         "tokens": 60,
         "baselineTokens": 3000,
         "tokenReductionPct": 98,
-        "medianLatencyMs": 0.43,
+        "medianLatencyMs": 0.27,
         "baselineLatencyMs": 900,
-        "speedupVsScreenshot": 2093,
+        "speedupVsScreenshot": 3333.3,
         "errors": 0,
         "note": "Fenêtre arrière-plan à x=-1280 sans vol de focus"
       },
@@ -62,9 +62,9 @@
         "tokens": 116,
         "baselineTokens": 6000,
         "tokenReductionPct": 98.1,
-        "medianLatencyMs": 0.61,
+        "medianLatencyMs": 0.56,
         "baselineLatencyMs": 1800,
-        "speedupVsScreenshot": 2950.8,
+        "speedupVsScreenshot": 3214.3,
         "errors": 0,
         "note": "Cycle create → launch → list → close"
       },
@@ -75,9 +75,9 @@
         "tokens": 283,
         "baselineTokens": 4500,
         "tokenReductionPct": 93.7,
-        "medianLatencyMs": 0.36,
+        "medianLatencyMs": 0.55,
         "baselineLatencyMs": 1350,
-        "speedupVsScreenshot": 3750,
+        "speedupVsScreenshot": 2454.5,
         "errors": 0,
         "note": "Zone bornée (≤640×640, ~250 tok fallback)"
       }
@@ -85,32 +85,32 @@
   },
   "live": {
     "ok": true,
-    "initMs": 8.49,
-    "liveRamMb": 17.11,
+    "initMs": 6.56,
+    "liveRamMb": 23.37,
     "listWindows": {
       "ok": true,
-      "windowCount": 7,
-      "latencyMs": 0.68,
-      "tokens": 91
+      "windowCount": 8,
+      "latencyMs": 0.65,
+      "tokens": 114
     },
     "getUiTreeCold": {
       "ok": true,
-      "latencyMs": 98.98,
-      "tokens": 727
+      "latencyMs": 328.33,
+      "tokens": 518
     },
     "getUiTreeWarm": {
       "ok": true,
-      "latencyMs": 59.47,
-      "tokens": 727
+      "latencyMs": 97.45,
+      "tokens": 1056
     },
     "getUiTreeDelta": {
       "ok": true,
-      "latencyMs": 56.14,
+      "latencyMs": 88.04,
       "tokens": 14
     },
     "getRegionScreenshot64": {
       "ok": true,
-      "latencyMs": 7.75,
+      "latencyMs": 11.3,
       "payloadKb": 16.11,
       "fallbackTokens": 250
     }
@@ -121,6 +121,6 @@
     "baselineTokens": 24000,
     "tokenReductionPct": 97.5,
     "tokenMultiplier": 40.5,
-    "totalMedianLatencyMs": 12.97
+    "totalMedianLatencyMs": 12.79
   }
 }

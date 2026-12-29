@@ -32,29 +32,34 @@ Traditional Computer Use agents stream full-screen screenshots to cloud vision m
 3. **Tier 3 — On-Device Local OCR Fallback**: Uses **`Windows.Media.Ocr`** and **`Apple Vision`** locally for opaque canvas/custom apps — still zero images uploaded to the cloud.
 
 ### Built for Trust, Control & Speed
-- **Visible AI Cursor (Never Hijacks Your Mouse)**: Smooth Bézier-curve cursor overlay with live target highlighting, right-click/context menu support, automatic physical cursor restoration, and a floating **Pause / Stop HUD**.
-- **Fail-Closed Security by Design**: Supervised approval modal (*Allow Once / Session / Deny*), hard-coded Rust + DOM blocks on password/credit-card/2FA fields and payment/delete buttons, and a global **`Ctrl+Alt+Esc` emergency stop** (< 50 ms) that returns you to your main desktop.
-- **Works With Any Model or Coding Agent**: Native **MCP stdio server** for Claude Code, Cursor, Codex CLI, Gemini CLI, and Antigravity — plus a built-in desktop chat supporting **100% free local Ollama (`qwen2.5:7b`)**, Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral, and OpenRouter.
+- **120 fps Minimum-Jerk Human Cursor & Dock / Taskbar Launch**: Smooth human-like cursor motion with expressive click sparks, dynamic speed (`0.5x` / `1x` / `2x`), automatic **Dock (macOS)** & **Taskbar (Windows 11)** click-to-launch (plus universal Start Menu launcher), automatic physical cursor restoration, and a floating **Pause / Stop HUD**.
+- **Live Voice Dictation & Global Hotkeys**: Built-in speech-to-text dictation (Gemini / OpenAI Whisper / Apple Speech) plus global shortcuts from any app — **`Ctrl+Shift+Space` / `⌘⇧Space`** (summon Cluser), **`Ctrl+Alt+Space` / `⌥⇧Space`** (summon + voice dictation), and **`Ctrl+Alt+Esc`** (fail-closed emergency stop < 50 ms).
+- **Native Desktop Vision & Creative Apps (`inspect_screen`)**: DPI-aware bounded window/monitor vision + cross-window drag-and-drop for opaque canvas apps (**FL Studio, Ableton, Blender, Photoshop**) and **real OS image clipboard (`copy_image`)** with automatic WebP/JPEG/BMP → PNG conversion on Windows.
+- **In-App GitHub Releases Updater**: Automatic release checks on startup and 1-click verified installer download & launch directly inside **Settings**.
+- **Fail-Closed Security by Design**: Supervised approval modal (*Allow Once / Session / Deny*), hard-coded Rust + DOM blocks on password/credit-card/2FA fields and payment/delete buttons, and automatic return to your main desktop on emergency stop.
+- **Works With Any Model or Coding Agent**: Native **MCP stdio server** for Claude Code, Cursor, Codex CLI, Gemini CLI, and Antigravity — plus a built-in desktop chat with rich Markdown, collapsible execution debrief, **100% free local Ollama (`qwen2.5:7b`)**, Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral, and OpenRouter.
 - **Dedicated AI Virtual Desktops**: Create and manage isolated Windows virtual desktops and macOS Spaces (`manage_desktop`).
 - **Interactive 3D & WebGL Navigation**: Automatically detects Three.js / Spline / Sketchfab / Matterport / Google Earth `<canvas>` scenes, orbits & pans via smooth native `drag_mouse`, walks via hardware `hold_key` (`WASD` / Arrows), zooms with canvas `WheelEvent`, and uses on-demand bounded (`≤ 640 px`) canvas inspection with automatic frame pruning.
-- **Lightweight App Skills (`skills/*.md`)**: ~1 KB Markdown playbooks for Apple Music, Spotify, Discord, Notion, Figma, Obsidian, VS Code, and 3D WebGL — installable in one click inside the app.
+- **Lightweight App Skills (`skills/*.md`)**: ~1 KB Markdown playbooks including **`creative-daw.md`**, **`office-suite.md`** (Word, Excel, PowerPoint, Outlook), Apple Music, Spotify, Discord, Notion, Figma, Obsidian, VS Code, and 3D WebGL — installable in one click inside the app.
 
 ---
 
 ## Reproducible Benchmarks
 
-Measured on Windows 11 (`0.89–0.91 MB` LTO/strip release binary, local OCR included). Reproduce locally with `node benchmarks/bench.mjs` — see the full methodology in [`benchmarks/REPORT.md`](benchmarks/REPORT.md):
+Measured on Windows 11 (`0.96 MB` LTO/strip release binary, local OCR included). Reproduce locally with `node benchmarks/bench.mjs` — see the full methodology in [`benchmarks/REPORT.md`](benchmarks/REPORT.md):
 
 | Scenario | Cluser Tokens | Screenshot Baseline | Token Savings | Median Latency |
 | :--- | :---: | :---: | :---: | :---: |
-| **5 Batched Actions (`batch_actions` + delta)** | **93** | 7,500 | **−98.8%** | **11.25 ms** |
-| **Filtered Web Navigation (`filter` / 5 ms DOM)** | **41** | 3,000 | **−98.6%** | **0.32 ms** |
-| **Multi-Window & Multi-Monitor (`window_id`)** | **60** | 3,000 | **−98.0%** | **0.43 ms** |
-| **Isolated AI Desktop (`manage_desktop`)** | **116** | 6,000 | **−98.1%** | **0.61 ms** |
-| **Total (5 Combined Scenarios · 16 Steps)** | **593** | **24,000** | **−97.5% (40.5×)** | **12.97 ms** |
+| **5 Batched Actions (`batch_actions` + delta)** | **93** | 7,500 | **−98.8%** | **11.03 ms** |
+| **Filtered Web Navigation (`filter` / 5 ms DOM)** | **41** | 3,000 | **−98.6%** | **0.38 ms** |
+| **Multi-Window & Multi-Monitor (`window_id`)** | **60** | 3,000 | **−98.0%** | **0.27 ms** |
+| **Isolated AI Desktop (`manage_desktop`)** | **116** | 6,000 | **−98.1%** | **0.56 ms** |
+| **Targeted Region Fallback (`get_region_screenshot`)** | **283** | 4,500 | **−93.7%** | **0.55 ms** |
+| **Total (5 Combined Scenarios · 16 Steps)** | **593** | **24,000** | **−97.5% (40.5×)** | **12.79 ms** |
 
-- **Live RAM Footprint**: **`17.1 MB`** native live (`7.6 MB` mock mode)
-- **MCP Server Release Binary**: **`0.91 MB`** (Windows) / **`0.82 MB`** (macOS Apple Silicon)
+- **Live RAM Footprint**: **`23.37 MB`** native live (`6.96 MB` mock mode)
+- **JSON-RPC Init (median)**: **`7.24 ms`**
+- **MCP Server Release Binary**: **`0.96 MB`** (Windows) / **`0.82 MB`** (macOS Apple Silicon)
 
 ---
 
@@ -92,6 +97,14 @@ cd Cluser
   ```
 
 The script verifies Rust/Node, builds `noname-mcp-server`, runs `--doctor`, installs frontend dependencies, and launches Cluser in dev mode.
+
+### Global Shortcuts
+
+| Action | Windows | macOS |
+| :--- | :---: | :---: |
+| **Summon Cluser & focus prompt** | `Ctrl+Shift+Space` | `⌘⇧Space` |
+| **Summon Cluser & toggle voice dictation** | `Ctrl+Alt+Space` | `⌥⇧Space` |
+| **Emergency stop (< 50 ms, return to main desktop)** | `Ctrl+Alt+Esc` | `Ctrl+Alt+Esc` |
 
 ---
 
