@@ -97,19 +97,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
           {
             echo "### Cluser ${TAG} — Zero-Screenshot MCP Desktop Engine (macOS & Windows 11)"
             echo ""
             echo "- **3-tier zero-screenshot perception**: 5 ms Browser DOM Bridge -> Native Windows UIA / macOS AXUIElement + Delta diffs -> On-device local OCR (97.5% fewer tokens / 40.5x vs screenshot Computer Use)."
-            echo "- **Visible Bezier AI cursor & Cluser indigo multi-monitor halo**: Smooth native clicks, right-clicks, 3D WebGL orbit/pan/WASD navigation, OS clipboard copy/cut/paste, and per-screen Rust allowlists."
-            echo "- **Fail-closed security**: Local-first, hard-coded Rust + DOM password/payment/2FA blocks, and global Ctrl+Alt+Esc emergency stop (< 50 ms)."
+            echo "- **120 fps minimum-jerk cursor & Dock / Taskbar launch**: Expressive click sparks, dynamic speed, universal Windows Start Menu launcher, real OS image clipboard (WebP/JPEG -> PNG), and DPI-aware native desktop vision (\`inspect_screen\`)."
+            echo "- **Live voice dictation & global hotkeys**: Built-in speech-to-text (Gemini / Whisper / Apple Speech) plus \`Ctrl+Shift+Space\` / \`Cmd+Shift+Space\` (summon Cluser) and \`Ctrl+Alt+Space\` / \`Opt+Shift+Space\` (voice dictation)."
+            echo "- **In-app GitHub Releases updater**: Silent startup checks, dismissible update banner, and 1-click verified installer download & launch."
+            echo "- **Fail-closed security**: Local-first, hard-coded Rust + DOM password/payment/2FA blocks, and global \`Ctrl+Alt+Esc\` emergency stop (< 50 ms)."
             echo "- **Works with any model or CLI**: Claude Code, Cursor, Codex, Antigravity (MCP stdio), Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral, OpenRouter, and 100% free local Ollama."
             echo ""
             echo "#### Included Assets"
-            echo "- **macOS (Apple Silicon)**: Cluser_1.0.0_aarch64.dmg (first launch on unsigned OSS build: xattr -cr /Applications/Cluser.app)"
-            echo "- **Windows 11**: Cluser_1.0.0_x64-setup.exe and .msi (SmartScreen: More info -> Run anyway)"
-            echo "- **Browser Extension**: cluser-browser-bridge.zip (Chrome, Comet, Edge, Brave, Arc)"
-            echo "- **Standalone Rust MCP Server**: noname-mcp-server-macos-arm64 and noname-mcp-server-windows-x64.exe"
+            echo "- **macOS (Apple Silicon)**: \`Cluser_${VER}_aarch64.dmg\` (first launch on unsigned OSS build: \`xattr -cr /Applications/Cluser.app\`)"
+            echo "- **Windows 11**: \`Cluser_${VER}_x64-setup.exe\` and \`Cluser_${VER}_x64_en-US.msi\` (SmartScreen: More info -> Run anyway)"
+            echo "- **Browser Extension**: \`cluser-browser-bridge.zip\` (Chrome, Comet, Edge, Brave, Arc)"
+            echo "- **Standalone Rust MCP Server**: \`noname-mcp-server-macos-arm64\` and \`noname-mcp-server-windows-x64.exe\`"
           } > release-notes.md
           gh release create "$TAG" release-files/* \
             --repo "${GITHUB_REPOSITORY}" \
