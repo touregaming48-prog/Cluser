@@ -781,6 +781,28 @@ fn post_json_with_retry(
     )))
 }
 
+fn truncate_trace_summary(first_line: &str, max_chars: usize) -> String {
+    let trimmed = first_line.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let prefix: String = trimmed.chars().take(max_chars).collect();
+    let min_cut = max_chars / 2;
+    let cut_idx = prefix
+        .char_indices()
+        .rev()
+        .find(|(idx, ch)| ch.is_whitespace() && prefix[..*idx].chars().count() >= min_cut)
+        .map(|(idx, _)| idx);
+    let clean = match cut_idx {
+        Some(idx) => &prefix[..idx],
+        None => prefix.as_str(),
+    };
+    let clean = clean.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ';' | ':' | '(' | '-')
+    });
+    format!("{clean}…")
+}
+
 /// Exécute un lot d'appels d'outils bureau, émet les événements UI temps réel et enregistre les traces.
 fn execute_tool_batch(
     app: &AppHandle,
@@ -851,13 +873,7 @@ fn execute_tool_batch(
         let summary = format!(
             "{} → {}",
             call.name,
-            output_str
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(60)
-                .collect::<String>()
+            truncate_trace_summary(output_str.lines().next().unwrap_or(""), 96)
         );
         let est_tok = output_str.chars().count().div_ceil(4).max(8) as u64;
 
@@ -2782,5 +2798,24 @@ mod tests {
             resolve_verified_final_text(Some(pre), post, true),
             post
         );
+    }
+
+    #[test]
+    fn trace_summary_truncates_cleanly_at_word_boundary() {
+        assert_eq!(
+            truncate_trace_summary("Clicked button OK", 96),
+            "Clicked button OK"
+        );
+        let long = "Captured native desktop (window, 800x500 JPEG, screen rect x=120,y=80,w=1280,h=800). Image attached for this turn — click ANY button!";
+        let out = truncate_trace_summary(long, 96);
+        assert!(out.ends_with('…'));
+        assert!(out.chars().count() <= 97);
+        assert!(out.starts_with("Captured native desktop (window, 800x500 JPEG"));
+        assert!(!out.ends_with("Imag…"));
+
+        let fr = "Fenêtre active détectée avec précision sur l'écran principal et prête pour les actions clavier et souris sans délai.";
+        let fr_out = truncate_trace_summary(fr, 60);
+        assert!(fr_out.ends_with('…'));
+        assert!(fr_out.chars().count() <= 61);
     }
 }

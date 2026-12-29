@@ -6,14 +6,12 @@ A concrete, step-by-step guide to launching **Cluser** on **Hacker News (Show HN
 
 ## Phase 0 — Pre-Launch Checklist (Do in Order)
 
-1. **Record the 30-second demo video** (see script below) and save a crisp GIF/MP4 in `docs/assets/cluser-demo.gif` (then uncomment the demo block at the top of `README.md`).
-2. **Switch the GitHub repo to Public**:
-   - `Settings → Danger Zone → Change visibility → Make public`
-   - Add GitHub **Topics**: `mcp`, `rust`, `tauri`, `computer-use`, `ai-agent`, `ollama`, `accessibility`, `macos`, `windows`, `open-source`
-   - Set **Social Preview** (`Settings → Social preview`) to `docs/assets/cluser-social-preview.png`
-   - Set repo **Description**: `Zero-screenshot MCP desktop engine in Rust (5 ms DOM + native AX/UIA + local OCR) — 97.5% fewer tokens than screenshot Computer Use.`
-3. **Publish your first GitHub Release (`v0.1.0`)**:
-   - Push tag `git tag v0.1.0 && git push origin v0.1.0` so GitHub Actions builds signed/clean Windows `.exe`/`.msi` and macOS `.dmg` binaries automatically (unlimited free CI minutes once public).
+1. **Repo is already Public** (`https://github.com/touregaming48-prog/Cluser`) with unlimited free GitHub Actions CI.
+   - Verify GitHub **Topics**: `mcp`, `rust`, `tauri`, `computer-use`, `ai-agent`, `ollama`, `accessibility`, `macos`, `windows`, `open-source`
+   - Verify **Social Preview** (`Settings → Social preview`) uses `docs/assets/cluser-social-preview.png`
+2. **Release `v1.0.0` is live!** Next milestone: tag **`v1.1.0`** to trigger the automated V2 Windows (`.exe`/`.msi`) + macOS (`.dmg`) build and light up the in-app update checker for `v1.0.0` users:
+   - Bump version to `1.1.0`, commit, then `git tag v1.1.0 && git push origin v1.1.0`.
+3. **Record the 30-second demo video** (see script below) and save a crisp GIF/MP4 in `docs/assets/cluser-demo.gif` (then uncomment the demo block at the top of `README.md`).
 4. **Submit `Cluser Browser Bridge` to the Chrome Web Store** (see [`docs/CHROME-WEB-STORE.md`](CHROME-WEB-STORE.md)).
 
 ---
@@ -112,7 +110,24 @@ Submit at https://news.ycombinator.com/submit
 
 - **`r/LocalLLaMA`** *(Angle: Running a real Computer Use agent locally on `qwen2.5:7b` with 0 screenshots!)*
   - Title: `We built an open-source zero-screenshot MCP desktop engine in Rust so local 7B models (Ollama qwen2.5:7b) can actually control macOS & Windows at ~50 tokens/step`
-  - Emphasize: local 7B models choke on vision screenshots, but thrive on 50-token structured DOM/AX trees with a 16K context window.
+  - Ready-to-post body:
+    > Local 7B models choke when you feed them full-screen screenshots on every click (~1,500–4,000 tokens + slow vision latency). So two of us (one on macOS, one on Windows 11) built **Cluser** (MIT): a **0.96 MB** Rust MCP server + Tauri v2 desktop app that gives **Ollama (`qwen2.5:7b`, 16K ctx)**, Gemini, Claude, Cursor, or Codex native OS control with **zero screenshots by default**.
+    >
+    > **3-tier perception pipeline**:
+    > 1. **5 ms local Browser DOM Bridge (MV3)** over `127.0.0.1:47891` (~40–80 tokens).
+    > 2. **Native OS Accessibility trees + delta diffs** (`IUIAutomation` on Windows, `AXUIElement` on macOS).
+    > 3. **On-device local OCR** (`Windows.Media.Ocr` / `Apple Vision`) + opt-in bounded `inspect_screen` only for opaque canvas apps (e.g. FL Studio, Blender).
+    >
+    > **Reproducible benchmark (`node benchmarks/bench.mjs` on Windows 11)**:
+    > - **593 tokens vs 24,000** screenshot baseline across 16 steps (**−97.5% / 40.5× fewer tokens**)
+    > - **12.79 ms** median total latency (**7.24 ms** JSON-RPC init)
+    > - **0.96 MB** release binary · **6.96 MB** RAM mock / **23.37 MB** live
+    >
+    > **Latest V2 highlights**: 120 fps minimum-jerk cursor with Dock/Taskbar click-to-launch, live voice dictation (Gemini / Whisper / Apple Speech), global hotkeys (`Ctrl+Shift+Space`/`⌘⇧Space` to summon, `Ctrl+Alt+Space`/`⌥⇧Space` for voice, `Ctrl+Alt+Esc` emergency stop < 50 ms), real OS image clipboard (`copy_image`), and an in-app GitHub Releases updater.
+    >
+    > Repo + prebuilt Windows/macOS installers: https://github.com/touregaming48-prog/Cluser
+    >
+    > Honest feedback welcome — especially from anyone running small local models or interested in writing the Linux `AT-SPI2` adapter (`docs/ADAPTER-GUIDE.md`).
 
 - **`r/rust`** *(Angle: Systems engineering — 0.9 MB LTO binary, cross-platform OS traits, Win32 UIA + macOS AX + Tauri v2)*
   - Title: `Cluser: a 0.9 MB Rust MCP server for zero-screenshot desktop automation (Windows UIA + macOS AX + local OCR, 17 MB RAM)`
