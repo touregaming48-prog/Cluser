@@ -1232,8 +1232,6 @@ impl DesktopExecutor {
 
     #[cfg(target_os = "windows")]
     fn close_app(&mut self, app_name: &str) -> Result<String, String> {
-        use std::process::Command;
-
         let exe = match app_name.trim().to_lowercase().as_str() {
             "spotify" => "Spotify.exe",
             "music" | "apple music" | "apple musique" | "musique" => "AppleMusic.exe",
@@ -1247,7 +1245,7 @@ impl DesktopExecutor {
             _ => {
                 let cleaned = app_name.trim();
                 self.show_cursor(420.0, 220.0, &format!("Fermeture · {cleaned}"), None);
-                let _ = Command::new("taskkill")
+                let _ = silent_windows_command("taskkill")
                     .args(["/IM", &format!("{cleaned}.exe")])
                     .output();
                 return Ok(format!("Fermeture demandée pour '{cleaned}'."));
@@ -1255,7 +1253,7 @@ impl DesktopExecutor {
         };
 
         self.show_cursor(420.0, 220.0, &format!("Fermeture · {exe}"), None);
-        let output = Command::new("taskkill")
+        let output = silent_windows_command("taskkill")
             .args(["/IM", exe])
             .output()
             .map_err(|e| format!("Impossible de fermer {exe} : {e}"))?;
@@ -2294,12 +2292,7 @@ if (procs.length === 0) {
             let monitors = crate::collect_monitors(&self.app);
             let anchor = self.active_window_anchor(0.5, 0.5, 640.0, 400.0);
             crate::find_monitor_for_point(&monitors, anchor.0, anchor.1)
-                .map(|m| UiRect {
-                    x: m.x as f64,
-                    y: m.y as f64,
-                    w: m.width as f64,
-                    h: m.height as f64,
-                })
+                .map(|m| monitor_to_screen_rect(&m))
                 .unwrap_or(UiRect {
                     x: 0.0,
                     y: 0.0,
@@ -2313,12 +2306,7 @@ if (procs.length === 0) {
                     .iter()
                     .find(|m| m.is_primary)
                     .or_else(|| monitors.first())
-                    .map(|m| UiRect {
-                        x: m.x as f64,
-                        y: m.y as f64,
-                        w: m.width as f64,
-                        h: m.height as f64,
-                    })
+                    .map(monitor_to_screen_rect)
                     .unwrap_or(UiRect {
                         x: 0.0,
                         y: 0.0,
@@ -2749,9 +2737,38 @@ fn os_capture_rect_jpeg(rect: &UiRect, max_dim: u32) -> Result<(Vec<u8>, u32, u3
 }
 
 #[cfg(target_os = "windows")]
-fn os_capture_rect_jpeg(rect: &UiRect, max_dim: u32) -> Result<(Vec<u8>, u32, u32), String> {
-    use std::process::Command;
+fn silent_windows_command(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
 
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(target_os = "windows")]
+fn monitor_to_screen_rect(m: &crate::MonitorDto) -> UiRect {
+    let scale = m.scale_factor.max(0.5);
+    UiRect {
+        x: (m.x as f64 * scale).round(),
+        y: (m.y as f64 * scale).round(),
+        w: (m.width as f64 * scale).round().max(1.0),
+        h: (m.height as f64 * scale).round().max(1.0),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn monitor_to_screen_rect(m: &crate::MonitorDto) -> UiRect {
+    UiRect {
+        x: m.x as f64,
+        y: m.y as f64,
+        w: m.width as f64,
+        h: m.height as f64,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn os_capture_rect_jpeg(rect: &UiRect, max_dim: u32) -> Result<(Vec<u8>, u32, u32), String> {
     let out_jpg = std::env::temp_dir().join("cluser_screen_bounded.jpg");
     let _ = std::fs::remove_file(&out_jpg);
     let x = rect.x.round() as i32;
@@ -2765,7 +2782,9 @@ fn os_capture_rect_jpeg(rect: &UiRect, max_dim: u32) -> Result<(Vec<u8>, u32, u3
     let path_str = out_jpg.to_string_lossy().replace('\'', "''");
 
     let ps = format!(
-        "Add-Type -AssemblyName System.Drawing; \
+        "Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class CluserDpi {{ [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); }}'; \
+         [CluserDpi]::SetProcessDPIAware() | Out-Null; \
+         Add-Type -AssemblyName System.Drawing; \
          $bmp = New-Object System.Drawing.Bitmap({w}, {h}); \
          $g = [System.Drawing.Graphics]::FromImage($bmp); \
          $g.CopyFromScreen({x}, {y}, 0, 0, $bmp.Size); \
@@ -2776,7 +2795,7 @@ fn os_capture_rect_jpeg(rect: &UiRect, max_dim: u32) -> Result<(Vec<u8>, u32, u3
          $res.Save('{path_str}', [System.Drawing.Imaging.ImageFormat]::Jpeg); \
          $gr.Dispose(); $res.Dispose(); $g.Dispose(); $bmp.Dispose()"
     );
-    let out = Command::new("powershell")
+    let out = silent_windows_command("powershell")
         .args(["-NoProfile", "-Command", &ps])
         .output()
         .map_err(|e| format!("Windows desktop capture failed: {e}"))?;
@@ -2901,11 +2920,24 @@ fn os_clipboard_write_image(bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn os_clipboard_write_image(bytes: &[u8]) -> Result<(), String> {
-    use std::process::Command;
+fn normalize_image_to_png_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| format!("Failed to decode image (PNG/JPEG/WebP/GIF/BMP): {e}"))?;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|e| format!("Failed to encode image as PNG: {e}"))?;
+    Ok(cursor.into_inner())
+}
 
-    let img_path = std::env::temp_dir().join("cluser_clip_ready.img");
-    std::fs::write(&img_path, bytes).map_err(|e| format!("Failed to write temp image: {e}"))?;
+#[cfg(target_os = "windows")]
+fn os_clipboard_write_image(bytes: &[u8]) -> Result<(), String> {
+    let (final_bytes, ext) = match normalize_image_to_png_bytes(bytes) {
+        Ok(png) => (png, "png"),
+        Err(_) => (bytes.to_vec(), "img"),
+    };
+    let img_path = std::env::temp_dir().join(format!("cluser_clip_ready.{ext}"));
+    std::fs::write(&img_path, &final_bytes)
+        .map_err(|e| format!("Failed to write temp image: {e}"))?;
     let path_str = img_path.to_string_lossy().replace('\'', "''");
     let ps = format!(
         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
@@ -2913,7 +2945,7 @@ fn os_clipboard_write_image(bytes: &[u8]) -> Result<(), String> {
          [System.Windows.Forms.Clipboard]::SetImage($img); \
          $img.Dispose()"
     );
-    let out = Command::new("powershell")
+    let out = silent_windows_command("powershell")
         .args(["-NoProfile", "-STA", "-Command", &ps])
         .output()
         .map_err(|e| format!("Failed to set Windows image clipboard: {e}"))?;
@@ -2967,8 +2999,12 @@ fn os_clipboard_write(text: &str) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn os_clipboard_read() -> Result<String, String> {
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
+    let out = silent_windows_command("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+        ])
         .output()
         .map_err(|e| format!("Failed to read Windows clipboard: {e}"))?;
     if !out.status.success() {
@@ -2980,13 +3016,24 @@ fn os_clipboard_read() -> Result<String, String> {
 #[cfg(target_os = "windows")]
 fn os_clipboard_write(text: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    let mut child = Command::new("powershell")
+    if text.is_empty() {
+        let status = silent_windows_command("powershell")
+            .args(["-NoProfile", "-Command", "Set-Clipboard -Value ''"])
+            .status()
+            .map_err(|e| format!("Failed to clear Windows clipboard: {e}"))?;
+        if !status.success() {
+            return Err("Set-Clipboard failed".into());
+        }
+        return Ok(());
+    }
+
+    let mut child = silent_windows_command("powershell")
         .args([
             "-NoProfile",
             "-Command",
-            "$input | Out-String -Stream | Set-Clipboard",
+            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::In.ReadToEnd() | Set-Clipboard",
         ])
         .stdin(Stdio::piped())
         .spawn()
@@ -3072,6 +3119,7 @@ fn match_dock_icon_entry(raw_lines: &str, normalized: &str, raw_name: &str) -> O
     None
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn macos_virtual_keycode(key: &str) -> Option<u16> {
     match key.trim().to_lowercase().as_str() {
         "a" => Some(0),
@@ -3548,6 +3596,7 @@ mod macos_cg {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(clippy::upper_case_acronyms)]
 mod win32_3d {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
@@ -3874,6 +3923,43 @@ mod common_tests {
         assert!(is_sensitive_field_label("Credit card number"));
         assert!(is_sensitive_field_label("Code 2FA / OTP"));
         assert!(!is_sensitive_field_label("Rechercher sur Wikipédia"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_normalize_image_to_png_converts_webp_and_bmp() {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([24, 160, 255, 255]));
+        let mut bmp_buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bmp_buf, image::ImageFormat::Bmp)
+            .expect("encode bmp");
+        let png_from_bmp =
+            super::normalize_image_to_png_bytes(bmp_buf.get_ref()).expect("bmp -> png");
+        assert!(png_from_bmp.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let mut webp_buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut webp_buf, image::ImageFormat::WebP)
+            .expect("encode webp");
+        let png_from_webp =
+            super::normalize_image_to_png_bytes(webp_buf.get_ref()).expect("webp -> png");
+        assert!(png_from_webp.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_monitor_to_screen_rect_applies_dpi_scale() {
+        let m = crate::MonitorDto {
+            index: 1,
+            name: "Laptop".into(),
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+            scale_factor: 1.5,
+            is_primary: true,
+        };
+        let r = super::monitor_to_screen_rect(&m);
+        assert_eq!((r.x, r.y, r.w, r.h), (0.0, 0.0, 1920.0, 1080.0));
     }
 }
 

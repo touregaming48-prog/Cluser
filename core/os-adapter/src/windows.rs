@@ -791,54 +791,332 @@ pub(crate) fn scroll_input(direction: ScrollDirection, amount: u32) -> INPUT {
     }
 }
 
-/// Résout un nom d'application lisible en liste de binaires candidats (sans passer par `cmd /C`).
-pub(crate) fn resolve_windows_app_candidates(name: &str) -> Result<Vec<String>, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowsLaunchSpec {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+fn spec(program: impl Into<String>, args: &[&str]) -> WindowsLaunchSpec {
+    WindowsLaunchSpec {
+        program: program.into(),
+        args: args.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+fn find_latest_discord_exe(local_app_data: &str) -> Option<String> {
+    let dir = std::path::Path::new(local_app_data).join("Discord");
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut versions: Vec<(String, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if !name.starts_with("app-") {
+                return None;
+            }
+            let exe = e.path().join("Discord.exe");
+            exe.is_file().then_some((name, exe))
+        })
+        .collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    versions
+        .into_iter()
+        .next()
+        .map(|(_, p)| p.to_string_lossy().to_string())
+}
+
+fn push_office_candidates(list: &mut Vec<WindowsLaunchSpec>, exe_name: &str) {
+    for base in [
+        std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string()),
+        std::env::var("ProgramFiles(x86)")
+            .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string()),
+    ] {
+        for sub in [
+            r"Microsoft Office\root\Office16",
+            r"Microsoft Office\Office16",
+            r"Microsoft Office\Office15",
+        ] {
+            list.push(spec(format!(r"{base}\{sub}\{exe_name}"), &[]));
+        }
+    }
+    list.push(spec(exe_name.to_ascii_lowercase(), &[]));
+}
+
+/// Résout un nom d'application lisible en liste de commandes candidates (sans passer par `cmd /C`).
+pub(crate) fn resolve_windows_launch_specs(name: &str) -> Result<Vec<WindowsLaunchSpec>, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err("Nom d'application vide dans launch_app".into());
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = normalize_shortcut_key(trimmed);
     let local_app_data = std::env::var("LOCALAPPDATA").ok();
-    let mut candidates: Vec<String> = match lower.as_str() {
-        "notepad" | "bloc-notes" | "bloc notes" => vec!["notepad.exe".into()],
-        "calc" | "calculator" | "calculatrice" => vec!["calc.exe".into()],
-        "explorer" | "explorateur" | "files" => vec!["explorer.exe".into()],
-        "paint" | "mspaint" => vec!["mspaint.exe".into()],
-        "cmd" => vec!["cmd.exe".into()],
-        "powershell" => vec!["powershell.exe".into()],
-        "terminal" | "wt" => vec!["wt.exe".into(), "powershell.exe".into()],
+    let app_data = std::env::var("APPDATA").ok();
+    let program_files =
+        std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+    let program_files_x86 = std::env::var("ProgramFiles(x86)")
+        .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+
+    let mut list: Vec<WindowsLaunchSpec> = Vec::new();
+    match lower.as_str() {
+        "notepad" | "bloc-notes" | "bloc notes" => list.push(spec("notepad.exe", &[])),
+        "calc" | "calculator" | "calculatrice" => list.push(spec("calc.exe", &[])),
+        "explorer" | "explorateur" | "files" => list.push(spec("explorer.exe", &[])),
+        "paint" | "mspaint" => list.push(spec("mspaint.exe", &[])),
+        "cmd" => list.push(spec("cmd.exe", &[])),
+        "powershell" => list.push(spec("powershell.exe", &[])),
+        "terminal" | "wt" => {
+            list.push(spec("wt.exe", &[]));
+            list.push(spec("powershell.exe", &[]));
+        }
+        "discord" => {
+            if let Some(lad) = &local_app_data {
+                list.push(spec(
+                    format!(r"{lad}\Discord\Update.exe"),
+                    &["--processStart", "Discord.exe"],
+                ));
+                if let Some(exe) = find_latest_discord_exe(lad) {
+                    list.push(spec(exe, &[]));
+                }
+            }
+            list.push(spec("Discord.exe", &[]));
+        }
+        "spotify" => {
+            if let Some(ad) = &app_data {
+                list.push(spec(format!(r"{ad}\Spotify\Spotify.exe"), &[]));
+            }
+            list.push(spec("Spotify.exe", &[]));
+            list.push(spec("explorer.exe", &["spotify:"]));
+        }
+        "word" | "microsoft word" => push_office_candidates(&mut list, "WINWORD.EXE"),
+        "excel" | "microsoft excel" => push_office_candidates(&mut list, "EXCEL.EXE"),
+        "powerpoint" | "microsoft powerpoint" => push_office_candidates(&mut list, "POWERPNT.EXE"),
+        "outlook" | "microsoft outlook" => push_office_candidates(&mut list, "OUTLOOK.EXE"),
         "chrome" | "google chrome" => {
-            let mut list = vec![
-                "chrome.exe".into(),
-                r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(),
-                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe".into(),
-            ];
-            if let Some(lad) = local_app_data {
-                list.push(format!(r"{lad}\Google\Chrome\Application\chrome.exe"));
+            list.push(spec("chrome.exe", &[]));
+            list.push(spec(
+                format!(r"{program_files}\Google\Chrome\Application\chrome.exe"),
+                &[],
+            ));
+            list.push(spec(
+                format!(r"{program_files_x86}\Google\Chrome\Application\chrome.exe"),
+                &[],
+            ));
+            if let Some(lad) = &local_app_data {
+                list.push(spec(
+                    format!(r"{lad}\Google\Chrome\Application\chrome.exe"),
+                    &[],
+                ));
             }
-            list
         }
-        "edge" | "msedge" | "microsoft edge" => vec![
-            "msedge.exe".into(),
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".into(),
-        ],
-        "firefox" => vec![
-            "firefox.exe".into(),
-            r"C:\Program Files\Mozilla Firefox\firefox.exe".into(),
-            r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe".into(),
-        ],
-        "vscode" | "vs code" | "code" => {
-            let mut list = vec!["code.cmd".into(), "code.exe".into()];
-            if let Some(lad) = local_app_data {
-                list.push(format!(r"{lad}\Programs\Microsoft VS Code\Code.exe"));
+        "edge" | "msedge" | "microsoft edge" => {
+            list.push(spec("msedge.exe", &[]));
+            list.push(spec(
+                format!(r"{program_files_x86}\Microsoft\Edge\Application\msedge.exe"),
+                &[],
+            ));
+            list.push(spec(
+                format!(r"{program_files}\Microsoft\Edge\Application\msedge.exe"),
+                &[],
+            ));
+        }
+        "firefox" => {
+            list.push(spec("firefox.exe", &[]));
+            list.push(spec(
+                format!(r"{program_files}\Mozilla Firefox\firefox.exe"),
+                &[],
+            ));
+            list.push(spec(
+                format!(r"{program_files_x86}\Mozilla Firefox\firefox.exe"),
+                &[],
+            ));
+        }
+        "brave" | "brave browser" => {
+            list.push(spec(
+                format!(r"{program_files}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+                &[],
+            ));
+            if let Some(lad) = &local_app_data {
+                list.push(spec(
+                    format!(r"{lad}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+                    &[],
+                ));
             }
-            list
+            list.push(spec("brave.exe", &[]));
         }
-        _ => vec![trimmed.to_string()],
+        "opera" | "opera gx" => {
+            if let Some(lad) = &local_app_data {
+                list.push(spec(format!(r"{lad}\Programs\Opera GX\opera.exe"), &[]));
+                list.push(spec(format!(r"{lad}\Programs\Opera\opera.exe"), &[]));
+            }
+            list.push(spec("opera.exe", &[]));
+        }
+        "vscode" | "vs code" | "visual studio code" | "code" => {
+            if let Some(lad) = &local_app_data {
+                list.push(spec(
+                    format!(r"{lad}\Programs\Microsoft VS Code\Code.exe"),
+                    &[],
+                ));
+            }
+            list.push(spec(
+                format!(r"{program_files}\Microsoft VS Code\Code.exe"),
+                &[],
+            ));
+            list.push(spec("code.exe", &[]));
+            list.push(spec("code.cmd", &[]));
+        }
+        "cursor" => {
+            if let Some(lad) = &local_app_data {
+                list.push(spec(format!(r"{lad}\Programs\cursor\Cursor.exe"), &[]));
+            }
+            list.push(spec("cursor.exe", &[]));
+        }
+        "notion" => {
+            if let Some(lad) = &local_app_data {
+                list.push(spec(format!(r"{lad}\Programs\Notion\Notion.exe"), &[]));
+            }
+            list.push(spec("Notion.exe", &[]));
+        }
+        "figma" => {
+            if let Some(lad) = &local_app_data {
+                list.push(spec(format!(r"{lad}\Figma\Figma.exe"), &[]));
+            }
+            list.push(spec("Figma.exe", &[]));
+        }
+        "obsidian" => {
+            if let Some(lad) = &local_app_data {
+                list.push(spec(format!(r"{lad}\Programs\Obsidian\Obsidian.exe"), &[]));
+                list.push(spec(format!(r"{lad}\Obsidian\Obsidian.exe"), &[]));
+            }
+            list.push(spec("Obsidian.exe", &[]));
+        }
+        "slack" => {
+            if let Some(lad) = &local_app_data {
+                list.push(spec(format!(r"{lad}\slack\slack.exe"), &[]));
+            }
+            list.push(spec("slack.exe", &[]));
+        }
+        "whatsapp" => list.push(spec("explorer.exe", &["whatsapp:"])),
+        "settings" | "parametres" | "windows settings" => {
+            list.push(spec("explorer.exe", &["ms-settings:"]));
+        }
+        _ => list.push(spec(trimmed, &[])),
+    }
+
+    list.dedup();
+    Ok(list)
+}
+
+/// Résout un nom d'application lisible en liste de binaires candidats (sans passer par `cmd /C`).
+#[cfg(test)]
+pub(crate) fn resolve_windows_app_candidates(name: &str) -> Result<Vec<String>, String> {
+    let mut programs: Vec<String> = resolve_windows_launch_specs(name)?
+        .into_iter()
+        .map(|s| s.program)
+        .collect();
+    programs.dedup();
+    Ok(programs)
+}
+
+fn normalize_shortcut_key(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => 'a',
+            'î' | 'ï' | 'Î' | 'Ï' => 'i',
+            'ô' | 'ö' | 'Ô' | 'Ö' => 'o',
+            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => 'u',
+            'ç' | 'Ç' => 'c',
+            other => other,
+        })
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// Classe et sélectionne le meilleur raccourci `.lnk` du Menu Démarrer Windows pour une requête donnée.
+pub(crate) fn match_start_menu_shortcut_in_list(
+    shortcuts: &[std::path::PathBuf],
+    query: &str,
+) -> Option<std::path::PathBuf> {
+    let q = normalize_shortcut_key(query);
+    if q.is_empty() {
+        return None;
+    }
+    let ignored_words = [
+        "uninstall",
+        "desinstaller",
+        "readme",
+        "manual",
+        "help",
+        "documentation",
+        "module docs",
+    ];
+
+    let mut ranked: Vec<(u8, usize, std::path::PathBuf)> = Vec::new();
+    for path in shortcuts {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let norm_stem = normalize_shortcut_key(stem);
+        if ignored_words.iter().any(|w| norm_stem.contains(w)) {
+            continue;
+        }
+        let rank = if norm_stem == q {
+            0
+        } else if norm_stem.starts_with(&q) {
+            1
+        } else if norm_stem.contains(&q) {
+            2
+        } else {
+            continue;
+        };
+        ranked.push((rank, norm_stem.len(), path.clone()));
+    }
+    ranked.sort_by_key(|(rank, len, _)| (*rank, *len));
+    ranked.into_iter().next().map(|(_, _, p)| p)
+}
+
+fn collect_lnk_recursive(dir: &std::path::Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
     };
-    candidates.dedup();
-    Ok(candidates)
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_lnk_recursive(&path, depth + 1, out);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("lnk"))
+            .unwrap_or(false)
+        {
+            out.push(path);
+        }
+    }
+}
+
+fn find_start_menu_shortcut(name: &str) -> Option<std::path::PathBuf> {
+    let mut shortcuts = Vec::new();
+    if let Ok(app_data) = std::env::var("APPDATA") {
+        let user_menu = std::path::Path::new(&app_data)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs");
+        collect_lnk_recursive(&user_menu, 0, &mut shortcuts);
+    }
+    if let Ok(program_data) = std::env::var("ProgramData") {
+        let sys_menu = std::path::Path::new(&program_data)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs");
+        collect_lnk_recursive(&sys_menu, 0, &mut shortcuts);
+    }
+    match_start_menu_shortcut_in_list(&shortcuts, name)
 }
 
 /// Formate un GUID Windows de 16 octets (little-endian sur les 3 premiers champs) en `{xxxxxxxx-...}`.
@@ -2218,10 +2496,19 @@ impl OsAdapter for WindowsAdapter {
     }
 
     fn launch_app(&mut self, name: &str, args: &[String]) -> Result<(), String> {
-        let candidates = resolve_windows_app_candidates(name)?;
+        let specs = resolve_windows_launch_specs(name)?;
         let mut last_err = String::new();
-        for candidate in candidates {
-            match std::process::Command::new(&candidate).args(args).spawn() {
+        for launch in specs {
+            let is_abs_path = launch.program.contains('\\') || launch.program.contains('/');
+            if is_abs_path && !std::path::Path::new(&launch.program).is_file() {
+                continue;
+            }
+            let mut cmd = std::process::Command::new(&launch.program);
+            cmd.args(&launch.args);
+            if !launch.program.eq_ignore_ascii_case("explorer.exe") || launch.args.is_empty() {
+                cmd.args(args);
+            }
+            match cmd.spawn() {
                 Ok(child) => {
                     let current_desktop = list_windows_desktops()
                         .into_iter()
@@ -2233,7 +2520,31 @@ impl OsAdapter for WindowsAdapter {
                 Err(e) => last_err = e.to_string(),
             }
         }
-        Err(format!("Impossible de lancer '{name}' : {last_err}"))
+
+        if let Some(shortcut) = find_start_menu_shortcut(name) {
+            match std::process::Command::new("explorer.exe")
+                .arg(&shortcut)
+                .spawn()
+            {
+                Ok(child) => {
+                    let current_desktop = list_windows_desktops()
+                        .into_iter()
+                        .find(|d| d.is_current)
+                        .map(|d| d.id);
+                    record_tracked_app(&mut self.session, child.id(), name.trim(), current_desktop);
+                    return Ok(());
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+
+        if last_err.is_empty() {
+            Err(format!(
+                "Application '{name}' introuvable sur Windows (ni chemin connu, ni raccourci Menu Démarrer)."
+            ))
+        } else {
+            Err(format!("Impossible de lancer '{name}' : {last_err}"))
+        }
     }
 
     fn manage_desktop(
@@ -2734,6 +3045,55 @@ mod tests {
         assert_eq!(
             resolve_windows_app_candidates("mytool.exe").unwrap(),
             vec!["mytool.exe"]
+        );
+    }
+
+    #[test]
+    fn resolve_windows_launch_specs_handles_discord_spotify_office_and_settings() {
+        let discord = resolve_windows_launch_specs("Discord").unwrap();
+        assert!(discord.iter().any(|s| {
+            s.program.ends_with(r"Discord\Update.exe")
+                && s.args == vec!["--processStart", "Discord.exe"]
+        }));
+
+        let spotify = resolve_windows_launch_specs("spotify").unwrap();
+        assert!(spotify
+            .iter()
+            .any(|s| s.program == "explorer.exe" && s.args == vec!["spotify:"]));
+
+        let word = resolve_windows_launch_specs("Microsoft Word").unwrap();
+        assert!(word.iter().any(|s| s.program.ends_with("WINWORD.EXE")));
+
+        let settings = resolve_windows_launch_specs("Paramètres").unwrap();
+        assert_eq!(
+            settings,
+            vec![WindowsLaunchSpec {
+                program: "explorer.exe".into(),
+                args: vec!["ms-settings:".into()],
+            }]
+        );
+    }
+
+    #[test]
+    fn match_start_menu_shortcut_ranks_exact_over_prefix_and_skips_uninstall() {
+        let list = vec![
+            std::path::PathBuf::from(r"C:\Menu\Uninstall Discord.lnk"),
+            std::path::PathBuf::from(r"C:\Menu\Discord PTB.lnk"),
+            std::path::PathBuf::from(r"C:\Menu\Discord.lnk"),
+            std::path::PathBuf::from(r"C:\Menu\Blender 4.2.lnk"),
+            std::path::PathBuf::from(r"C:\Menu\Blender Manual.lnk"),
+        ];
+        assert_eq!(
+            match_start_menu_shortcut_in_list(&list, "discord"),
+            Some(std::path::PathBuf::from(r"C:\Menu\Discord.lnk"))
+        );
+        assert_eq!(
+            match_start_menu_shortcut_in_list(&list, "blender"),
+            Some(std::path::PathBuf::from(r"C:\Menu\Blender 4.2.lnk"))
+        );
+        assert_eq!(
+            match_start_menu_shortcut_in_list(&list, "nonexistentapp"),
+            None
         );
     }
 
