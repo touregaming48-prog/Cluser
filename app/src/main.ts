@@ -29,6 +29,7 @@ type ScopePolicy = "ask" | "session" | "deny";
 type ProviderId = "gemini" | "claude" | "openai" | "deepseek" | "mistral" | "openrouter" | "ollama";
 
 interface AppStatus {
+  app_version?: string;
   platform: string;
   mcp_mode: string;
   ipc_endpoint: string;
@@ -36,6 +37,15 @@ interface AppStatus {
   browser_endpoint: string;
   browser_connected: boolean;
   emergency_shortcut: string;
+}
+
+interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  asset_download_url: string | null;
+  release_notes_preview: string;
 }
 
 interface AiPromptResponse {
@@ -406,6 +416,84 @@ let monitors: MonitorDto[] = [];
 let allowedMonitors: number[] = loadAllowedMonitors();
 let showActiveBorder: boolean = localStorage.getItem("noname_active_border") !== "0";
 let isOffline: boolean = typeof navigator !== "undefined" ? !navigator.onLine : false;
+const DISMISSED_UPDATE_KEY = "cluser_dismissed_update_ver";
+let updateInfo: UpdateCheckResult | null = null;
+let updateChecking = false;
+let updateCheckError: string | null = null;
+let dismissedUpdateVersion: string | null = localStorage.getItem(DISMISSED_UPDATE_KEY);
+
+async function runUpdateCheck(manual = false): Promise<void> {
+  if (updateChecking) return;
+  updateChecking = true;
+  updateCheckError = null;
+  if (manual) render();
+  try {
+    const res = await invoke<UpdateCheckResult>("check_for_updates");
+    updateInfo = res;
+    if (res.current_version) {
+      runtimeInfo.app_version = res.current_version;
+    }
+    if (manual) {
+      if (res.update_available) {
+        dismissedUpdateVersion = null;
+        localStorage.removeItem(DISMISSED_UPDATE_KEY);
+        showToast(
+          L(
+            `Mise à jour Cluser v${res.latest_version} disponible !`,
+            `Cluser v${res.latest_version} is available!`
+          )
+        );
+      } else {
+        showToast(
+          L(
+            `Cluser v${res.current_version} est à jour ✓`,
+            `Cluser v${res.current_version} is up to date ✓`
+          )
+        );
+      }
+    }
+  } catch (err) {
+    if (manual) {
+      updateCheckError = String(err);
+      showToast(
+        L(
+          "Impossible de vérifier les mises à jour (hors ligne ?).",
+          "Could not check for updates (offline?)."
+        )
+      );
+    }
+  } finally {
+    updateChecking = false;
+    render();
+  }
+}
+
+async function openExternalUrl(url: string): Promise<void> {
+  try {
+    await invoke("open_external_url", { url });
+  } catch {
+    showToast(L("Impossible d'ouvrir le lien.", "Unable to open external link."));
+  }
+}
+
+function renderUpdateBanner(): string {
+  if (!updateInfo?.update_available || dismissedUpdateVersion === updateInfo.latest_version) {
+    return "";
+  }
+  return `
+    <div class="update-banner" role="status" aria-live="polite">
+      <div class="update-banner-left">
+        <span class="update-banner-badge">v${escapeHtml(updateInfo.latest_version)}</span>
+        <span>${L("Nouvelle version de Cluser disponible", "New Cluser update available")}</span>
+      </div>
+      <div class="update-banner-actions">
+        <button id="btn-banner-release-notes" class="text-btn" type="button">${L("Nouveautés", "Release notes")}</button>
+        <button id="btn-banner-download-update" class="btn btn-primary btn-sm" type="button">${L("Télécharger", "Download")}</button>
+        <button id="btn-banner-dismiss-update" class="update-banner-dismiss" type="button" title="${L("Masquer", "Dismiss")}" aria-label="${L("Masquer", "Dismiss")}">×</button>
+      </div>
+    </div>
+  `;
+}
 
 interface McpBinaryInfo {
   found: boolean;
@@ -1147,6 +1235,7 @@ function deleteConversation(id: string): void {
   render();
 }
 let runtimeInfo: AppStatus = {
+  app_version: "1.0.0",
   platform:
     typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent)
       ? "windows"
@@ -2861,6 +2950,44 @@ function renderSettingsGeneralTab(): string {
       </div>
       <div class="toggle-row">
         <div>
+          <div class="toggle-title">${L("Version & Mises à jour", "Version & Updates")} · v${escapeHtml(runtimeInfo.app_version || updateInfo?.current_version || "1.0.0")}</div>
+          <div class="toggle-desc">${
+            updateChecking
+              ? L("Vérification sur GitHub Releases…", "Checking GitHub Releases…")
+              : updateInfo?.update_available
+              ? L(
+                  `Cluser v${updateInfo.latest_version} est disponible — clique sur Télécharger pour installer la mise à jour sans perdre tes réglages.`,
+                  `Cluser v${updateInfo.latest_version} is available — click Download to install without losing your settings.`
+                )
+              : updateInfo
+              ? L(
+                  "Tu utilises déjà la dernière version publiée sur GitHub.",
+                  "You are already running the latest GitHub release."
+                )
+              : updateCheckError
+              ? L(
+                  "Impossible de joindre GitHub Releases pour le moment.",
+                  "Unable to reach GitHub Releases right now."
+                )
+              : L(
+                  "Vérifie les nouvelles versions Windows et macOS publiées sur GitHub Releases.",
+                  "Checks GitHub Releases for new Windows & macOS installers."
+                )
+          }</div>
+        </div>
+        <div class="actions-bar">
+          ${
+            updateInfo?.update_available
+              ? `<button id="btn-settings-download-update" class="btn btn-primary" type="button">${L(`Télécharger v${updateInfo.latest_version}`, `Download v${updateInfo.latest_version}`)}</button>`
+              : ""
+          }
+          <button id="btn-check-updates" class="btn" type="button" ${updateChecking ? "disabled" : ""}>${
+            updateChecking ? L("Vérification…", "Checking…") : L("Vérifier", "Check now")
+          }</button>
+        </div>
+      </div>
+      <div class="toggle-row">
+        <div>
           <div class="toggle-title">${dict.settings.platformTitle}</div>
           <div class="toggle-desc">${dict.settings.platformDesc}</div>
         </div>
@@ -4014,6 +4141,26 @@ function bindEvents(): void {
     render();
   });
 
+  document.querySelector("#btn-check-updates")?.addEventListener("click", () => {
+    void runUpdateCheck(true);
+  });
+  const downloadLatestUpdate = () => {
+    if (!updateInfo) return;
+    void openExternalUrl(updateInfo.asset_download_url || updateInfo.release_url);
+  };
+  document.querySelector("#btn-settings-download-update")?.addEventListener("click", downloadLatestUpdate);
+  document.querySelector("#btn-banner-download-update")?.addEventListener("click", downloadLatestUpdate);
+  document.querySelector("#btn-banner-release-notes")?.addEventListener("click", () => {
+    if (!updateInfo) return;
+    void openExternalUrl(updateInfo.release_url);
+  });
+  document.querySelector("#btn-banner-dismiss-update")?.addEventListener("click", () => {
+    if (!updateInfo) return;
+    dismissedUpdateVersion = updateInfo.latest_version;
+    localStorage.setItem(DISMISSED_UPDATE_KEY, updateInfo.latest_version);
+    render();
+  });
+
   const finishWebExtOffer = () => {
     const offer = pendingWebExtOffer;
     pendingWebExtOffer = null;
@@ -4773,7 +4920,7 @@ function render(): void {
               <div class="brand-mark">${ICONS.brand}</div>
               <div class="brand-inline">
                 <span class="brand-name">Cluser</span>
-                <span class="brand-ver-pill">1.0</span>
+                <span class="brand-ver-pill">${escapeHtml(runtimeInfo.app_version || "1.0.0")}</span>
               </div>
             </div>
             <button class="sidebar-toggle-btn" data-toggle-sidebar title="Masquer la barre latérale (Cmd+B)">
@@ -4860,6 +5007,7 @@ function render(): void {
       </aside>
 
       <main class="main ${activeTab === "prompt" ? "prompt-mode" : ""}">
+        ${renderUpdateBanner()}
         ${renderMainContent()}
       </main>
     </div>
@@ -5134,6 +5282,7 @@ async function bootstrap(): Promise<void> {
     invoke<MonitorDto[]>("list_monitors").then((mons) => {
       monitors = mons;
     }),
+    !isOffline ? runUpdateCheck(false) : Promise.resolve(),
   ]);
 
   safeRender();
