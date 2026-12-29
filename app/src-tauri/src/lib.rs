@@ -29,6 +29,7 @@ struct SharedState {
 
 #[derive(Serialize)]
 struct AppStatus {
+    app_version: String,
     platform: String,
     mcp_mode: String,
     ipc_endpoint: String,
@@ -36,6 +37,117 @@ struct AppStatus {
     browser_endpoint: String,
     browser_connected: bool,
     emergency_shortcut: String,
+}
+
+const GITHUB_RELEASES_LATEST_API: &str =
+    "https://api.github.com/repos/touregaming48-prog/Cluser/releases/latest";
+const GITHUB_RELEASES_FALLBACK_URL: &str =
+    "https://github.com/touregaming48-prog/Cluser/releases";
+
+#[derive(Debug, Clone, Serialize)]
+struct UpdateCheckResult {
+    current_version: String,
+    latest_version: String,
+    update_available: bool,
+    release_url: String,
+    asset_download_url: Option<String>,
+    release_notes_preview: String,
+}
+
+fn parse_semver_triplet(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next()?.trim();
+    if core.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let major = parts[0].parse::<u64>().ok()?;
+    let minor = parts[1].parse::<u64>().ok()?;
+    let patch = if parts.len() == 3 {
+        parts[2].parse::<u64>().ok()?
+    } else {
+        0
+    };
+    Some((major, minor, patch))
+}
+
+fn has_prerelease_suffix(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let before_build = trimmed.split('+').next().unwrap_or(trimmed);
+    before_build.contains('-')
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    let (Some(cur), Some(lat)) = (parse_semver_triplet(current), parse_semver_triplet(latest))
+    else {
+        return false;
+    };
+    if lat != cur {
+        return lat > cur;
+    }
+    has_prerelease_suffix(current) && !has_prerelease_suffix(latest)
+}
+
+fn validate_external_https_url(url: &str) -> Result<&str, String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") || trimmed.len() <= "https://".len() {
+        return Err("Only valid https:// URLs are allowed.".to_string());
+    }
+    if trimmed.chars().any(|c| {
+        c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '|' | '`')
+    }) {
+        return Err("URL contains invalid characters.".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn pick_platform_release_asset(assets: &[serde_json::Value], platform: &str) -> Option<String> {
+    let valid_assets: Vec<(String, String)> = assets
+        .iter()
+        .filter_map(|asset| {
+            let name = asset.get("name")?.as_str()?.trim().to_ascii_lowercase();
+            let raw_url = asset.get("browser_download_url")?.as_str()?;
+            let safe_url = validate_external_https_url(raw_url).ok()?;
+            Some((name, safe_url.to_string()))
+        })
+        .collect();
+
+    match platform {
+        "windows" => valid_assets
+            .iter()
+            .find(|(name, _)| name.ends_with("-setup.exe"))
+            .or_else(|| {
+                valid_assets
+                    .iter()
+                    .find(|(name, _)| name.ends_with(".exe") && !name.contains("mcp-server"))
+            })
+            .or_else(|| valid_assets.iter().find(|(name, _)| name.ends_with(".msi")))
+            .map(|(_, url)| url.clone()),
+        "macos" => valid_assets
+            .iter()
+            .find(|(name, _)| name.ends_with(".dmg"))
+            .map(|(_, url)| url.clone()),
+        _ => None,
+    }
+}
+
+fn summarize_release_notes(body: &str) -> String {
+    let collapsed = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = collapsed.chars();
+    let preview: String = chars.by_ref().take(240).collect();
+    if chars.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -747,6 +859,7 @@ async fn run_mcp_doctor(app: AppHandle) -> Result<String, String> {
 #[tauri::command]
 fn get_app_status(state: State<SharedState>) -> AppStatus {
     AppStatus {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS.to_string(),
         mcp_mode: if state.ipc.is_connected() {
             "MCP connecté".to_string()
@@ -759,6 +872,62 @@ fn get_app_status(state: State<SharedState>) -> AppStatus {
         browser_connected: state.browser.is_connected(),
         emergency_shortcut: "Ctrl+Alt+Esc".to_string(),
     }
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let current = env!("CARGO_PKG_VERSION");
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(4))
+            .timeout_read(Duration::from_secs(6))
+            .build();
+        let response = agent
+            .get(GITHUB_RELEASES_LATEST_API)
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", &format!("Cluser/{current}"))
+            .call()
+            .map_err(|e| format!("GitHub Releases unreachable: {e}"))?;
+        let payload: serde_json::Value = response
+            .into_json()
+            .map_err(|e| format!("Invalid GitHub Releases response: {e}"))?;
+        let tag_name = payload
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Missing tag_name in release payload".to_string())?;
+        let release_url = payload
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .and_then(|u| validate_external_https_url(u).ok())
+            .unwrap_or(GITHUB_RELEASES_FALLBACK_URL)
+            .to_string();
+        let body = payload.get("body").and_then(|v| v.as_str()).unwrap_or("");
+        let assets = payload
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+
+        Ok(UpdateCheckResult {
+            current_version: current.to_string(),
+            latest_version: tag_name.trim_start_matches(['v', 'V']).to_string(),
+            update_available: is_newer_version(current, tag_name),
+            release_url,
+            asset_download_url: pick_platform_release_asset(assets, std::env::consts::OS),
+            release_notes_preview: summarize_release_notes(body),
+        })
+    })
+    .await
+    .map_err(|e| format!("Update check task failed: {e}"))?
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let safe = validate_external_https_url(&url)?;
+    open_external_link(safe);
+    Ok(())
 }
 
 #[tauri::command]
@@ -968,9 +1137,7 @@ fn open_external_link(url: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn();
+        let _ = std::process::Command::new("explorer").arg(url).spawn();
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -1392,6 +1559,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             send_ai_prompt,
             get_app_status,
+            check_for_updates,
+            open_external_url,
             trigger_emergency_stop,
             send_permission_decision,
             send_pause_state,
@@ -1452,5 +1621,93 @@ mod live_wav_tests {
         let data_sz = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
         assert_eq!(riff_sz, wav.len() - 8);
         assert_eq!(data_sz, 3200);
+    }
+}
+
+#[cfg(test)]
+mod update_checker_tests {
+    use super::{
+        is_newer_version, pick_platform_release_asset, summarize_release_notes,
+        validate_external_https_url,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn is_newer_version_handles_semver_and_prereleases() {
+        assert!(is_newer_version("1.0.0", "v1.0.1"));
+        assert!(!is_newer_version("1.0.0", "v1.0.0"));
+        assert!(!is_newer_version("1.2.0", "v1.1.9"));
+        assert!(is_newer_version("1.0.0", "v2.0.0"));
+        assert!(is_newer_version("1.0.0-beta.1", "v1.0.0"));
+        assert!(!is_newer_version("1.0.0", "v1.0.0-rc.1"));
+        assert!(!is_newer_version("1.0.0", "invalid"));
+    }
+
+    #[test]
+    fn pick_platform_release_asset_selects_installer_per_os() {
+        let assets = vec![
+            json!({
+                "name": "noname-mcp-server-windows-x64.exe",
+                "browser_download_url": "https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/noname-mcp-server-windows-x64.exe"
+            }),
+            json!({
+                "name": "Cluser_1.1.0_x64_en-US.msi",
+                "browser_download_url": "https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/Cluser_1.1.0_x64_en-US.msi"
+            }),
+            json!({
+                "name": "Cluser_1.1.0_x64-setup.exe",
+                "browser_download_url": "https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/Cluser_1.1.0_x64-setup.exe"
+            }),
+            json!({
+                "name": "Cluser_1.1.0_aarch64.dmg",
+                "browser_download_url": "https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/Cluser_1.1.0_aarch64.dmg"
+            }),
+        ];
+        assert_eq!(
+            pick_platform_release_asset(&assets, "windows").as_deref(),
+            Some("https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/Cluser_1.1.0_x64-setup.exe")
+        );
+        assert_eq!(
+            pick_platform_release_asset(&assets, "macos").as_deref(),
+            Some("https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/Cluser_1.1.0_aarch64.dmg")
+        );
+
+        let msi_only = vec![
+            json!({
+                "name": "Cluser_1.1.0_x64-setup.exe",
+                "browser_download_url": "http://insecure.example.com/setup.exe"
+            }),
+            json!({
+                "name": "Cluser_1.1.0_x64_en-US.msi",
+                "browser_download_url": "https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/Cluser_1.1.0_x64_en-US.msi"
+            }),
+        ];
+        assert_eq!(
+            pick_platform_release_asset(&msi_only, "windows").as_deref(),
+            Some("https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/Cluser_1.1.0_x64_en-US.msi")
+        );
+    }
+
+    #[test]
+    fn validate_external_https_url_blocks_unsafe_schemes() {
+        assert!(validate_external_https_url(
+            "https://github.com/touregaming48-prog/Cluser/releases/tag/v1.1.0"
+        )
+        .is_ok());
+        assert!(
+            validate_external_https_url("http://github.com/touregaming48-prog/Cluser").is_err()
+        );
+        assert!(validate_external_https_url("file:///C:/Windows/System32").is_err());
+        assert!(validate_external_https_url("javascript:alert(1)").is_err());
+        assert!(validate_external_https_url("https://example.com/a b").is_err());
+        assert!(validate_external_https_url("https://example.com/\"bad").is_err());
+    }
+
+    #[test]
+    fn summarize_release_notes_handles_multibyte_utf8() {
+        let notes = format!("Mise à jour été 🚀\n\n{}", "éàç ".repeat(100));
+        let summary = summarize_release_notes(&notes);
+        assert!(summary.ends_with('…'));
+        assert!(summary.chars().count() <= 241);
     }
 }
