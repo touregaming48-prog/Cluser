@@ -28,3 +28,4 @@ noname-os-adapter = { path = "../../core/os-adapter" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 noname-protocol = { path = "../../core/protocol" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
