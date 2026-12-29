@@ -37,6 +37,8 @@ struct AppStatus {
     browser_endpoint: String,
     browser_connected: bool,
     emergency_shortcut: String,
+    invoke_shortcut: String,
+    voice_shortcut: String,
 }
 
 const GITHUB_RELEASES_LATEST_API: &str =
@@ -102,6 +104,57 @@ fn validate_external_https_url(url: &str) -> Result<&str, String> {
         return Err("URL contains invalid characters.".to_string());
     }
     Ok(trimmed)
+}
+
+const MAX_UPDATE_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
+
+fn validate_github_download_url(url: &str) -> Result<&str, String> {
+    let safe = validate_external_https_url(url)?;
+    let rest = &safe["https://".len()..];
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const ALLOWED_HOSTS: &[&str] = &[
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    ];
+    if ALLOWED_HOSTS.contains(&host.as_str()) {
+        Ok(safe)
+    } else {
+        Err("Download URL must point to GitHub Releases.".to_string())
+    }
+}
+
+fn sanitize_installer_filename(url: &str, platform: &str) -> String {
+    let fallback = match platform {
+        "windows" => "Cluser-update-setup.exe",
+        "macos" => "Cluser-update.dmg",
+        _ => "Cluser-update.bin",
+    };
+    let clean_path = url.split(['?', '#']).next().unwrap_or("");
+    let raw_name = clean_path.rsplit('/').next().unwrap_or("");
+    let sanitized: String = raw_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    if sanitized.is_empty() || sanitized.contains("..") {
+        return fallback.to_string();
+    }
+    let lower = sanitized.to_ascii_lowercase();
+    let valid_ext = match platform {
+        "windows" => lower.ends_with(".exe") || lower.ends_with(".msi"),
+        "macos" => lower.ends_with(".dmg"),
+        _ => true,
+    };
+    if valid_ext {
+        sanitized
+    } else {
+        fallback.to_string()
+    }
 }
 
 fn pick_platform_release_asset(assets: &[serde_json::Value], platform: &str) -> Option<String> {
@@ -871,6 +924,18 @@ fn get_app_status(state: State<SharedState>) -> AppStatus {
         browser_endpoint: format!("ws://{BROWSER_BRIDGE_ADDR}"),
         browser_connected: state.browser.is_connected(),
         emergency_shortcut: "Ctrl+Alt+Esc".to_string(),
+        invoke_shortcut: if cfg!(target_os = "macos") {
+            "⌘⇧Space"
+        } else {
+            "Ctrl+Shift+Space"
+        }
+        .to_string(),
+        voice_shortcut: if cfg!(target_os = "macos") {
+            "⌥⇧Space"
+        } else {
+            "Ctrl+Alt+Space"
+        }
+        .to_string(),
     }
 }
 
@@ -928,6 +993,84 @@ fn open_external_url(url: String) -> Result<(), String> {
     let safe = validate_external_https_url(&url)?;
     open_external_link(safe);
     Ok(())
+}
+
+#[tauri::command]
+async fn download_and_launch_update(url: String) -> Result<String, String> {
+    let safe_url = validate_github_download_url(&url)?.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Read, Write};
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(120))
+            .build();
+        let response = agent
+            .get(&safe_url)
+            .set("User-Agent", &format!("Cluser/{}", env!("CARGO_PKG_VERSION")))
+            .call()
+            .map_err(|e| format!("Failed to download update: {e}"))?;
+        let final_url = validate_github_download_url(response.get_url())?.to_string();
+
+        let dir = std::env::temp_dir().join("cluser-updates");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create update directory: {e}"))?;
+        let dest_path = dir.join(sanitize_installer_filename(&final_url, std::env::consts::OS));
+
+        let mut reader = response.into_reader();
+        let mut file = std::fs::File::create(&dest_path)
+            .map_err(|e| format!("Failed to create installer file: {e}"))?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut total_bytes: u64 = 0;
+
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("Download interrupted: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(n as u64);
+            if total_bytes > MAX_UPDATE_DOWNLOAD_BYTES {
+                drop(file);
+                let _ = std::fs::remove_file(&dest_path);
+                return Err("Installer exceeds 150 MB safety limit.".to_string());
+            }
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("Failed to write installer: {e}"))?;
+        }
+        file.flush()
+            .map_err(|e| format!("Failed to flush installer: {e}"))?;
+        drop(file);
+
+        if total_bytes < 1024 {
+            let _ = std::fs::remove_file(&dest_path);
+            return Err("Downloaded file is unexpectedly small.".to_string());
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new("explorer")
+                .arg(&dest_path)
+                .spawn()
+                .map_err(|e| format!("Failed to launch installer: {e}"))?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&dest_path)
+                .spawn()
+                .map_err(|e| format!("Failed to open installer: {e}"))?;
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let _ = &dest_path;
+        }
+
+        Ok(dest_path.display().to_string())
+    })
+    .await
+    .map_err(|e| format!("Update download task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1506,15 +1649,34 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let emergency_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Escape);
+    #[cfg(target_os = "macos")]
+    let invoke_shortcut = Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::Space);
+    #[cfg(not(target_os = "macos"))]
+    let invoke_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space);
+
+    #[cfg(target_os = "macos")]
+    let voice_shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space);
+    #[cfg(not(target_os = "macos"))]
+    let voice_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
+
     let start_in_background = std::env::args().any(|a| a == "--background" || a == "--tray");
 
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
-                    if event.state() == ShortcutState::Pressed && shortcut == &emergency_shortcut {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if shortcut == &emergency_shortcut {
                         let state = app.state::<SharedState>();
                         execute_emergency_stop(app, &state, "Raccourci global Ctrl+Alt+Esc");
+                    } else if shortcut == &invoke_shortcut {
+                        show_main_window(app);
+                        let _ = app.emit_to("main", "global-quick-invoke", json!({ "voice": false }));
+                    } else if shortcut == &voice_shortcut {
+                        show_main_window(app);
+                        let _ = app.emit_to("main", "global-quick-invoke", json!({ "voice": true }));
                     }
                 })
                 .build(),
@@ -1533,6 +1695,8 @@ pub fn run() {
             let _ = setup_app_menu(app);
             let _ = setup_system_tray(app);
             let _ = app.global_shortcut().register(emergency_shortcut);
+            let _ = app.global_shortcut().register(invoke_shortcut);
+            let _ = app.global_shortcut().register(voice_shortcut);
 
             // Mode arrière-plan transparent (--background / --tray) :
             // pas de grosse fenêtre au démarrage, mais icône Tray + pont MCP + curseur/HUD prêts.
@@ -1561,6 +1725,7 @@ pub fn run() {
             get_app_status,
             check_for_updates,
             open_external_url,
+            download_and_launch_update,
             trigger_emergency_stop,
             send_permission_decision,
             send_pause_state,
@@ -1709,5 +1874,49 @@ mod update_checker_tests {
         let summary = summarize_release_notes(&notes);
         assert!(summary.ends_with('…'));
         assert!(summary.chars().count() <= 241);
+    }
+
+    #[test]
+    fn validate_github_download_url_allows_only_github_hosts() {
+        use super::validate_github_download_url;
+        assert!(validate_github_download_url(
+            "https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/Cluser_1.1.0_x64-setup.exe"
+        )
+        .is_ok());
+        assert!(validate_github_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/123/Cluser.exe"
+        )
+        .is_ok());
+        assert!(validate_github_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123/Cluser.dmg"
+        )
+        .is_ok());
+        assert!(validate_github_download_url("https://evil.com/Cluser-setup.exe").is_err());
+        assert!(validate_github_download_url("https://github.com.evil.com/setup.exe").is_err());
+        assert!(validate_github_download_url("http://github.com/setup.exe").is_err());
+    }
+
+    #[test]
+    fn sanitize_installer_filename_strips_traversal_and_enforces_extension() {
+        use super::sanitize_installer_filename;
+        assert_eq!(
+            sanitize_installer_filename(
+                "https://github.com/touregaming48-prog/Cluser/releases/download/v1.1.0/Cluser_1.1.0_x64-setup.exe?token=abc",
+                "windows"
+            ),
+            "Cluser_1.1.0_x64-setup.exe"
+        );
+        assert_eq!(
+            sanitize_installer_filename("https://github.com/a/..evil.exe", "windows"),
+            "Cluser-update-setup.exe"
+        );
+        assert_eq!(
+            sanitize_installer_filename("https://github.com/a/notes.txt", "windows"),
+            "Cluser-update-setup.exe"
+        );
+        assert_eq!(
+            sanitize_installer_filename("https://github.com/a/notes.txt", "macos"),
+            "Cluser-update.dmg"
+        );
     }
 }

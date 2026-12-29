@@ -37,6 +37,8 @@ interface AppStatus {
   browser_endpoint: string;
   browser_connected: boolean;
   emergency_shortcut: string;
+  invoke_shortcut?: string;
+  voice_shortcut?: string;
 }
 
 interface UpdateCheckResult {
@@ -419,6 +421,7 @@ let isOffline: boolean = typeof navigator !== "undefined" ? !navigator.onLine : 
 const DISMISSED_UPDATE_KEY = "cluser_dismissed_update_ver";
 let updateInfo: UpdateCheckResult | null = null;
 let updateChecking = false;
+let updateDownloading = false;
 let updateCheckError: string | null = null;
 let dismissedUpdateVersion: string | null = localStorage.getItem(DISMISSED_UPDATE_KEY);
 
@@ -476,6 +479,38 @@ async function openExternalUrl(url: string): Promise<void> {
   }
 }
 
+async function triggerUpdateDownload(): Promise<void> {
+  if (!updateInfo || updateDownloading) return;
+  if (!updateInfo.asset_download_url) {
+    await openExternalUrl(updateInfo.release_url);
+    return;
+  }
+  updateDownloading = true;
+  render();
+  showToast(
+    L(
+      `Téléchargement de Cluser v${updateInfo.latest_version}…`,
+      `Downloading Cluser v${updateInfo.latest_version}…`
+    )
+  );
+  try {
+    await invoke<string>("download_and_launch_update", {
+      url: updateInfo.asset_download_url,
+    });
+    showToast(
+      L(
+        "Installateur téléchargé et lancé !",
+        "Installer downloaded and launched!"
+      )
+    );
+  } catch {
+    await openExternalUrl(updateInfo.asset_download_url || updateInfo.release_url);
+  } finally {
+    updateDownloading = false;
+    render();
+  }
+}
+
 function renderUpdateBanner(): string {
   if (!updateInfo?.update_available || dismissedUpdateVersion === updateInfo.latest_version) {
     return "";
@@ -488,7 +523,9 @@ function renderUpdateBanner(): string {
       </div>
       <div class="update-banner-actions">
         <button id="btn-banner-release-notes" class="text-btn" type="button">${L("Nouveautés", "Release notes")}</button>
-        <button id="btn-banner-download-update" class="btn btn-primary btn-sm" type="button">${L("Télécharger", "Download")}</button>
+        <button id="btn-banner-download-update" class="btn btn-primary btn-sm" type="button" ${updateDownloading ? "disabled" : ""}>${
+          updateDownloading ? L("Téléchargement…", "Downloading…") : L("Télécharger", "Download")
+        }</button>
         <button id="btn-banner-dismiss-update" class="update-banner-dismiss" type="button" title="${L("Masquer", "Dismiss")}" aria-label="${L("Masquer", "Dismiss")}">×</button>
       </div>
     </div>
@@ -1246,6 +1283,14 @@ let runtimeInfo: AppStatus = {
   browser_endpoint: "ws://127.0.0.1:47891",
   browser_connected: false,
   emergency_shortcut: "Ctrl+Alt+Esc",
+  invoke_shortcut:
+    typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent)
+      ? "Ctrl+Shift+Space"
+      : "⌘⇧Space",
+  voice_shortcut:
+    typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent)
+      ? "Ctrl+Alt+Space"
+      : "⌥⇧Space",
 };
 
 const ICONS = {
@@ -2001,7 +2046,7 @@ function renderPromptPage(): string {
                   (tpl) => `
                   <span class="template-chip-wrap">
                     <button class="suggestion-chip" data-suggestion="${escapeHtml(tpl.prompt)}" title="${escapeHtml(tpl.prompt)}">${escapeHtml(tpl.title)}</button>
-                    <button class="tpl-del-btn" data-del-template="${tpl.id}" title="Supprimer ce modèle">×</button>
+                    <button class="tpl-del-btn" data-del-template="${tpl.id}" title="${L("Supprimer ce modèle", "Delete template")}">×</button>
                   </span>`
                 )
                 .join("")}
@@ -2933,12 +2978,12 @@ function renderSettingsGeneralTab(): string {
 
       <div class="toggle-row">
         <div>
-          <div class="toggle-title">Sauvegarde des réglages & templates</div>
-          <div class="toggle-desc">Exporte ou importe ton thème, tes permissions et modèles de prompts (les clés API ne sont jamais exportées).</div>
+          <div class="toggle-title">${L("Sauvegarde des réglages & templates", "Backup settings & templates")}</div>
+          <div class="toggle-desc">${L("Exporte ou importe ton thème, tes permissions et modèles de prompts (les clés API ne sont jamais exportées).", "Export or import your theme, permissions, and prompt templates (API keys are never exported).")}</div>
         </div>
         <div class="actions-bar">
-          <button id="btn-export-settings" class="btn">Exporter JSON</button>
-          <button id="btn-import-settings" class="btn">Importer</button>
+          <button id="btn-export-settings" class="btn">${L("Exporter JSON", "Export JSON")}</button>
+          <button id="btn-import-settings" class="btn">${L("Importer", "Import")}</button>
           <input id="input-import-settings" type="file" accept="application/json" style="display:none;" />
         </div>
       </div>
@@ -2978,12 +3023,26 @@ function renderSettingsGeneralTab(): string {
         <div class="actions-bar">
           ${
             updateInfo?.update_available
-              ? `<button id="btn-settings-download-update" class="btn btn-primary" type="button">${L(`Télécharger v${updateInfo.latest_version}`, `Download v${updateInfo.latest_version}`)}</button>`
+              ? `<button id="btn-settings-download-update" class="btn btn-primary" type="button" ${updateDownloading ? "disabled" : ""}>${
+                  updateDownloading
+                    ? L("Téléchargement…", "Downloading…")
+                    : L(`Télécharger v${updateInfo.latest_version}`, `Download v${updateInfo.latest_version}`)
+                }</button>`
               : ""
           }
           <button id="btn-check-updates" class="btn" type="button" ${updateChecking ? "disabled" : ""}>${
             updateChecking ? L("Vérification…", "Checking…") : L("Vérifier", "Check now")
           }</button>
+        </div>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${L("Raccourcis globaux", "Global shortcuts")}</div>
+          <div class="toggle-desc">${L("Invoque Cluser ou lance la dictée vocale depuis n'importe quelle application.", "Summon Cluser or start voice dictation from any app.")}</div>
+        </div>
+        <div class="actions-bar">
+          <span class="kbd" title="${L("Ouvrir Cluser", "Summon Cluser")}">${escapeHtml(runtimeInfo.invoke_shortcut || "Ctrl+Shift+Space")}</span>
+          <span class="kbd" title="${L("Dictée vocale", "Voice dictation")}">${escapeHtml(runtimeInfo.voice_shortcut || "Ctrl+Alt+Space")}</span>
         </div>
       </div>
       <div class="toggle-row">
@@ -3495,20 +3554,20 @@ function renderExtDetailModal(): string {
             : ""
         }
         <div class="modal-detail ext-recipe-box">
-          <div style="font-size: 11px; color: var(--text-tertiary); margin-bottom: 4px;">Instructions injectées à l'IA (0 token si non déclenchée) :</div>
+          <div style="font-size: 11px; color: var(--text-tertiary); margin-bottom: 4px;">${L("Instructions injectées à l'IA (0 token si non déclenchée) :", "Instructions injected into the AI (0 tokens when inactive):")}</div>
           <div style="white-space: pre-wrap; font-size: 12px; color: var(--text-secondary); line-height: 1.45;">${escapeHtml(ext.recipe)}</div>
         </div>
         <div class="modal-actions">
           ${
             ext.source === "user"
-              ? `<button class="btn btn-danger" data-del-ext="${escapeHtml(ext.id)}" style="margin-right: auto;">Supprimer .md</button>`
+              ? `<button class="btn btn-danger" data-del-ext="${escapeHtml(ext.id)}" style="margin-right: auto;">${L("Supprimer .md", "Delete .md")}</button>`
               : ""
           }
-          <button id="btn-close-ext-detail" class="btn">Fermer</button>
+          <button id="btn-close-ext-detail" class="btn">${L("Fermer", "Close")}</button>
           ${
             enabled
-              ? `<button class="btn btn-danger" data-uninstall-ext="${escapeHtml(ext.id)}">Désinstaller</button>`
-              : `<button class="btn btn-primary" data-install-ext="${escapeHtml(ext.id)}">Installer</button>`
+              ? `<button class="btn btn-danger" data-uninstall-ext="${escapeHtml(ext.id)}">${L("Désinstaller", "Uninstall")}</button>`
+              : `<button class="btn btn-primary" data-install-ext="${escapeHtml(ext.id)}">${L("Installer", "Install")}</button>`
           }
         </div>
       </div>
@@ -3687,16 +3746,24 @@ function renderOnboardingModal(): string {
   `;
 
   if (onboardingStep === 2) {
-    title = "Connecte ton moteur IA";
-    sub = "Cluser a besoin d'une clé API (gratuit via Google AI Studio) ou d'Ollama en local pour exécuter de vraies actions.";
+    title = L("Connecte ton moteur IA", "Connect your AI engine");
+    sub = L(
+      "Cluser a besoin d'une clé API (gratuit via Google AI Studio) ou d'Ollama en local pour exécuter de vraies actions.",
+      "Cluser needs an API key (free via Google AI Studio) or local Ollama to run real actions."
+    );
     body = `
       <div class="modal-detail" style="display:flex; flex-direction:column; gap:10px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-          <strong>Option 1 · Google Gemini (Recommandé)</strong>
-          <span class="${geminiReady ? "badge-ok" : "nav-badge"}">${geminiReady ? "Clé prête ✓" : "Gratuit AI Studio"}</span>
+          <strong>${L("Option 1 · Google Gemini (Recommandé)", "Option 1 · Google Gemini (Recommended)")}</strong>
+          <span class="${geminiReady ? "badge-ok" : "nav-badge"}">${
+            geminiReady ? L("Clé prête ✓", "Key ready ✓") : L("Gratuit AI Studio", "Free AI Studio")
+          }</span>
         </div>
         <div style="font-size:11.5px; color:var(--text-secondary);">
-          Crée une clé gratuite sur <code>aistudio.google.com/apikey</code> puis colle-la ici (stockée uniquement sur ton PC) :
+          ${L(
+            "Crée une clé gratuite sur <code>aistudio.google.com/apikey</code> puis colle-la ici (stockée uniquement sur ton PC) :",
+            "Create a free key at <code>aistudio.google.com/apikey</code> and paste it here (stored locally on your computer):"
+          )}
         </div>
         <input
           id="onb-gemini-key"
@@ -3710,49 +3777,68 @@ function renderOnboardingModal(): string {
         <div style="height:1px; background:var(--border); margin:2px 0;"></div>
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
           <div>
-            <strong>Option 2 · Ollama 100 % Local (0 €)</strong>
-            <div style="font-size:11.5px; color:var(--text-secondary);">Aucune clé requise · <code>ollama pull qwen2.5:7b</code></div>
+            <strong>${L("Option 2 · Ollama 100 % Local (0 €)", "Option 2 · 100% Local Ollama (Free)")}</strong>
+            <div style="font-size:11.5px; color:var(--text-secondary);">${L("Aucune clé requise", "No key required")} · <code>ollama pull qwen2.5:7b</code></div>
           </div>
           <button id="btn-onb-use-ollama" class="btn ${model.provider === "ollama" ? "btn-primary" : ""}">
-            ${model.provider === "ollama" ? "Sélectionné ✓" : "Choisir Ollama"}
+            ${model.provider === "ollama" ? L("Sélectionné ✓", "Selected ✓") : L("Choisir Ollama", "Use Ollama")}
           </button>
         </div>
       </div>
     `;
   } else if (onboardingStep === 3) {
-    title = "Installe l'extension navigateur (10 s)";
-    sub = "Permet à Cluser de lire Wikipédia, YouTube, Amazon et Google en 5 ms sans capture d'écran.";
+    title = L("Installe l'extension navigateur (10 s)", "Install the browser extension (10 s)");
+    sub = L(
+      "Permet à Cluser de lire Wikipédia, YouTube, Amazon et Google en 5 ms sans capture d'écran.",
+      "Lets Cluser read Wikipedia, YouTube, Amazon, and Google in 5 ms without screenshots."
+    );
     body = `
       <div class="modal-detail" style="display:flex; flex-direction:column; gap:12px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
           <strong>Cluser Browser Bridge</strong>
           <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}" style="white-space:nowrap; flex-shrink:0;">${
-            runtimeInfo.browser_connected ? "Connectée · DOM 5 ms ✓" : "Non connectée"
+            runtimeInfo.browser_connected
+              ? L("Connectée · DOM 5 ms ✓", "Connected · 5 ms DOM ✓")
+              : L("Non connectée", "Not connected")
           }</span>
         </div>
         <div class="guide-steps">
           <div class="guide-step">
             <span class="guide-step-num">1</span>
-            <span>Colle <code>chrome://extensions</code> (ou <code>comet://extensions</code>) dans ton navigateur et active <strong>Mode développeur</strong>.</span>
+            <span>${L(
+              "Colle <code>chrome://extensions</code> (ou <code>comet://extensions</code>) dans ton navigateur et active <strong>Mode développeur</strong>.",
+              "Open <code>chrome://extensions</code> (or <code>comet://extensions</code>) in your browser and enable <strong>Developer mode</strong>."
+            )}</span>
           </div>
           <div class="guide-step">
             <span class="guide-step-num">2</span>
-            <span>Clique <strong>Ouvrir le dossier</strong> ci-dessous puis glisse le dossier <code>browser-bridge</code> dans cette page.</span>
+            <span>${L(
+              "Clique <strong>Ouvrir le dossier</strong> ci-dessous puis glisse le dossier <code>browser-bridge</code> dans cette page.",
+              "Click <strong>Open folder</strong> below and drag the <code>browser-bridge</code> folder onto that page."
+            )}</span>
           </div>
           <div class="guide-step">
             <span class="guide-step-num">3</span>
-            <span>Reviens ici : le voyant passe au vert automatiquement !</span>
+            <span>${L(
+              "Reviens ici : le voyant passe au vert automatiquement !",
+              "Come back here: the indicator turns green automatically!"
+            )}</span>
           </div>
         </div>
         <div class="guide-btn-row">
-          <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "1. Copier l'adresse"}</button>
-          <button data-open-ext-folder class="btn btn-primary">2. Ouvrir le dossier</button>
+          <button data-copy-chrome-ext class="btn">${
+            copiedKey === "chrome-ext" ? L("Copié !", "Copied!") : L("1. Copier l'adresse", "1. Copy URL")
+          }</button>
+          <button data-open-ext-folder class="btn btn-primary">${L("2. Ouvrir le dossier", "2. Open folder")}</button>
         </div>
       </div>
     `;
   } else if (onboardingStep === 4) {
-    title = "Sécurité & Prêt à piloter !";
-    sub = "Tu gardes le contrôle total à chaque instant — et tu peux installer Discord, Spotify ou Apple Music dans Extensions.";
+    title = L("Sécurité & Prêt à piloter !", "Safety & Ready to go!");
+    sub = L(
+      "Tu gardes le contrôle total à chaque instant — et tu peux installer Discord, Spotify ou Apple Music dans Extensions.",
+      "You stay in full control at all times — and you can install Discord, Spotify, or Apple Music under Extensions."
+    );
     body = `
       <div class="modal-detail" style="display:flex; flex-direction:column; gap:8px;">
         <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -3768,12 +3854,16 @@ function renderOnboardingModal(): string {
         </div>
         <div style="height:1px; background:var(--border); margin:2px 0;"></div>
         <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
-          <span>Moteur IA · <strong>${escapeHtml(model.name)}</strong></span>
-          <span class="${aiReady ? "badge-ok" : "nav-badge"}">${aiReady ? "Prêt ✓" : "Clé à ajouter"}</span>
+          <span>${L("Moteur IA", "AI Engine")} · <strong>${escapeHtml(model.name)}</strong></span>
+          <span class="${aiReady ? "badge-ok" : "nav-badge"}">${
+            aiReady ? L("Prêt ✓", "Ready ✓") : L("Clé à ajouter", "API key needed")
+          }</span>
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
-          <span>Extension Navigateur</span>
-          <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${runtimeInfo.browser_connected ? "Connectée ✓" : "Optionnelle"}</span>
+          <span>${L("Extension Navigateur", "Browser Extension")}</span>
+          <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${
+            runtimeInfo.browser_connected ? L("Connectée ✓", "Connected ✓") : L("Optionnelle", "Optional")
+          }</span>
         </div>
       </div>
     `;
@@ -4145,8 +4235,7 @@ function bindEvents(): void {
     void runUpdateCheck(true);
   });
   const downloadLatestUpdate = () => {
-    if (!updateInfo) return;
-    void openExternalUrl(updateInfo.asset_download_url || updateInfo.release_url);
+    void triggerUpdateDownload();
   };
   document.querySelector("#btn-settings-download-update")?.addEventListener("click", downloadLatestUpdate);
   document.querySelector("#btn-banner-download-update")?.addEventListener("click", downloadLatestUpdate);
@@ -4923,7 +5012,10 @@ function render(): void {
                 <span class="brand-ver-pill">${escapeHtml(runtimeInfo.app_version || "1.0.0")}</span>
               </div>
             </div>
-            <button class="sidebar-toggle-btn" data-toggle-sidebar title="Masquer la barre latérale (Cmd+B)">
+            <button class="sidebar-toggle-btn" data-toggle-sidebar title="${L(
+              `Masquer la barre latérale (${runtimeInfo.platform === "macos" ? "⌘B" : "Ctrl+B"})`,
+              `Toggle sidebar (${runtimeInfo.platform === "macos" ? "⌘B" : "Ctrl+B"})`
+            )}">
               ${ICONS.sidebarToggle}
             </button>
           </div>
@@ -4954,7 +5046,7 @@ function render(): void {
           </div>
           ${
             conversations.length > 1
-              ? `<input id="input-history-search" class="history-search-input" type="search" value="${escapeHtml(historySearchQuery)}" placeholder="Rechercher..." />`
+              ? `<input id="input-history-search" class="history-search-input" type="search" value="${escapeHtml(historySearchQuery)}" placeholder="${L("Rechercher…", "Search…")}" />`
               : ""
           }
           <div class="history-list">
@@ -4968,14 +5060,14 @@ function render(): void {
                   )
                 : conversations;
               if (filtered.length === 0) {
-                return `<div class="history-empty">${q ? "Aucun résultat" : dict.nav.historyEmpty}</div>`;
+                return `<div class="history-empty">${q ? L("Aucun résultat", "No results") : dict.nav.historyEmpty}</div>`;
               }
               return filtered
                 .map(
                   (conv) => `
                   <button class="history-item ${activeTab === "prompt" && activeConversationId === conv.id ? "active" : ""}" data-open-conv="${conv.id}" title="${escapeHtml(conv.title)}">
                     <span class="history-title">${escapeHtml(conv.title)}</span>
-                    <span class="history-del" data-del-conv="${conv.id}" role="button" aria-label="Supprimer">×</span>
+                    <span class="history-del" data-del-conv="${conv.id}" role="button" aria-label="${L("Supprimer", "Delete")}">×</span>
                   </button>`
                 )
                 .join("");
@@ -5188,6 +5280,20 @@ async function bootstrap(): Promise<void> {
     ),
     safeListen("tray-toggle-sidebar", () => {
       toggleSidebar();
+    }),
+    safeListen<{ voice?: boolean }>("global-quick-invoke", (event) => {
+      activeTab = "prompt";
+      safeRender();
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLTextAreaElement>("#prompt-input")?.focus()
+      );
+      if (event.payload?.voice) {
+        if (voiceState === "recording") {
+          void stopAndTranscribeVoice();
+        } else if (voiceState === "idle" && !sendingPrompt) {
+          void startVoiceRecording();
+        }
+      }
     }),
     safeListen("tray-toggle-pause", () => {
       const nextPaused = agentState !== "paused";
