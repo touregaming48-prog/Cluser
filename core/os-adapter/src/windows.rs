@@ -55,10 +55,10 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SetCursorPos, PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
+    EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, SetCursorPos, PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
 };
 
 /// Nombre maximal de nœuds renvoyés dans un snapshot (garde-fou tokens).
@@ -1096,6 +1096,127 @@ fn collect_lnk_recursive(dir: &std::path::Path, depth: usize, out: &mut Vec<std:
             out.push(path);
         }
     }
+}
+
+fn app_alias_targets(app_name: &str) -> Vec<String> {
+    let q = normalize_shortcut_key(app_name);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut targets: Vec<String> = match q.as_str() {
+        "chrome" | "google chrome" => vec!["google chrome".into(), "chrome".into()],
+        "edge" | "msedge" | "microsoft edge" => vec!["microsoft edge".into(), "edge".into()],
+        "explorer" | "explorateur" | "files" => vec![
+            "explorateur de fichiers".into(),
+            "file explorer".into(),
+            "explorateur".into(),
+            "explorer".into(),
+        ],
+        "vscode" | "vs code" | "visual studio code" | "code" => {
+            vec![
+                "visual studio code".into(),
+                "vs code".into(),
+                "vscode".into(),
+            ]
+        }
+        "word" | "microsoft word" => vec!["microsoft word".into(), "word".into()],
+        "excel" | "microsoft excel" => vec!["microsoft excel".into(), "excel".into()],
+        "powerpoint" | "microsoft powerpoint" => {
+            vec!["microsoft powerpoint".into(), "powerpoint".into()]
+        }
+        "calc" | "calculator" | "calculatrice" => vec!["calculatrice".into(), "calculator".into()],
+        "notepad" | "bloc-notes" | "bloc notes" => vec!["bloc-notes".into(), "notepad".into()],
+        "terminal" | "wt" => vec!["terminal".into(), "windows terminal".into()],
+        "settings" | "parametres" => vec!["parametres".into(), "settings".into()],
+        _ => vec![q],
+    };
+    targets.dedup();
+    targets
+}
+
+fn taskbar_base_label(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some((head, _)) = trimmed.split_once(" - ") {
+        return head.trim();
+    }
+    if let Some((head, _)) = trimmed.split_once(" — ") {
+        return head.trim();
+    }
+    trimmed
+}
+
+/// Retourne `true` si le titre de fenêtre Windows correspond déjà à l'application demandée.
+pub fn window_title_matches_app(window_title: &str, app_name: &str) -> bool {
+    let norm_title = normalize_shortcut_key(window_title);
+    if norm_title.is_empty() {
+        return false;
+    }
+    let targets = app_alias_targets(app_name);
+    if targets.is_empty() {
+        return false;
+    }
+    targets.iter().any(|t| norm_title.contains(t))
+}
+
+/// Trouve la meilleure icône d'application dans les nœuds UIA de la barre des tâches Windows.
+pub(crate) fn match_taskbar_icon_in_nodes(
+    nodes: &[UiNode],
+    app_name: &str,
+) -> Option<(String, Rect)> {
+    let targets = app_alias_targets(app_name);
+    if targets.is_empty() {
+        return None;
+    }
+    let ignored_shell = [
+        "demarrer",
+        "start",
+        "rechercher",
+        "search",
+        "affichage des taches",
+        "task view",
+        "widgets",
+        "copilot",
+        "afficher le bureau",
+        "show desktop",
+        "centre de notifications",
+        "notification center",
+    ];
+
+    let mut ranked: Vec<(u8, usize, String, Rect)> = Vec::new();
+    for node in nodes {
+        if node.bounds.w < 16 || node.bounds.h < 16 || node.name.trim().is_empty() {
+            continue;
+        }
+        if !matches!(
+            node.role,
+            UiRole::Btn | UiRole::Menu | UiRole::Tab | UiRole::Item | UiRole::Other
+        ) {
+            continue;
+        }
+        let base = taskbar_base_label(&node.name);
+        let norm_base = normalize_shortcut_key(base);
+        if norm_base.is_empty() || ignored_shell.iter().any(|s| norm_base == *s) {
+            continue;
+        }
+        for target in &targets {
+            let rank = if norm_base == *target {
+                0
+            } else if norm_base.starts_with(target) {
+                1
+            } else if norm_base.contains(target) {
+                2
+            } else {
+                continue;
+            };
+            ranked.push((rank, norm_base.len(), base.to_string(), node.bounds));
+            break;
+        }
+    }
+    ranked.sort_by_key(|(rank, len, _, _)| (*rank, *len));
+    ranked
+        .into_iter()
+        .next()
+        .map(|(_, _, label, rect)| (label, rect))
 }
 
 fn find_start_menu_shortcut(name: &str) -> Option<std::path::PathBuf> {
@@ -2196,6 +2317,30 @@ impl WindowsAdapter {
         build_ocr_nodes_from_word_boxes(capture_rect.x, capture_rect.y, &raw_lines, MAX_OCR_NODES)
     }
 
+    /// Cherche une icône d'application dans la barre des tâches Windows (`Shell_TrayWnd`) via UIA.
+    pub fn find_taskbar_icon(&mut self, app_name: &str) -> Option<(String, Rect)> {
+        ensure_dpi_aware();
+        let class_utf16: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+        let hwnd = unsafe { FindWindowW(PCWSTR(class_utf16.as_ptr()), PCWSTR::null()) }.ok()?;
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let automation = self.automation().ok()?;
+        let cache_req = self.cache_request().ok()?;
+        unsafe {
+            let root = automation
+                .ElementFromHandleBuildCache(hwnd, &cache_req)
+                .ok()?;
+            let mut walk = Walk {
+                max_depth: 6,
+                nodes: Vec::new(),
+            };
+            walk.visit_children(&root, 1);
+            walk.nodes.truncate(120);
+            match_taskbar_icon_in_nodes(&walk.nodes, app_name)
+        }
+    }
+
     fn snapshot_hwnd(&mut self, hwnd: HWND, max_depth: usize) -> Result<UiSnapshot, String> {
         ensure_dpi_aware();
         let automation = self.automation()?;
@@ -3095,6 +3240,74 @@ mod tests {
             match_start_menu_shortcut_in_list(&list, "nonexistentapp"),
             None
         );
+    }
+
+    #[test]
+    fn match_taskbar_icon_finds_fr_and_en_apps_and_skips_shell_chrome() {
+        let mk = |id: u32, role: UiRole, name: &str, x: i32| UiNode {
+            id,
+            role,
+            name: name.into(),
+            value: None,
+            bounds: Rect {
+                x,
+                y: 1032,
+                w: 44,
+                h: 48,
+            },
+            enabled: true,
+            focused: false,
+        };
+        let nodes = vec![
+            mk(1, UiRole::Btn, "Démarrer", 500),
+            mk(2, UiRole::Btn, "Rechercher", 550),
+            mk(3, UiRole::Btn, "Widgets", 40),
+            mk(
+                4,
+                UiRole::Btn,
+                "Discord - 1 fenêtre en cours d'exécution",
+                650,
+            ),
+            mk(5, UiRole::Btn, "Google Chrome - 2 running windows", 700),
+            mk(6, UiRole::Btn, "Explorateur de fichiers", 750),
+        ];
+
+        assert_eq!(
+            match_taskbar_icon_in_nodes(&nodes, "discord"),
+            Some((
+                "Discord".into(),
+                Rect {
+                    x: 650,
+                    y: 1032,
+                    w: 44,
+                    h: 48,
+                }
+            ))
+        );
+        assert_eq!(
+            match_taskbar_icon_in_nodes(&nodes, "chrome").map(|(l, _)| l),
+            Some("Google Chrome".into())
+        );
+        assert_eq!(
+            match_taskbar_icon_in_nodes(&nodes, "explorer").map(|(l, _)| l),
+            Some("Explorateur de fichiers".into())
+        );
+        assert_eq!(match_taskbar_icon_in_nodes(&nodes, "widgets"), None);
+        assert_eq!(match_taskbar_icon_in_nodes(&nodes, "démarrer"), None);
+    }
+
+    #[test]
+    fn window_title_matches_app_detects_active_foreground_app() {
+        assert!(window_title_matches_app("@MEE6 - Discord", "discord"));
+        assert!(window_title_matches_app(
+            "Alan Turing — Wikipédia - Google Chrome",
+            "chrome"
+        ));
+        assert!(window_title_matches_app(
+            "main.rs - Cluser - Visual Studio Code",
+            "vscode"
+        ));
+        assert!(!window_title_matches_app("Calculatrice", "discord"));
     }
 
     #[test]

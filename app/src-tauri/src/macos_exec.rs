@@ -1219,8 +1219,60 @@ impl DesktopExecutor {
 
     #[cfg(target_os = "windows")]
     fn launch_app(&mut self, app_name: &str) -> Result<String, String> {
-        use noname_os_adapter::OsAdapter;
+        use noname_os_adapter::{MouseButton, OsAdapter};
 
+        // 1) Éviter le toggle-minimize de la barre des tâches si l'app est déjà au premier plan
+        if let Ok(wins) = self.win_adapter.list_windows() {
+            if let Some(fg) = wins.into_iter().find(|w| w.is_foreground) {
+                if noname_os_adapter::windows::window_title_matches_app(&fg.title, app_name) {
+                    let (ax, ay) = self.active_window_anchor(0.50, 0.30, 520.0, 240.0);
+                    self.show_cursor(ax, ay, &format!("Actif · {app_name}"), None);
+                    return Ok(format!(
+                        "Application '{app_name}' déjà active au premier plan."
+                    ));
+                }
+            }
+        }
+
+        // 2) Parité Dock macOS : glisser le curseur 120 fps sur l'icône de la barre des tâches Windows
+        if let Some((tb_label, bounds)) = self.win_adapter.find_taskbar_icon(app_name) {
+            let phys_x = bounds.x as f64 + bounds.w as f64 / 2.0;
+            let phys_y = bounds.y as f64 + bounds.h as f64 / 2.0;
+            let scale = self.overlay_scale_factor();
+            let log_x = phys_x / scale;
+            let log_y = phys_y / scale;
+            let log_bounds = UiRect {
+                x: bounds.x as f64 / scale,
+                y: bounds.y as f64 / scale,
+                w: bounds.w as f64 / scale,
+                h: bounds.h as f64 / scale,
+            };
+            if self.ensure_monitor_allowed(log_x, log_y).is_ok() {
+                self.show_cursor(
+                    log_x,
+                    log_y,
+                    &format!("Taskbar · {tb_label}"),
+                    Some(log_bounds),
+                );
+                thread::sleep(Duration::from_millis(self.glide_wait_ms(340)));
+                if self.is_stopped() {
+                    return Err("Emergency stop".into());
+                }
+                self.pulse_click(log_x, log_y, "left", false);
+                if self
+                    .win_adapter
+                    .click_point(phys_x.round() as i32, phys_y.round() as i32, MouseButton::Left, false)
+                    .is_ok()
+                {
+                    thread::sleep(Duration::from_millis(420));
+                    return Ok(format!(
+                        "Application '{tb_label}' activée depuis la barre des tâches Windows."
+                    ));
+                }
+            }
+        }
+
+        // 3) Fallback : lanceur universel Windows (chemins connus + raccourcis .lnk Menu Démarrer)
         let (ax, ay) = self.active_window_anchor(0.48, 0.30, 520.0, 240.0);
         self.show_cursor(ax, ay, &format!("Ouverture · {app_name}"), None);
         self.win_adapter.launch_app(app_name, &[])?;
@@ -2016,7 +2068,7 @@ if (procs.length === 0) {
             &format!("{verb} · {}", if node.name.is_empty() { &node.role } else { &node.name }),
             if node.id > 0 { Some(log_bounds) } else { None },
         );
-        thread::sleep(Duration::from_millis(340));
+        thread::sleep(Duration::from_millis(self.glide_wait_ms(340)));
         if self.is_stopped() {
             return Err("Arrêt d'urgence".into());
         }
@@ -2186,12 +2238,16 @@ if (procs.length === 0) {
         if keys.is_empty() {
             return Err("Liste keys vide".into());
         }
-        let label = format!("Raccourci · {}", keys.join("+"));
+        let normalized_keys = normalize_windows_hotkey_keys(keys);
+        let label = format!("Raccourci · {}", normalized_keys.join("+"));
         let (ax, ay) = self.active_window_anchor(0.50, 0.26, 480.0, 240.0);
         self.show_cursor(ax, ay, &label, None);
-        self.win_adapter.press_hotkey(keys)?;
+        self.win_adapter.press_hotkey(&normalized_keys)?;
         thread::sleep(Duration::from_millis(120));
-        Ok(format!("Raccourci exécuté sur Windows : {}", keys.join("+")))
+        Ok(format!(
+            "Raccourci exécuté sur Windows : {}",
+            normalized_keys.join("+")
+        ))
     }
 
     fn resolve_viewport_point(&self, raw_x: f64, raw_y: f64) -> (f64, f64) {
@@ -2734,6 +2790,20 @@ fn os_capture_rect_jpeg(rect: &UiRect, max_dim: u32) -> Result<(Vec<u8>, u32, u3
     let out_w = (rect.w * scale).round().max(1.0) as u32;
     let out_h = (rect.h * scale).round().max(1.0) as u32;
     Ok((bytes, out_w, out_h))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_windows_hotkey_keys(keys: &[String]) -> Vec<String> {
+    if keys.len() < 2 {
+        return keys.to_vec();
+    }
+    keys.iter()
+        .map(|k| match k.trim().to_ascii_lowercase().as_str() {
+            "cmd" | "command" => "ctrl".to_string(),
+            "option" => "alt".to_string(),
+            _ => k.clone(),
+        })
+        .collect()
 }
 
 #[cfg(target_os = "windows")]
@@ -3923,6 +3993,26 @@ mod common_tests {
         assert!(is_sensitive_field_label("Credit card number"));
         assert!(is_sensitive_field_label("Code 2FA / OTP"));
         assert!(!is_sensitive_field_label("Rechercher sur Wikipédia"));
+    }
+
+    #[test]
+    fn normalize_windows_hotkey_maps_cmd_to_ctrl_and_preserves_win() {
+        assert_eq!(
+            super::normalize_windows_hotkey_keys(&["command".into(), "k".into()]),
+            vec!["ctrl", "k"]
+        );
+        assert_eq!(
+            super::normalize_windows_hotkey_keys(&["Cmd".into(), "Option".into(), "v".into()]),
+            vec!["ctrl", "alt", "v"]
+        );
+        assert_eq!(
+            super::normalize_windows_hotkey_keys(&["win".into()]),
+            vec!["win"]
+        );
+        assert_eq!(
+            super::normalize_windows_hotkey_keys(&["Win".into(), "Ctrl".into(), "D".into()]),
+            vec!["Win", "Ctrl", "D"]
+        );
     }
 
     #[cfg(target_os = "windows")]
