@@ -198,6 +198,8 @@ pub struct DesktopExecutor {
     last_nodes: Vec<CachedNode>,
     last_tree_from_browser: bool,
     prefer_browser_dom: bool,
+    ui_epoch: u64,
+    nodes_invalidated: bool,
     pending_image: Option<CapturedImage>,
     last_viewport_bounds: Option<UiRect>,
     allowed_monitors: Vec<usize>,
@@ -232,6 +234,8 @@ impl DesktopExecutor {
             last_nodes: Vec::new(),
             last_tree_from_browser: false,
             prefer_browser_dom: true,
+            ui_epoch: 0,
+            nodes_invalidated: false,
             pending_image: None,
             last_viewport_bounds: None,
             allowed_monitors: Vec::new(),
@@ -796,6 +800,7 @@ end run
                 if !is_browser {
                     self.last_tree_from_browser = false;
                 }
+                self.nodes_invalidated = true;
                 self.launch_app(app_name)
             }
             "close_app" => {
@@ -808,6 +813,7 @@ end run
             }
             "open_url" => {
                 self.prefer_browser_dom = true;
+                self.nodes_invalidated = true;
                 let url = args
                     .get("url")
                     .and_then(Value::as_str)
@@ -817,6 +823,7 @@ end run
             }
             "open_search" => {
                 self.prefer_browser_dom = true;
+                self.nodes_invalidated = true;
                 let site = args
                     .get("site")
                     .and_then(Value::as_str)
@@ -831,6 +838,8 @@ end run
             "get_ui_tree" => {
                 let filter = args.get("filter").and_then(Value::as_str);
                 self.get_ui_tree(filter).map(|mut out| {
+                    self.ui_epoch = self.ui_epoch.saturating_add(1);
+                    self.nodes_invalidated = false;
                     if self.last_nodes.len() < 4 {
                         out.push_str(
                             "\n[Tip: sparse UI tree — if this is a new, visual, or complex interface, call inspect_screen(scope=\"window\") to see the actual screen and click/drag accurately using 0.0..1.0 coordinates.]",
@@ -859,6 +868,12 @@ end run
                     .get("double_click")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                if id.is_some() && self.nodes_invalidated && x.is_none() && y.is_none() {
+                    return Err(format!(
+                        "Stale UI snapshot (epoch {}): the active app/page changed since your last read. Call browser_extract() or get_ui_tree() first to refresh element IDs before clicking.",
+                        self.ui_epoch
+                    ));
+                }
                 self.click_element(id, x, y, button, double_click)
             }
             "type_text" => {
@@ -1006,7 +1021,10 @@ end run
                 let desktop_id = args.get("desktop_id").and_then(Value::as_str);
                 self.manage_desktop(action, desktop_id)
             }
-            "manage_window" => self.manage_window(args),
+            "manage_window" => {
+                self.nodes_invalidated = true;
+                self.manage_window(args)
+            }
             "list_files" => {
                 let path = args.get("path").and_then(Value::as_str).unwrap_or("~");
                 let query = args.get("query").and_then(Value::as_str);
@@ -1109,6 +1127,8 @@ end run
 
         self.last_nodes.clear();
         self.last_tree_from_browser = true;
+        self.ui_epoch = self.ui_epoch.saturating_add(1);
+        self.nodes_invalidated = false;
 
         let mut out = format!("EXTRACT[{kind}] \"{title}\" ({url})\n");
         if cookie_banner {

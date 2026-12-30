@@ -55,6 +55,18 @@ interface PlanStepItem {
   status: "pending" | "in_progress" | "done" | "skipped" | "failed" | string;
 }
 
+interface ReplayStepItem {
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+interface SavedMacro {
+  id: string;
+  title: string;
+  steps: ReplayStepItem[];
+  createdAt: number;
+}
+
 interface AiPromptResponse {
   text: string;
   input_tokens: number;
@@ -63,6 +75,7 @@ interface AiPromptResponse {
   api_calls: number;
   traces: Array<{ tool: string; summary: string; tokens: number }>;
   plan?: PlanStepItem[];
+  replay_steps?: ReplayStepItem[];
 }
 
 interface ModelMeta {
@@ -108,6 +121,7 @@ interface ChatMessage {
   outputTokens?: number;
   durationMs?: number;
   plan?: PlanStepItem[];
+  replaySteps?: ReplayStepItem[];
   attachmentNames?: string[];
   isLive?: boolean;
   needsSetup?: boolean;
@@ -750,6 +764,129 @@ let routineDraftTitle = "";
 let routineDraftPrompt = "";
 let routineDraftInterval = 0;
 let routineSchedulerId: number | null = null;
+let cmdPaletteOpen = false;
+let cmdPaletteQuery = "";
+let savedMacros: SavedMacro[] = (() => {
+  try {
+    const raw = localStorage.getItem("cluser_saved_macros_v1");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as SavedMacro[];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+})();
+
+function saveMacrosStore(): void {
+  localStorage.setItem("cluser_saved_macros_v1", JSON.stringify(savedMacros.slice(0, 30)));
+}
+
+async function runSavedMacro(macro: SavedMacro): Promise<void> {
+  if (sendingPrompt || macro.steps.length === 0) return;
+  sendingPrompt = true;
+  activeTab = "prompt";
+  workingStatusText = L(`Replay 0-token : ${macro.title}`, `0-token replay: ${macro.title}`);
+  liveWorkingTraces = [];
+  livePlanSteps = [];
+  const startedAt = performance.now();
+  messages = [
+    ...messages,
+    { id: msgSeq++, role: "user", text: `⚡ ${macro.title}`, timestamp: Date.now() },
+  ];
+  render();
+  try {
+    const log = await invoke<string[]>("replay_macro", {
+      request: {
+        steps: macro.steps,
+        control_mode: controlMode,
+        policies: { ...policies },
+        allowed_monitors: [...allowedMonitors],
+        show_active_border: showActiveBorder,
+      },
+    });
+    const durationMs = Math.max(100, Math.round(performance.now() - startedAt));
+    messages = [
+      ...messages,
+      {
+        id: msgSeq++,
+        role: "assistant",
+        text: `**${L("Macro exécutée en 0 token !", "Macro completed with 0 tokens!")}**\n${log.map((l) => `- ${l}`).join("\n")}`,
+        timestamp: Date.now(),
+        modelLabel: L("Replay local · 0 tok", "Local Replay · 0 tok"),
+        isLive: true,
+        inputTokens: 0,
+        outputTokens: 0,
+        durationMs,
+        traces: macro.steps.map((s) => ({ tool: s.tool, summary: L("Rejoué localement", "Replayed locally"), tokens: 0 })),
+        replaySteps: macro.steps,
+      },
+    ];
+    syncActiveConversation(macro.title);
+  } catch (err) {
+    messages = [
+      ...messages,
+      {
+        id: msgSeq++,
+        role: "assistant",
+        text: String(err),
+        timestamp: Date.now(),
+        modelLabel: L("Replay local · Erreur", "Local Replay · Error"),
+      },
+    ];
+  } finally {
+    sendingPrompt = false;
+    workingStatusText = "";
+    liveWorkingTraces = [];
+    render();
+    const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+    if (thread) thread.scrollTop = thread.scrollHeight;
+  }
+}
+
+function exportConversationMarkdown(): void {
+  if (messages.length === 0) {
+    showToast(L("Aucune conversation à exporter.", "No conversation to export."));
+    return;
+  }
+  const lines: string[] = [
+    `# Cluser Session — ${new Date().toLocaleString()}`,
+    "",
+  ];
+  for (const m of messages) {
+    const who = m.role === "user" ? "User" : m.modelLabel || "Cluser";
+    lines.push(`## ${who} (${formatTime(m.timestamp)})`);
+    lines.push("");
+    lines.push(m.text);
+    if (m.plan && m.plan.length > 0) {
+      lines.push("");
+      lines.push("### Execution Plan");
+      for (const s of m.plan) {
+        const box = s.status === "done" ? "x" : " ";
+        lines.push(`- [${box}] ${s.title} (${s.status})`);
+      }
+    }
+    if (m.traces && m.traces.length > 0) {
+      lines.push("");
+      lines.push("### Actions");
+      for (const tr of m.traces) {
+        lines.push(`- \`${tr.tool}\` (${tr.tokens} tok)${tr.summary ? ` — ${tr.summary}` : ""}`);
+      }
+    }
+    lines.push("");
+    lines.push("---");
+    lines.push("");
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `cluser-session-${Date.now()}.md`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast(L("Conversation exportée en Markdown (.md) !", "Conversation exported as Markdown (.md)!"));
+}
 
 function startRoutineScheduler(): void {
   if (routineSchedulerId !== null) return;
@@ -1792,6 +1929,7 @@ async function executePromptWithModel(
           outputTokens: resp.output_tokens,
           durationMs,
           plan: resp.plan && resp.plan.length > 0 ? resp.plan : livePlanSteps.length > 0 ? [...livePlanSteps] : undefined,
+          replaySteps: resp.replay_steps && resp.replay_steps.length > 0 ? resp.replay_steps : undefined,
         },
       ];
       syncActiveConversation();
@@ -2360,6 +2498,14 @@ function renderPromptPage(): string {
         </div>
         <div class="actions-bar">
           <button
+            id="btn-cmd-palette"
+            class="btn"
+            type="button"
+            title="${L("Palette de commandes rapide", "Quick Command Palette")}"
+          >
+            <span>${runtimeInfo.platform === "macos" ? "⌘K" : "Ctrl+K"}</span>
+          </button>
+          <button
             id="btn-voice-handsfree"
             class="btn ${handsFreeVoiceMode ? "btn-primary" : ""}"
             type="button"
@@ -2372,7 +2518,7 @@ function renderPromptPage(): string {
             <button class="seg-btn ${controlMode === "supervised" ? "active" : ""}" data-mode="supervised">${dict.prompt.supervised}</button>
             <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">${dict.prompt.autonomous}</button>
           </div>
-          ${messages.length > 0 ? `<button id="btn-new-chat" class="text-btn">${dict.prompt.newChat}</button>` : ""}
+          ${messages.length > 0 ? `<button id="btn-export-md" class="text-btn" title="${L("Exporter en Markdown", "Export as Markdown")}">.md</button><button id="btn-new-chat" class="text-btn">${dict.prompt.newChat}</button>` : ""}
         </div>
       </div>
 
@@ -2521,7 +2667,11 @@ function renderPromptPage(): string {
                   ${
                     msg.role === "user"
                       ? `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-pin-prompt="${escapeHtml(msg.text)}">${L("+ Routine", "+ Routine")}</button>`
-                      : `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-copy-msg="${msg.id}" title="${L("Copier la réponse", "Copy response")}">${L("Copier", "Copy")}</button>
+                      : `${
+                          msg.replaySteps && msg.replaySteps.length > 0
+                            ? `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-save-macro="${msg.id}" title="${L("Sauvegarder en macro 0-token rejouable sans IA", "Save as 0-token replay macro")}">⚡ ${L("Macro", "Macro")}</button>`
+                            : ""
+                        }<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-copy-msg="${msg.id}" title="${L("Copier la réponse", "Copy response")}">${L("Copier", "Copy")}</button>
                          <button class="text-btn" style="font-size:10.5px;" data-regen-msg="${msg.id}" title="${L("Régénérer", "Regenerate")}">↻</button>
                          <button class="text-btn" style="font-size:10.5px;" data-speak-msg="${msg.id}" title="${L("Lire à voix haute", "Read aloud")}">${ICONS.volume}</button>`
                   }
@@ -4183,6 +4333,161 @@ function renderTakeoverModal(): string {
   `;
 }
 
+interface PaletteItem {
+  id: string;
+  group: string;
+  label: string;
+  hint: string;
+  run: () => void;
+}
+
+function getPaletteItems(): PaletteItem[] {
+  const items: PaletteItem[] = [
+    {
+      id: "new-chat",
+      group: L("Actions", "Actions"),
+      label: L("Nouveau prompt", "New prompt"),
+      hint: runtimeInfo.platform === "macos" ? "⌘N" : "Ctrl+N",
+      run: () => {
+        activeTab = "prompt";
+        startNewConversation();
+      },
+    },
+    {
+      id: "toggle-voice",
+      group: L("Actions", "Actions"),
+      label: handsFreeVoiceMode
+        ? L("Désactiver le Mode Vocal Q&R", "Disable Hands-Free Voice Q&A")
+        : L("Activer le Mode Vocal Q&R", "Enable Hands-Free Voice Q&A"),
+      hint: "TTS",
+      run: () => {
+        handsFreeVoiceMode = !handsFreeVoiceMode;
+        localStorage.setItem("cluser_handsfree_voice", handsFreeVoiceMode ? "1" : "0");
+        if (!handsFreeVoiceMode) stopSpeaking();
+        render();
+      },
+    },
+    {
+      id: "export-md",
+      group: L("Actions", "Actions"),
+      label: L("Exporter la conversation (.md)", "Export conversation (.md)"),
+      hint: "Markdown",
+      run: exportConversationMarkdown,
+    },
+    {
+      id: "toggle-theme",
+      group: L("Actions", "Actions"),
+      label: L("Basculer thème clair / sombre", "Toggle light / dark theme"),
+      hint: "UI",
+      run: () => {
+        setDisplayMode(resolveEffectiveMode(visualTheme.displayMode) === "dark" ? "light" : "dark");
+        render();
+      },
+    },
+    {
+      id: "nav-extensions",
+      group: L("Navigation", "Navigation"),
+      label: L("Ouvrir Extensions", "Open Extensions"),
+      hint: "Tab",
+      run: () => { activeTab = "extensions"; render(); },
+    },
+    {
+      id: "nav-settings",
+      group: L("Navigation", "Navigation"),
+      label: L("Ouvrir Paramètres", "Open Settings"),
+      hint: "⌘,",
+      run: () => { activeTab = "settings"; settingsSubTab = "general"; render(); },
+    },
+    {
+      id: "nav-permissions",
+      group: L("Navigation", "Navigation"),
+      label: L("Permissions & Écrans", "Permissions & Displays"),
+      hint: "Security",
+      run: () => { activeTab = "settings"; settingsSubTab = "permissions"; render(); },
+    },
+    {
+      id: "nav-desktop",
+      group: L("Navigation", "Navigation"),
+      label: L("Ouvrir Bureau IA", "Open AI Desktop"),
+      hint: "HUD",
+      run: () => { activeTab = "desktop"; render(); },
+    },
+  ];
+
+  for (const macro of savedMacros) {
+    items.push({
+      id: `macro-${macro.id}`,
+      group: L("Macros 0-token ⚡", "0-Token Macros ⚡"),
+      label: macro.title,
+      hint: `${macro.steps.length} step(s) · 0 tok`,
+      run: () => { void runSavedMacro(macro); },
+    });
+  }
+
+  for (const tpl of promptTemplates) {
+    items.push({
+      id: `routine-${tpl.id}`,
+      group: L("Routines 1-clic", "1-Click Routines"),
+      label: tpl.title,
+      hint: "Run",
+      run: () => { activeTab = "prompt"; render(); submitPrompt(tpl.prompt); },
+    });
+  }
+
+  for (const m of MODELS) {
+    items.push({
+      id: `model-${m.id}`,
+      group: L("Changer de modèle", "Switch Model"),
+      label: `${m.name} (${m.providerLabel})`,
+      hint: m.id === selectedModelId ? "✓" : "",
+      run: () => { selectedModelId = m.id; render(); },
+    });
+  }
+
+  return items;
+}
+
+function renderCommandPalette(): string {
+  if (!cmdPaletteOpen) return "";
+  const q = cmdPaletteQuery.trim().toLowerCase();
+  const filtered = getPaletteItems().filter((it) =>
+    !q || it.label.toLowerCase().includes(q) || it.group.toLowerCase().includes(q)
+  );
+  return `
+    <div class="modal-backdrop cmdk-backdrop" id="cmdk-backdrop">
+      <div class="modal-sheet cmdk-sheet">
+        <input
+          id="cmdk-input"
+          class="cmdk-input"
+          type="text"
+          value="${escapeHtml(cmdPaletteQuery)}"
+          placeholder="${escapeHtml(L("Rechercher une commande, macro 0-token, routine ou modèle…", "Search command, 0-token macro, routine, or model…"))}"
+          autocomplete="off"
+        />
+        <div class="cmdk-list">
+          ${
+            filtered.length === 0
+              ? `<div class="cmdk-empty">${L("Aucun résultat", "No matches")}</div>`
+              : filtered
+                  .slice(0, 18)
+                  .map(
+                    (it) => `
+                  <button class="cmdk-item" type="button" data-cmdk-id="${escapeHtml(it.id)}">
+                    <span class="cmdk-item-left">
+                      <span class="cmdk-group">${escapeHtml(it.group)}</span>
+                      <span class="cmdk-label">${escapeHtml(it.label)}</span>
+                    </span>
+                    ${it.hint ? `<span class="cmdk-hint">${escapeHtml(it.hint)}</span>` : ""}
+                  </button>`
+                  )
+                  .join("")
+          }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderPermissionModal(): string {
   if (!pendingPermission) return "";
   const dict = t();
@@ -5490,6 +5795,75 @@ function bindEvents(): void {
     });
   });
 
+  document.querySelector("#btn-cmd-palette")?.addEventListener("click", () => {
+    cmdPaletteOpen = true;
+    cmdPaletteQuery = "";
+    render();
+    requestAnimationFrame(() => document.querySelector<HTMLInputElement>("#cmdk-input")?.focus());
+  });
+  document.querySelector("#btn-export-md")?.addEventListener("click", exportConversationMarkdown);
+  document.querySelectorAll<HTMLButtonElement>("[data-save-macro]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.saveMacro);
+      const idx = messages.findIndex((m) => m.id === id);
+      const msg = idx >= 0 ? messages[idx] : undefined;
+      if (!msg?.replaySteps || msg.replaySteps.length === 0) return;
+      let label = "Macro Cluser";
+      for (let i = idx - 1; i >= 0; i--) {
+        if (messages[i].role === "user") {
+          const raw = messages[i].text.trim();
+          label = raw.length > 34 ? `${raw.slice(0, 33)}…` : raw;
+          break;
+        }
+      }
+      savedMacros = [
+        { id: `m-${Date.now()}`, title: label, steps: msg.replaySteps, createdAt: Date.now() },
+        ...savedMacros,
+      ].slice(0, 30);
+      saveMacrosStore();
+      showToast(L("Macro 0-token enregistrée ! Lance-la via ⌘K.", "0-token macro saved! Run anytime via ⌘K."));
+      render();
+    });
+  });
+
+  // Command Palette (Cmd+K / Ctrl+K)
+  document.querySelector("#cmdk-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      cmdPaletteOpen = false;
+      render();
+    }
+  });
+  const cmdkInp = document.querySelector<HTMLInputElement>("#cmdk-input");
+  cmdkInp?.addEventListener("input", () => {
+    const pos = cmdkInp.selectionStart ?? cmdkInp.value.length;
+    cmdPaletteQuery = cmdkInp.value;
+    render();
+    const next = document.querySelector<HTMLInputElement>("#cmdk-input");
+    if (next) {
+      next.focus();
+      next.setSelectionRange(pos, pos);
+    }
+  });
+  cmdkInp?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      cmdPaletteOpen = false;
+      render();
+    } else if (e.key === "Enter") {
+      const first = document.querySelector<HTMLButtonElement>(".cmdk-item");
+      first?.click();
+    }
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-cmdk-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.cmdkId;
+      const item = getPaletteItems().find((it) => it.id === id);
+      cmdPaletteOpen = false;
+      cmdPaletteQuery = "";
+      render();
+      item?.run();
+    });
+  });
+
   document.querySelectorAll<HTMLButtonElement>("[data-copy-msg]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = Number(btn.dataset.copyMsg);
@@ -5809,6 +6183,7 @@ function render(): void {
       </main>
     </div>
     ${renderWebExtOfferModal()}
+    ${renderCommandPalette()}
     ${renderTakeoverModal()}
     ${renderPermissionModal()}
     ${renderOnboardingModal()}
@@ -5821,6 +6196,12 @@ function render(): void {
 }
 
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && cmdPaletteOpen) {
+    e.preventDefault();
+    cmdPaletteOpen = false;
+    render();
+    return;
+  }
   if (e.key === "Escape" && voiceState === "recording") {
     e.preventDefault();
     void cancelVoiceRecording();
@@ -5828,6 +6209,16 @@ window.addEventListener("keydown", (e) => {
   }
   if (!(e.metaKey || e.ctrlKey)) return;
   const k = e.key.toLowerCase();
+  if (k === "k" && !e.shiftKey) {
+    e.preventDefault();
+    cmdPaletteOpen = !cmdPaletteOpen;
+    cmdPaletteQuery = "";
+    render();
+    if (cmdPaletteOpen) {
+      requestAnimationFrame(() => document.querySelector<HTMLInputElement>("#cmdk-input")?.focus());
+    }
+    return;
+  }
   if (k === "v" && e.shiftKey) {
     e.preventDefault();
     if (voiceState === "recording") {
