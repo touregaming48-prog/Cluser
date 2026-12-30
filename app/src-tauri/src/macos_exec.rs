@@ -415,6 +415,23 @@ fn compute_window_layout_rect(
     Some(UiRect { x, y, w, h })
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn parse_win_hwnd_id(id: &str) -> Option<isize> {
+    let trimmed = id.trim().to_ascii_lowercase();
+    let hex = trimmed
+        .strip_prefix("hwnd-")
+        .or_else(|| trimmed.strip_prefix("0x"))?;
+    if hex.is_empty() {
+        return None;
+    }
+    let val = usize::from_str_radix(hex, 16).ok()?;
+    if val == 0 {
+        None
+    } else {
+        Some(val as isize)
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn target_matches_frontmost(front: &str, target: &str) -> bool {
     let f = front.trim().to_lowercase();
@@ -2424,13 +2441,39 @@ end tell
     }
 
     #[cfg(target_os = "windows")]
+    fn resolve_windows_target_window(
+        &mut self,
+        title_hint: Option<&str>,
+    ) -> Option<(isize, UiRect)> {
+        use noname_os_adapter::OsAdapter;
+        let wins = self.win_adapter.list_windows().ok()?;
+        let found = if let Some(hint) = title_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            wins.into_iter().find(|w| {
+                noname_os_adapter::windows::window_title_matches_app(&w.title, hint)
+            })
+        } else {
+            wins.into_iter().find(|w| w.is_foreground)
+        }?;
+        let hwnd = parse_win_hwnd_id(&found.id)?;
+        let rect = UiRect {
+            x: found.bounds.x as f64,
+            y: found.bounds.y as f64,
+            w: found.bounds.w as f64,
+            h: found.bounds.h as f64,
+        };
+        Some((hwnd, rect))
+    }
+
+    #[cfg(target_os = "windows")]
     fn set_windows_window_bounds(
         &self,
         title_hint: Option<&str>,
+        hwnd_override: Option<isize>,
         rect: &UiRect,
         position_only: bool,
     ) -> Result<WindowBoundsOutcome, String> {
         let hint = title_hint.unwrap_or("");
+        let hwnd_str = hwnd_override.unwrap_or(0).to_string();
         let x = rect.x.round() as i32;
         let y = rect.y.round() as i32;
         let w = rect.w.round().max(320.0) as i32;
@@ -2441,6 +2484,7 @@ using System;
 using System.Runtime.InteropServices;
 public class CluserWin {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
@@ -2450,9 +2494,13 @@ public class CluserWin {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 }
 "@
+[CluserWin]::SetProcessDPIAware() | Out-Null
 $target = [IntPtr]::Zero
+if ($env:CLUSER_HWND -and $env:CLUSER_HWND -ne "0") {
+  try { $target = [IntPtr][Int64]$env:CLUSER_HWND } catch {}
+}
 $hint = $env:CLUSER_WIN_HINT
-if ($hint -and $hint.Length -gt 0) {
+if ($target -eq [IntPtr]::Zero -and $hint -and $hint.Length -gt 0) {
   $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*$hint*" -or $_.MainWindowTitle -like "*$hint*") } | Select-Object -First 1
   if ($p) { $target = $p.MainWindowHandle }
 }
@@ -2477,6 +2525,7 @@ if (-not $canResize) {
 "#;
         let out = silent_windows_command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .env("CLUSER_HWND", hwnd_str)
             .env("CLUSER_WIN_HINT", hint)
             .env("CLUSER_X", x.to_string())
             .env("CLUSER_Y", y.to_string())
@@ -2537,10 +2586,18 @@ if (-not $canResize) {
         }
         if action == "minimize" {
             let hint = app_name.unwrap_or("");
+            let hwnd_str = self
+                .resolve_windows_target_window(app_name)
+                .map(|(h, _)| h)
+                .unwrap_or(0)
+                .to_string();
             let ps = r#"
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class CW { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); }'
 $h = [IntPtr]::Zero
-if ($env:CLUSER_WIN_HINT) {
+if ($env:CLUSER_HWND -and $env:CLUSER_HWND -ne "0") {
+  try { $h = [IntPtr][Int64]$env:CLUSER_HWND } catch {}
+}
+if ($h -eq [IntPtr]::Zero -and $env:CLUSER_WIN_HINT) {
   $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*$($env:CLUSER_WIN_HINT)*" -or $_.MainWindowTitle -like "*$($env:CLUSER_WIN_HINT)*") } | Select-Object -First 1
   if ($p) { $h = $p.MainWindowHandle }
 }
@@ -2549,6 +2606,7 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
 "#;
             let _ = silent_windows_command("powershell")
                 .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+                .env("CLUSER_HWND", hwnd_str)
                 .env("CLUSER_WIN_HINT", hint)
                 .output();
             return Ok(format!("Fenêtre réduite ({hint})."));
@@ -2575,27 +2633,77 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
         let px_y = mon.y as f64 * scale;
         let px_w = mon.width as f64 * scale;
         let px_h = mon.height as f64 * scale;
+        let screen_rect = UiRect {
+            x: px_x,
+            y: px_y,
+            w: px_w,
+            h: px_h,
+        };
 
         if action == "side_by_side" {
             let left_app = app_name.ok_or_else(|| "Paramètre manquant : app".to_string())?;
             let right_app = second_app.ok_or_else(|| "Paramètre manquant : second_app".to_string())?;
-            let left_rect = compute_window_layout_rect(px_x, px_y, px_w, px_h, "left", 0.0, 48.0 * scale)
+            let mut left_rect = compute_window_layout_rect(px_x, px_y, px_w, px_h, "left", 0.0, 48.0 * scale)
                 .ok_or_else(|| "Layout left invalide".to_string())?;
-            let right_rect = compute_window_layout_rect(px_x, px_y, px_w, px_h, "right", 0.0, 48.0 * scale)
+            let mut right_rect = compute_window_layout_rect(px_x, px_y, px_w, px_h, "right", 0.0, 48.0 * scale)
                 .ok_or_else(|| "Layout right invalide".to_string())?;
             let left_pos_only = classify_app_window_placement(left_app) == WindowPlacementPolicy::FixedUtility;
             let right_pos_only = classify_app_window_placement(right_app) == WindowPlacementPolicy::FixedUtility;
             let mut notes = Vec::new();
+
             let _ = self.launch_app(left_app);
-            thread::sleep(Duration::from_millis(320));
-            let lo = self.set_windows_window_bounds(Some(left_app), &left_rect, left_pos_only)?;
+            thread::sleep(Duration::from_millis(380));
+            let left_resolved = self.resolve_windows_target_window(Some(left_app));
+            let left_hwnd = left_resolved.as_ref().map(|(h, _)| *h);
+            if left_pos_only {
+                let nat_size = left_resolved
+                    .as_ref()
+                    .map(|(_, r)| (r.w.max(280.0), r.h.max(320.0)))
+                    .unwrap_or((360.0 * scale, 520.0 * scale));
+                let (px, py) = compute_natural_anchor_position(&screen_rect, nat_size, "left", 0.0, 48.0 * scale);
+                left_rect = UiRect { x: px, y: py, w: nat_size.0, h: nat_size.1 };
+            }
+            self.show_cursor(
+                (left_rect.x + left_rect.w / 2.0) / scale,
+                (left_rect.y + 24.0 * scale) / scale,
+                &format!("Fenêtre · {left_app} → gauche"),
+                Some(UiRect {
+                    x: left_rect.x / scale,
+                    y: left_rect.y / scale,
+                    w: left_rect.w / scale,
+                    h: left_rect.h / scale,
+                }),
+            );
+            let lo = self.set_windows_window_bounds(Some(left_app), left_hwnd, &left_rect, left_pos_only)?;
             let ln = format_bounds_outcome_note(lo, left_rect.w, left_rect.h);
             if !ln.is_empty() {
                 notes.push(format!("'{left_app}'{ln}"));
             }
+
             let _ = self.launch_app(right_app);
-            thread::sleep(Duration::from_millis(320));
-            let ro = self.set_windows_window_bounds(Some(right_app), &right_rect, right_pos_only)?;
+            thread::sleep(Duration::from_millis(380));
+            let right_resolved = self.resolve_windows_target_window(Some(right_app));
+            let right_hwnd = right_resolved.as_ref().map(|(h, _)| *h);
+            if right_pos_only {
+                let nat_size = right_resolved
+                    .as_ref()
+                    .map(|(_, r)| (r.w.max(280.0), r.h.max(320.0)))
+                    .unwrap_or((360.0 * scale, 520.0 * scale));
+                let (px, py) = compute_natural_anchor_position(&screen_rect, nat_size, "right", 0.0, 48.0 * scale);
+                right_rect = UiRect { x: px, y: py, w: nat_size.0, h: nat_size.1 };
+            }
+            self.show_cursor(
+                (right_rect.x + right_rect.w / 2.0) / scale,
+                (right_rect.y + 24.0 * scale) / scale,
+                &format!("Fenêtre · {right_app} → droite"),
+                Some(UiRect {
+                    x: right_rect.x / scale,
+                    y: right_rect.y / scale,
+                    w: right_rect.w / scale,
+                    h: right_rect.h / scale,
+                }),
+            );
+            let ro = self.set_windows_window_bounds(Some(right_app), right_hwnd, &right_rect, right_pos_only)?;
             let rn = format_bounds_outcome_note(ro, right_rect.w, right_rect.h);
             if !rn.is_empty() {
                 notes.push(format!("'{right_app}'{rn}"));
@@ -2616,8 +2724,10 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
             .ok_or_else(|| format!("Action manage_window inconnue : '{action}'"))?;
         if let Some(target) = app_name {
             let _ = self.launch_app(target);
-            thread::sleep(Duration::from_millis(240));
+            thread::sleep(Duration::from_millis(320));
         }
+        let resolved = self.resolve_windows_target_window(app_name);
+        let hwnd_override = resolved.as_ref().map(|(h, _)| *h);
         let policy = app_name
             .map(classify_app_window_placement)
             .unwrap_or(WindowPlacementPolicy::Tileable);
@@ -2625,13 +2735,32 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
         let should_upgrade_large = policy == WindowPlacementPolicy::PreferLarge
             && is_quarter_window_layout(layout_key)
             && (rect.w < 780.0 * scale || rect.h < 500.0 * scale);
-        let effective_rect = if should_upgrade_large {
+        let effective_rect = if pos_only {
+            let nat_size = resolved
+                .as_ref()
+                .map(|(_, r)| (r.w.max(280.0), r.h.max(320.0)))
+                .unwrap_or((360.0 * scale, 520.0 * scale));
+            let (px, py) = compute_natural_anchor_position(&screen_rect, nat_size, layout_key, 0.0, 48.0 * scale);
+            UiRect { x: px, y: py, w: nat_size.0, h: nat_size.1 }
+        } else if should_upgrade_large {
             compute_window_layout_rect(px_x, px_y, px_w, px_h, "maximize", 0.0, 48.0 * scale)
                 .unwrap_or(rect)
         } else {
             rect
         };
-        let outcome = self.set_windows_window_bounds(app_name, &effective_rect, pos_only)?;
+        let label_app = app_name.unwrap_or("fenêtre");
+        self.show_cursor(
+            (effective_rect.x + effective_rect.w / 2.0) / scale,
+            (effective_rect.y + 24.0 * scale) / scale,
+            &format!("Fenêtre · {label_app} → {action}"),
+            Some(UiRect {
+                x: effective_rect.x / scale,
+                y: effective_rect.y / scale,
+                w: effective_rect.w / scale,
+                h: effective_rect.h / scale,
+            }),
+        );
+        let outcome = self.set_windows_window_bounds(app_name, hwnd_override, &effective_rect, pos_only)?;
         let note = format_bounds_outcome_note(outcome, effective_rect.w, effective_rect.h);
         Ok(format!(
             "Fenêtre placée ({action}) sur Écran {} ({:.0}×{:.0} px){note}.",
@@ -5723,6 +5852,14 @@ mod common_tests {
         assert!(format_bounds_outcome_note(WindowBoundsOutcome::Resized, 960.0, 1046.0).is_empty());
         assert!(format_bounds_outcome_note(WindowBoundsOutcome::PositionOnly, 960.0, 1046.0).contains("non redimensionnable"));
         assert!(format_bounds_outcome_note(WindowBoundsOutcome::Clamped { actual_w: 940, actual_h: 600 }, 735.0, 464.0).contains("940×600"));
+    }
+
+    #[test]
+    fn parse_win_hwnd_id_validates_hex_handles() {
+        assert_eq!(super::parse_win_hwnd_id("hwnd-1a2b"), Some(0x1a2b));
+        assert_eq!(super::parse_win_hwnd_id("0xFF"), Some(0xff));
+        assert_eq!(super::parse_win_hwnd_id("hwnd-0"), None);
+        assert_eq!(super::parse_win_hwnd_id("invalid"), None);
     }
 
     #[test]

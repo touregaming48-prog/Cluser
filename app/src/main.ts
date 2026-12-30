@@ -4395,7 +4395,7 @@ function getPaletteItems(): PaletteItem[] {
       id: "nav-settings",
       group: L("Navigation", "Navigation"),
       label: L("Ouvrir Paramètres", "Open Settings"),
-      hint: "⌘,",
+      hint: runtimeInfo.platform === "macos" ? "⌘," : "Ctrl+,",
       run: () => { activeTab = "settings"; settingsSubTab = "general"; render(); },
     },
     {
@@ -5821,7 +5821,8 @@ function bindEvents(): void {
         ...savedMacros,
       ].slice(0, 30);
       saveMacrosStore();
-      showToast(L("Macro 0-token enregistrée ! Lance-la via ⌘K.", "0-token macro saved! Run anytime via ⌘K."));
+      const paletteKey = runtimeInfo.platform === "macos" ? "⌘K" : "Ctrl+K";
+      showToast(L(`Macro 0-token enregistrée ! Lance-la via ${paletteKey}.`, `0-token macro saved! Run anytime via ${paletteKey}.`));
       render();
     });
   });
