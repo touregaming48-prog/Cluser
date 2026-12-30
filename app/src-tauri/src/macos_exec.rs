@@ -124,6 +124,26 @@ pub struct CachedNode {
     pub bounds: UiRect,
 }
 
+fn target_matches_frontmost(front: &str, target: &str) -> bool {
+    let f = front.trim().to_lowercase();
+    let t = target.trim().to_lowercase();
+    if f.is_empty() || t.is_empty() {
+        return false;
+    }
+    if f == t || f.contains(&t) || t.contains(&f) {
+        return true;
+    }
+    let aliases: &[(&str, &str)] = &[
+        ("microsoft word", "word"),
+        ("apple music", "music"),
+        ("google chrome", "chrome"),
+        ("visual studio code", "code"),
+    ];
+    aliases.iter().any(|(a, b)| {
+        (f.contains(a) && t.contains(b)) || (f.contains(b) && t.contains(a))
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct CapturedImage {
     pub mime_type: String,
@@ -147,6 +167,10 @@ pub struct DesktopExecutor {
     allowed_monitors: Vec<usize>,
     show_active_border: bool,
     cursor_speed: f64,
+    #[cfg(target_os = "macos")]
+    target_app_name: Option<String>,
+    #[cfg(target_os = "macos")]
+    target_app_pid: Option<i32>,
     #[cfg(target_os = "windows")]
     win_adapter: noname_os_adapter::windows::WindowsAdapter,
     #[cfg(target_os = "windows")]
@@ -177,6 +201,10 @@ impl DesktopExecutor {
             allowed_monitors: Vec::new(),
             show_active_border: true,
             cursor_speed: 1.0,
+            #[cfg(target_os = "macos")]
+            target_app_name: None,
+            #[cfg(target_os = "macos")]
+            target_app_pid: None,
             #[cfg(target_os = "windows")]
             win_adapter: noname_os_adapter::windows::WindowsAdapter::default(),
             #[cfg(target_os = "windows")]
@@ -198,6 +226,141 @@ impl DesktopExecutor {
 
     fn glide_wait_ms(&self, base_ms: u64) -> u64 {
         ((base_ms as f64) / self.cursor_speed).round().clamp(140.0, 1550.0) as u64
+    }
+
+    fn set_target_app(&mut self, name: Option<String>) {
+        #[cfg(target_os = "macos")]
+        {
+            self.target_app_pid = name.as_deref().and_then(Self::resolve_macos_app_pid);
+            self.target_app_name = name;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = name;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn frontmost_app_name() -> Option<String> {
+        use std::process::Command;
+        let out = Command::new("osascript")
+            .args([
+                "-e",
+                "try\ntell application \"System Events\" to get name of first application process whose frontmost is true\non error\nreturn \"\"\nend try",
+            ])
+            .output()
+            .ok()?;
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if name.is_empty() { None } else { Some(name) }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn resolve_macos_app_pid(app_name: &str) -> Option<i32> {
+        use std::process::Command;
+        let safe = app_name.replace('"', "\\\"");
+        let script = format!(
+            "try\ntell application \"System Events\" to get unix id of first application process whose name is \"{safe}\"\non error\nreturn \"\"\nend try"
+        );
+        let out = Command::new("osascript").args(["-e", &script]).output().ok()?;
+        let pid = String::from_utf8_lossy(&out.stdout).trim().parse::<i32>().ok()?;
+        if pid > 0 { Some(pid) } else { None }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn activate_macos_app(app_name: &str) {
+        use std::process::Command;
+        let safe = app_name.replace('"', "\\\"");
+        let _ = Command::new("osascript")
+            .args(["-e", &format!("tell application \"{safe}\" to activate")])
+            .output();
+    }
+
+    /// Reclaims focus briefly on `target_app_name` ONLY if the user clicked into another app
+    /// while Cluser is working. Returns `Some(previous_user_app)` so the caller can immediately
+    /// restore the user's app right after the atomic shortcut/paste/type completes.
+    #[cfg(target_os = "macos")]
+    fn acquire_target_focus_guard(&mut self) -> Option<String> {
+        let target = self.target_app_name.clone()?;
+        let front = Self::frontmost_app_name()?;
+        if target_matches_frontmost(&front, &target) {
+            if self.target_app_pid.is_none() {
+                self.target_app_pid = Self::resolve_macos_app_pid(&target);
+            }
+            return None;
+        }
+        Self::activate_macos_app(&target);
+        thread::sleep(Duration::from_millis(120));
+        self.target_app_pid = Self::resolve_macos_app_pid(&target);
+        Some(front)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn restore_user_focus(prev_user_app: Option<String>) {
+        if let Some(prev) = prev_user_app {
+            let trimmed = prev.trim();
+            if !trimmed.is_empty() {
+                thread::sleep(Duration::from_millis(90));
+                Self::activate_macos_app(trimmed);
+            }
+        }
+    }
+
+    /// Zero-focus-theft background text insertion for Microsoft Word & TextEdit on macOS.
+    /// Inserts directly into the open document via AppleScript without touching the user's
+    /// active app, keyboard focus, or physical mouse cursor!
+    #[cfg(target_os = "macos")]
+    fn try_background_type_macos(&self, text: &str, submit: bool) -> bool {
+        use std::process::Command;
+        let Some(target) = self.target_app_name.as_deref() else {
+            return false;
+        };
+        let lower = target.to_lowercase();
+        let mut payload = text.replace("\r\n", "\n");
+        if submit {
+            payload.push('\n');
+        }
+
+        if lower.contains("word") {
+            let word_text = payload.replace('\n', "\r");
+            let script = r#"
+on run argv
+    set txt to item 1 of argv
+    tell application "Microsoft Word"
+        if (count of documents) is 0 then
+            make new document
+        end if
+        set endPos to (end of content of text object of active document) - 1
+        if endPos < 0 then set endPos to 0
+        set rng to create range active document start endPos end endPos
+        insert text txt at rng
+    end tell
+end run
+"#;
+            let out = Command::new("osascript")
+                .args(["-e", script, &word_text])
+                .output();
+            return out.is_ok_and(|o| o.status.success());
+        }
+
+        if lower == "textedit" {
+            let script = r#"
+on run argv
+    set txt to item 1 of argv
+    tell application "TextEdit"
+        if (count of documents) is 0 then
+            make new document
+        end if
+        set text of document 1 to (text of document 1 & txt)
+    end tell
+end run
+"#;
+            let out = Command::new("osascript")
+                .args(["-e", script, &payload])
+                .output();
+            return out.is_ok_and(|o| o.status.success());
+        }
+
+        false
     }
 
     fn ensure_monitor_allowed(&self, gx: f64, gy: f64) -> Result<(), String> {
@@ -1130,6 +1293,7 @@ impl DesktopExecutor {
         }
 
         thread::sleep(Duration::from_millis(260));
+        self.set_target_app(Some(normalized.to_string()));
         let (ax, ay) = self.active_window_anchor(0.48, 0.30, 520.0, 240.0);
         self.show_cursor(ax, ay, &format!("Ouvert · {normalized}"), None);
         if clicked_dock {
@@ -1163,6 +1327,14 @@ impl DesktopExecutor {
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
             return Err(format!("Échec fermeture '{normalized}' : {err}"));
+        }
+
+        if self
+            .target_app_name
+            .as_deref()
+            .is_some_and(|t| target_matches_frontmost(t, normalized))
+        {
+            self.set_target_app(None);
         }
 
         thread::sleep(Duration::from_millis(220));
@@ -1428,6 +1600,7 @@ impl DesktopExecutor {
 
         // Niveau 1 (cross-platform) : si l'extension Browser Bridge est connectée et aucun navigateur
         // différent n'est forcé, on navigue dans le MÊME onglet actif (0 onglet dupliqué).
+        self.set_target_app(None);
         if self.browser.is_connected() && browser.is_none() {
             if let Ok(res) = self.browser.call("navigate", json!({ "url": url })) {
                 thread::sleep(Duration::from_millis(1150));
@@ -1462,6 +1635,7 @@ impl DesktopExecutor {
                 _ => b.trim(),
             };
             cmd.args(["-a", normalized, url]);
+            self.set_target_app(Some(normalized.to_string()));
         } else {
             cmd.arg(url);
         }
@@ -2216,13 +2390,34 @@ if (procs.length === 0) {
 
     #[cfg(target_os = "macos")]
     fn type_text_native(&mut self, text: &str, submit: bool) -> Result<String, String> {
-        macos_cg::type_unicode(text);
-        if submit {
-            // Laisser SwiftUI / NSSearchField valider l'état texte avant d'envoyer Entrée
-            thread::sleep(Duration::from_millis(140));
-            macos_cg::post_return_key();
+        // 1) Zero-focus-theft background write for Microsoft Word & TextEdit:
+        //    never steals the user's keyboard focus or physical cursor!
+        if self.try_background_type_macos(text, submit) {
+            thread::sleep(Duration::from_millis(60));
+            return Ok(format!(
+                "Texte inséré en arrière-plan (sans voler ton focus) : \"{text}\" (submit={submit})"
+            ));
+        }
+
+        // 2) Focus Guard + direct PID injection (`CGEventPostToPid`):
+        //    prevents Cluser from ever leaking keystrokes into the user's chat/app
+        //    even if the user clicks elsewhere mid-sentence!
+        let prev_user_app = self.acquire_target_focus_guard();
+        if let Some(pid) = self.target_app_pid {
+            macos_cg::type_unicode_to_pid(pid, text);
+            if submit {
+                thread::sleep(Duration::from_millis(140));
+                macos_cg::post_return_key_to_pid(pid);
+            }
+        } else {
+            macos_cg::type_unicode(text);
+            if submit {
+                thread::sleep(Duration::from_millis(140));
+                macos_cg::post_return_key();
+            }
         }
         thread::sleep(Duration::from_millis(80));
+        Self::restore_user_focus(prev_user_app);
         Ok(format!("Texte saisi : \"{text}\" (submit={submit})"))
     }
 
@@ -2251,6 +2446,10 @@ if (procs.length === 0) {
         let label = format!("Raccourci · {}", keys.join("+"));
         let (ax, ay) = self.active_window_anchor(0.50, 0.26, 480.0, 240.0);
         self.show_cursor(ax, ay, &label, None);
+
+        // Focus Guard: if the user switched to another app while Cluser is working,
+        // briefly send the shortcut to the target app and immediately restore the user's app.
+        let prev_user_app = self.acquire_target_focus_guard();
 
         let mut modifiers = Vec::new();
         let mut main_key: Option<String> = None;
@@ -2296,6 +2495,7 @@ if (procs.length === 0) {
             .map_err(|e| format!("Erreur raccourci macOS: {e}"))?;
 
         if !output.status.success() {
+            Self::restore_user_focus(prev_user_app);
             let err = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
                 "Impossible d'envoyer le raccourci (vérifie Accessibilité macOS): {}",
@@ -2304,6 +2504,7 @@ if (procs.length === 0) {
         }
 
         thread::sleep(Duration::from_millis(140));
+        Self::restore_user_focus(prev_user_app);
         Ok(format!("Raccourci exécuté : {}", keys.join("+")))
     }
 
@@ -3425,6 +3626,7 @@ mod macos_cg {
         fn CGEventGetLocation(event: *const c_void) -> CGPoint;
         fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
         fn CGEventPost(tap: u32, event: *mut c_void);
+        fn CGEventPostToPid(pid: i32, event: *mut c_void);
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -3517,6 +3719,55 @@ mod macos_cg {
         }
     }
 
+    pub fn post_return_key_to_pid(pid: i32) {
+        unsafe {
+            let down = CGEventCreateKeyboardEvent(std::ptr::null(), 36, true);
+            let up = CGEventCreateKeyboardEvent(std::ptr::null(), 36, false);
+            if !down.is_null() {
+                CGEventPostToPid(pid, down);
+                CFRelease(down);
+            }
+            thread::sleep(Duration::from_millis(16));
+            if !up.is_null() {
+                CGEventPostToPid(pid, up);
+                CFRelease(up);
+            }
+        }
+        thread::sleep(Duration::from_millis(24));
+    }
+
+    pub fn type_unicode_to_pid(pid: i32, text: &str) {
+        let normalized = text.replace("\r\n", "\n");
+        let lines: Vec<&str> = normalized.split('\n').collect();
+        for (idx, line) in lines.iter().enumerate() {
+            for ch in line.chars() {
+                let mut buf = [0u16; 2];
+                let slice = ch.encode_utf16(&mut buf);
+                unsafe {
+                    let down = CGEventCreateKeyboardEvent(std::ptr::null(), 0, true);
+                    let up = CGEventCreateKeyboardEvent(std::ptr::null(), 0, false);
+                    if !down.is_null() {
+                        CGEventKeyboardSetUnicodeString(down, slice.len(), slice.as_ptr());
+                        CGEventPostToPid(pid, down);
+                        CFRelease(down);
+                    }
+                    thread::sleep(Duration::from_millis(6));
+                    if !up.is_null() {
+                        CGEventKeyboardSetUnicodeString(up, slice.len(), slice.as_ptr());
+                        CGEventPostToPid(pid, up);
+                        CFRelease(up);
+                    }
+                }
+                let pause_ms = if ch == ' ' || ch == '.' || ch == ',' { 14 } else { 9 };
+                thread::sleep(Duration::from_millis(pause_ms));
+            }
+            if idx + 1 < lines.len() {
+                post_return_key_to_pid(pid);
+                thread::sleep(Duration::from_millis(16));
+            }
+        }
+    }
+
     pub fn post_return_key() {
         unsafe {
             let down = CGEventCreateKeyboardEvent(std::ptr::null(), 36, true);
@@ -3570,6 +3821,7 @@ mod macos_cg {
     }
 
     pub fn scroll_vertical(x: f64, y: f64, delta_lines: i32) {
+        let saved_user_pos = current_cursor_location();
         let pt = CGPoint { x, y };
         unsafe {
             let mv = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_MOUSE_MOVED, pt, CG_MOUSE_BUTTON_LEFT);
@@ -3583,6 +3835,23 @@ mod macos_cg {
             if !ev.is_null() {
                 CGEventPost(CG_HID_EVENT_TAP, ev);
                 CFRelease(ev);
+            }
+            if let Some(orig) = saved_user_pos {
+                let dist = ((orig.x - x).powi(2) + (orig.y - y).powi(2)).sqrt();
+                if dist > 6.0 {
+                    thread::sleep(Duration::from_millis(30));
+                    let _ = CGWarpMouseCursorPosition(orig);
+                    let restore = CGEventCreateMouseEvent(
+                        std::ptr::null(),
+                        CG_EVENT_MOUSE_MOVED,
+                        orig,
+                        CG_MOUSE_BUTTON_LEFT,
+                    );
+                    if !restore.is_null() {
+                        CGEventPost(CG_HID_EVENT_TAP, restore);
+                        CFRelease(restore);
+                    }
+                }
             }
         }
     }
@@ -4084,6 +4353,16 @@ mod common_tests {
         assert!(is_sensitive_field_label("Credit card number"));
         assert!(is_sensitive_field_label("Code 2FA / OTP"));
         assert!(!is_sensitive_field_label("Rechercher sur Wikipédia"));
+    }
+
+    #[test]
+    fn target_app_matcher_handles_aliases_and_rejects_other_apps() {
+        assert!(super::target_matches_frontmost("Microsoft Word", "Microsoft Word"));
+        assert!(super::target_matches_frontmost("Microsoft Word", "word"));
+        assert!(super::target_matches_frontmost("Music", "Apple Music"));
+        assert!(super::target_matches_frontmost("Google Chrome", "chrome"));
+        assert!(!super::target_matches_frontmost("Discord", "Microsoft Word"));
+        assert!(!super::target_matches_frontmost("Cluser", "Microsoft Word"));
     }
 
     #[test]
