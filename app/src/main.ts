@@ -332,7 +332,7 @@ let desktopSessionOpen = false;
 let demoRunning = false;
 let sendingPrompt = false;
 let workingStatusText = "";
-let liveWorkingTraces: Array<{ tool: string; tokens: number }> = [];
+let liveWorkingTraces: Array<{ tool: string; summary?: string; tokens: number }> = [];
 const CHROME_WEB_STORE_URL = "";
 
 function looksLikeWebPrompt(text: string): boolean {
@@ -558,6 +558,8 @@ interface PromptTemplate {
   id: string;
   title: string;
   prompt: string;
+  intervalMin?: number;
+  lastRunAt?: number;
 }
 
 interface AppExtension {
@@ -734,6 +736,36 @@ let keychainVaultLabel = "";
 let keychainBacked = false;
 let memoryEnabled = localStorage.getItem("cluser_memory_enabled") === "1";
 let userMemoryText = localStorage.getItem("cluser_user_memory") ?? "";
+let routineDraftTitle = "";
+let routineDraftPrompt = "";
+let routineDraftInterval = 0;
+let routineSchedulerId: number | null = null;
+
+function startRoutineScheduler(): void {
+  if (routineSchedulerId !== null) return;
+  routineSchedulerId = window.setInterval(() => {
+    if (sendingPrompt || voiceState !== "idle" || pendingPermission || pendingTakeover) return;
+    const now = Date.now();
+    for (const tpl of promptTemplates) {
+      if (!tpl.intervalMin || tpl.intervalMin <= 0) continue;
+      const dueMs = tpl.intervalMin * 60_000;
+      const last = tpl.lastRunAt ?? now;
+      if (!tpl.lastRunAt) {
+        tpl.lastRunAt = now;
+        saveTemplates();
+        continue;
+      }
+      if (now - last >= dueMs) {
+        tpl.lastRunAt = now;
+        saveTemplates();
+        activeTab = "prompt";
+        showToast(L(`Routine planifiée lancée : ${tpl.title}`, `Scheduled routine running: ${tpl.title}`));
+        submitPrompt(tpl.prompt);
+        break;
+      }
+    }
+  }, 30_000);
+}
 
 function saveMemoryPrefs(): void {
   localStorage.setItem("cluser_memory_enabled", memoryEnabled ? "1" : "0");
@@ -2013,7 +2045,7 @@ function renderModelPopover(): string {
 }
 
 function renderCollapsedSidebarBtn(): string {
-  return `<button class="sidebar-toggle-btn sidebar-reveal-btn" data-toggle-sidebar title="Afficher la barre latérale (Cmd+B)">${ICONS.sidebarToggle}</button>`;
+  return `<button class="sidebar-toggle-btn sidebar-reveal-btn" data-toggle-sidebar title="${L("Afficher la barre latérale (Cmd+B)", "Show sidebar (Cmd+B)")}">${ICONS.sidebarToggle}</button>`;
 }
 
 function toggleSidebar(): void {
@@ -2029,6 +2061,10 @@ function toggleSidebar(): void {
 
 function formatInlineMarkdown(escaped: string): string {
   return escaped
+    .replace(
+      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" class="md-link" data-external-link="$2">$1</a>'
+    )
     .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
@@ -2038,6 +2074,9 @@ function renderAssistantMarkdown(rawText: string): string {
   const lines = escapeHtml(rawText).replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
   let listType: "ul" | "ol" | null = null;
+  let inCodeFence = false;
+  let codeLang = "";
+  let codeLines: string[] = [];
 
   const closeList = () => {
     if (listType) {
@@ -2048,6 +2087,33 @@ function renderAssistantMarkdown(rawText: string): string {
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
+    if (line.startsWith("```")) {
+      closeList();
+      if (!inCodeFence) {
+        inCodeFence = true;
+        codeLang = line.slice(3).trim();
+        codeLines = [];
+      } else {
+        const joined = codeLines.join("\n");
+        out.push(
+          `<div class="md-codeblock">
+            <div class="md-codeblock-head">
+              <span>${codeLang || "code"}</span>
+              <button type="button" class="text-btn md-copy-code" data-copy-code="${escapeHtml(joined)}">${L("Copier", "Copy")}</button>
+            </div>
+            <pre><code>${joined}</code></pre>
+          </div>`
+        );
+        inCodeFence = false;
+        codeLang = "";
+        codeLines = [];
+      }
+      continue;
+    }
+    if (inCodeFence) {
+      codeLines.push(rawLine);
+      continue;
+    }
     if (!line) {
       closeList();
       continue;
@@ -2080,6 +2146,9 @@ function renderAssistantMarkdown(rawText: string): string {
     }
     closeList();
     out.push(`<p class="md-p">${formatInlineMarkdown(line)}</p>`);
+  }
+  if (inCodeFence && codeLines.length > 0) {
+    out.push(`<pre class="md-codeblock"><code>${codeLines.join("\n")}</code></pre>`);
   }
   closeList();
   return `<div class="md-content">${out.join("")}</div>`;
@@ -2383,7 +2452,9 @@ function renderPromptPage(): string {
                   ${
                     msg.role === "user"
                       ? `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-pin-prompt="${escapeHtml(msg.text)}">${L("+ Routine", "+ Routine")}</button>`
-                      : `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-speak-msg="${msg.id}" title="${L("Lire à voix haute", "Read aloud")}">${ICONS.volume}</button>`
+                      : `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-copy-msg="${msg.id}" title="${L("Copier la réponse", "Copy response")}">${L("Copier", "Copy")}</button>
+                         <button class="text-btn" style="font-size:10.5px;" data-regen-msg="${msg.id}" title="${L("Régénérer", "Regenerate")}">↻</button>
+                         <button class="text-btn" style="font-size:10.5px;" data-speak-msg="${msg.id}" title="${L("Lire à voix haute", "Read aloud")}">${ICONS.volume}</button>`
                   }
                 </div>
               </div>`
@@ -2401,11 +2472,24 @@ function renderPromptPage(): string {
               </div>
               ${
                 liveWorkingTraces.length > 0
-                  ? `<div class="trace-list" style="margin-top: 2px; padding-top: 6px;">
+                  ? `<ol class="debrief-timeline live-timeline">
                       ${liveWorkingTraces
-                        .map((tr) => `<span class="trace-chip">${tr.tool} · ${tr.tokens} tok</span>`)
+                        .slice(-6)
+                        .map((tr, i) => {
+                          const meta = getToolDisplayLabel(tr.tool);
+                          const num = Math.max(1, liveWorkingTraces.length - Math.min(6, liveWorkingTraces.length) + i + 1);
+                          return `<li class="debrief-step">
+                            <span class="debrief-step-num">${num}</span>
+                            <span class="debrief-step-badge">${meta.badge}</span>
+                            <div class="debrief-step-main">
+                              <span class="debrief-step-name">${escapeHtml(meta.label)}</span>
+                              ${tr.summary ? `<span class="debrief-step-summary">${escapeHtml(tr.summary)}</span>` : ""}
+                            </div>
+                            <span class="debrief-step-tok">${tr.tokens} tok</span>
+                          </li>`;
+                        })
                         .join("")}
-                    </div>`
+                    </ol>`
                   : ""
               }
             </div>
@@ -3264,11 +3348,38 @@ function renderSettingsGeneralTab(): string {
             .map(
               (tpl) => `
               <span class="template-chip-wrap">
-                <button class="suggestion-chip" data-run-routine="${escapeHtml(tpl.prompt)}" title="${escapeHtml(tpl.prompt)}">▶ ${escapeHtml(tpl.title)}</button>
+                <button class="suggestion-chip" data-run-routine="${escapeHtml(tpl.prompt)}" title="${escapeHtml(tpl.prompt)}">▶ ${escapeHtml(tpl.title)}${
+                  tpl.intervalMin && tpl.intervalMin > 0
+                    ? ` · ${tpl.intervalMin >= 1440 ? L("1×/jour", "Daily") : tpl.intervalMin >= 60 ? `${tpl.intervalMin / 60}h` : `${tpl.intervalMin}m`}`
+                    : ""
+                }</button>
                 <button class="tpl-del-btn" data-del-template="${tpl.id}" title="${L("Supprimer", "Delete")}">×</button>
               </span>`
             )
             .join("")}
+        </div>
+        <div class="routine-create-grid">
+          <input
+            id="input-routine-title"
+            class="field-input"
+            type="text"
+            value="${escapeHtml(routineDraftTitle)}"
+            placeholder="${escapeHtml(L("Nom de la routine (ex. Trier Téléchargements)", "Routine title (e.g. Sort Downloads)"))}"
+          />
+          <select id="select-routine-interval" class="select-pill">
+            <option value="0" ${routineDraftInterval === 0 ? "selected" : ""}>${L("Manuel (1-clic)", "Manual (1-click)")}</option>
+            <option value="30" ${routineDraftInterval === 30 ? "selected" : ""}>${L("Toutes les 30 min", "Every 30 min")}</option>
+            <option value="60" ${routineDraftInterval === 60 ? "selected" : ""}>${L("Toutes les heures", "Every hour")}</option>
+            <option value="1440" ${routineDraftInterval === 1440 ? "selected" : ""}>${L("Quotidien", "Daily")}</option>
+          </select>
+          <input
+            id="input-routine-prompt"
+            class="field-input routine-prompt-input"
+            type="text"
+            value="${escapeHtml(routineDraftPrompt)}"
+            placeholder="${escapeHtml(L("Prompt exact à exécuter (ex. Trie mon dossier Téléchargements par type)", "Exact prompt to run (e.g. Sort my Downloads folder by file type)"))}"
+          />
+          <button id="btn-add-routine" class="btn btn-primary" type="button">${L("+ Ajouter", "+ Add")}</button>
         </div>
       </div>
     </section>
@@ -3919,44 +4030,56 @@ function renderWebExtOfferModal(): string {
         <div class="ext-detail-head">
           <div class="ext-tile-icon" style="background: ${icon.bg}; color: ${icon.color};">${icon.svg}</div>
           <div style="flex: 1; min-width: 0;">
-            <div class="modal-title">Accélérer tes requêtes Web ?</div>
-            <div class="toggle-desc" style="margin-top: 2px;">Cluser Browser Bridge · Chrome / Comet / Edge / Brave</div>
+            <div class="modal-title">${L("Accélérer tes requêtes Web ?", "Speed up your Web tasks?")}</div>
+            <div class="toggle-desc" style="margin-top: 2px;">Cluser Browser Bridge · Chrome / Comet / Edge / Brave / Firefox</div>
           </div>
-          <span class="${connected ? "badge-ok" : "nav-badge"}">${connected ? "Connectée ✓" : "DOM 5 ms"}</span>
+          <span class="${connected ? "badge-ok" : "nav-badge"}">${connected ? L("Connectée ✓", "Connected ✓") : "DOM 5 ms"}</span>
         </div>
         <p class="modal-sub">
-          Cette demande utilise ton navigateur. Avec l'extension <strong>Cluser Browser Bridge</strong>, Cluser lit la page en <strong>5 ms</strong> et consomme <strong>40× moins de tokens</strong> (100 % local, paiements bloqués).
+          ${L(
+            "Cette demande utilise ton navigateur. Avec l'extension <strong>Cluser Browser Bridge</strong>, Cluser lit la page en <strong>5 ms</strong> et consomme <strong>40× moins de tokens</strong> (100 % local, paiements bloqués).",
+            "This prompt uses your browser. With the <strong>Cluser Browser Bridge</strong> extension, Cluser reads pages in <strong>5 ms</strong> using <strong>40× fewer tokens</strong> (100% local, payments blocked)."
+          )}
         </p>
         ${
           connected
-            ? `<div class="modal-detail" style="color: var(--dot-ok);">Extension détectée et prête ! Clique ci-dessous pour exécuter ta demande immédiatement.</div>`
+            ? `<div class="modal-detail" style="color: var(--dot-ok);">${L(
+                "Extension détectée et prête ! Clique ci-dessous pour exécuter ta demande immédiatement.",
+                "Extension detected and ready! Click below to execute your prompt right away."
+              )}</div>`
             : CHROME_WEB_STORE_URL
             ? `<div class="modal-detail">
-                <a class="btn btn-primary" href="${CHROME_WEB_STORE_URL}" target="_blank" rel="noreferrer" style="text-decoration:none; width:fit-content;">Installer en 1 clic (Chrome Web Store)</a>
+                <a class="btn btn-primary" href="${CHROME_WEB_STORE_URL}" target="_blank" rel="noreferrer" style="text-decoration:none; width:fit-content;">${L("Installer en 1 clic (Chrome Web Store)", "1-Click Install (Chrome Web Store)")}</a>
               </div>`
             : `<div class="modal-detail" style="display:flex; flex-direction:column; gap:10px;">
                 <div class="guide-steps">
                   <div class="guide-step">
                     <span class="guide-step-num">1</span>
-                    <span>Colle <code>chrome://extensions</code> dans ton navigateur et active <strong>Mode développeur</strong>.</span>
+                    <span>${L(
+                      "Colle <code>chrome://extensions</code> dans ton navigateur et active <strong>Mode développeur</strong>.",
+                      "Open <code>chrome://extensions</code> in your browser and enable <strong>Developer mode</strong>."
+                    )}</span>
                   </div>
                   <div class="guide-step">
                     <span class="guide-step-num">2</span>
-                    <span>Clique <strong>Ouvrir le dossier</strong> puis glisse <code>browser-bridge</code> dans cette page Extensions.</span>
+                    <span>${L(
+                      "Clique <strong>Ouvrir le dossier</strong> puis glisse <code>browser-bridge</code> dans cette page Extensions.",
+                      "Click <strong>Open Folder</strong> below, then drag the <code>browser-bridge</code> folder onto that Extensions page."
+                    )}</span>
                   </div>
                 </div>
                 <div class="guide-btn-row">
-                  <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "1. Copier l'adresse"}</button>
-                  <button data-open-ext-folder class="btn">2. Ouvrir le dossier</button>
+                  <button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? L("Copié !", "Copied!") : L("1. Copier l'adresse", "1. Copy URL")}</button>
+                  <button data-open-ext-folder class="btn">${L("2. Ouvrir le dossier", "2. Open Folder")}</button>
                 </div>
               </div>`
         }
         <div class="modal-actions">
-          <button id="btn-web-offer-skip" class="btn">Continuer sans extension</button>
+          <button id="btn-web-offer-skip" class="btn">${L("Continuer sans extension", "Continue without extension")}</button>
           ${
             connected
-              ? `<button id="btn-web-offer-run" class="btn btn-primary">Lancer ma demande →</button>`
-              : `<button id="btn-web-offer-later" class="btn btn-primary">Continuer maintenant →</button>`
+              ? `<button id="btn-web-offer-run" class="btn btn-primary">${L("Lancer ma demande →", "Run prompt →")}</button>`
+              : `<button id="btn-web-offer-later" class="btn btn-primary">${L("Continuer maintenant →", "Continue now →")}</button>`
           }
         </div>
       </div>
@@ -5297,6 +5420,56 @@ function bindEvents(): void {
     });
   });
 
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-msg]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.copyMsg);
+      const found = messages.find((m) => m.id === id);
+      if (!found) return;
+      try {
+        await navigator.clipboard.writeText(found.text);
+        showToast(L("Réponse copiée !", "Response copied!"));
+      } catch {
+        // ignore
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-regen-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (sendingPrompt) return;
+      const id = Number(btn.dataset.regenMsg);
+      const idx = messages.findIndex((m) => m.id === id);
+      if (idx <= 0) return;
+      for (let i = idx - 1; i >= 0; i--) {
+        if (messages[i].role === "user") {
+          submitPrompt(messages[i].text);
+          return;
+        }
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-code]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const raw = btn.dataset.copyCode ?? "";
+      const txt = new DOMParser().parseFromString(raw, "text/html").documentElement.textContent ?? raw;
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast(L("Code copié !", "Code copied!"));
+      } catch {
+        // ignore
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLAnchorElement>("[data-external-link]").forEach((a) => {
+    a.addEventListener("click", (e) => {
+      e.preventDefault();
+      const url = a.dataset.externalLink ?? "";
+      if (url) void invoke("open_external_url", { url }).catch(() => {});
+    });
+  });
+
   // Chat attachments (button, paste image, drag & drop)
   const fileInput = document.querySelector<HTMLInputElement>("#chat-file-input");
   document.querySelector("#btn-attach-file")?.addEventListener("click", () => {
@@ -5383,6 +5556,42 @@ function bindEvents(): void {
       render();
       submitPrompt(promptText);
     });
+  });
+
+  document.querySelector<HTMLInputElement>("#input-routine-title")?.addEventListener("input", (e) => {
+    routineDraftTitle = (e.target as HTMLInputElement).value;
+  });
+  document.querySelector<HTMLInputElement>("#input-routine-prompt")?.addEventListener("input", (e) => {
+    routineDraftPrompt = (e.target as HTMLInputElement).value;
+  });
+  document.querySelector<HTMLSelectElement>("#select-routine-interval")?.addEventListener("change", (e) => {
+    routineDraftInterval = Number((e.target as HTMLSelectElement).value) || 0;
+  });
+  document.querySelector("#btn-add-routine")?.addEventListener("click", () => {
+    const promptVal = routineDraftPrompt.trim();
+    if (!promptVal) {
+      showToast(L("Écris d'abord le prompt de la routine.", "Enter a prompt for the routine first."));
+      return;
+    }
+    const titleVal =
+      routineDraftTitle.trim() ||
+      (promptVal.length > 24 ? `${promptVal.slice(0, 23)}…` : promptVal);
+    promptTemplates = [
+      {
+        id: `tpl-${Date.now()}`,
+        title: titleVal,
+        prompt: promptVal,
+        intervalMin: routineDraftInterval > 0 ? routineDraftInterval : undefined,
+        lastRunAt: routineDraftInterval > 0 ? Date.now() : undefined,
+      },
+      ...promptTemplates,
+    ].slice(0, 20);
+    saveTemplates();
+    routineDraftTitle = "";
+    routineDraftPrompt = "";
+    routineDraftInterval = 0;
+    showToast(L("Routine enregistrée !", "Routine saved!"));
+    render();
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-toggle-debrief]").forEach((btn) => {
@@ -5673,7 +5882,11 @@ async function bootstrap(): Promise<void> {
       if (sendingPrompt) {
         liveWorkingTraces = [
           ...liveWorkingTraces,
-          { tool: event.payload.tool, tokens: event.payload.tokens },
+          {
+            tool: event.payload.tool,
+            summary: event.payload.summary,
+            tokens: event.payload.tokens,
+          },
         ];
       }
       safeRender();
@@ -5860,6 +6073,7 @@ async function bootstrap(): Promise<void> {
     !isOffline ? runUpdateCheck(false) : Promise.resolve(),
   ]);
 
+  startRoutineScheduler();
   safeRender();
 }
 

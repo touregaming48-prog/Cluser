@@ -532,12 +532,13 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "list_files",
-            description: "Safely lists files and folders in a local user directory (e.g. \"Downloads\", \"Desktop\", \"Documents\", or \"~/Projects\") sorted by most recent, with optional filename search filter. Protected by filesystem permission & security sandbox.",
+            description: "Safely lists or recursively searches files and folders in a local user directory (e.g. \"Downloads\", \"Desktop\", \"Documents\", or \"~/Projects\") sorted by most recent, with optional filename search filter and recursive=true (depth <= 3). Protected by filesystem permission & security sandbox.",
             schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Directory path or shortcut (\"Downloads\", \"Desktop\", \"Documents\", \"~\", or absolute path)." },
                     "query": { "type": "string", "description": "Optional case-insensitive filename substring filter." },
+                    "recursive": { "type": "boolean", "description": "Set true to search inside subfolders (up to depth 3, skipping node_modules/.git/target)." },
                     "max_results": { "type": "integer", "description": "Max entries to return (1..80, default 40)." }
                 },
                 "required": ["path"]

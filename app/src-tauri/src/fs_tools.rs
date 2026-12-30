@@ -199,7 +199,12 @@ pub fn redact_file_secrets(text: &str) -> String {
     out.join("\n")
 }
 
-pub fn list_files(raw_path: &str, query: Option<&str>, max_results: usize) -> Result<String, String> {
+pub fn list_files(
+    raw_path: &str,
+    query: Option<&str>,
+    max_results: usize,
+    recursive: bool,
+) -> Result<String, String> {
     let target = ensure_safe_path(&resolve_user_path(raw_path)?)?;
     if !target.is_dir() {
         return Err(format!("'{}' is not a directory.", target.display()));
@@ -208,40 +213,19 @@ pub fn list_files(raw_path: &str, query: Option<&str>, max_results: usize) -> Re
     let limit = max_results.clamp(1, 80);
 
     let mut entries: Vec<(u64, bool, String, u64)> = Vec::new();
-    let read_dir = fs::read_dir(&target)
-        .map_err(|e| format!("Failed to read directory '{}': {e}", target.display()))?;
-
-    for item in read_dir.flatten() {
-        let name = item.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') {
-            continue;
-        }
-        if let Some(ref q) = filter {
-            if !name.to_lowercase().contains(q) {
-                continue;
-            }
-        }
-        let meta = match item.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        let is_dir = meta.is_dir();
-        let size = if is_dir { 0 } else { meta.len() };
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        entries.push((modified, is_dir, name, size));
-    }
+    let max_depth = if recursive { 3 } else { 0 };
+    collect_dir_entries(&target, &target, filter.as_deref(), 0, max_depth, &mut entries);
 
     // Sort newest first
     entries.sort_by_key(|a| std::cmp::Reverse(a.0));
     let total = entries.len();
     entries.truncate(limit);
 
-    let mut out = format!("DIRECTORY \"{}\" ({total} item(s)):\n", target.display());
+    let mode_label = if recursive { " (recursive)" } else { "" };
+    let mut out = format!(
+        "DIRECTORY \"{}\"{mode_label} ({total} item(s)):\n",
+        target.display()
+    );
     if entries.is_empty() {
         out.push_str("(empty or no matching items)");
         return Ok(out);
@@ -257,6 +241,66 @@ pub fn list_files(raw_path: &str, query: Option<&str>, max_results: usize) -> Re
         out.push_str(&format!("... and {} more item(s).\n", total - limit));
     }
     Ok(out)
+}
+
+fn collect_dir_entries(
+    root: &Path,
+    dir: &Path,
+    filter: Option<&str>,
+    depth: usize,
+    max_depth: usize,
+    out: &mut Vec<(u64, bool, String, u64)>,
+) {
+    if out.len() >= 400 {
+        return;
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let skip_dirs = ["node_modules", ".git", "target", "dist", "build", "__pycache__", ".venv"];
+
+    for item in read_dir.flatten() {
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = item.path();
+        let meta = match item.metadata() {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let is_dir = meta.is_dir();
+        if is_dir && skip_dirs.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+            continue;
+        }
+
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        let matches = match filter {
+            Some(q) => rel.to_lowercase().contains(q),
+            None => true,
+        };
+        if matches {
+            let size = if is_dir { 0 } else { meta.len() };
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            out.push((modified, is_dir, rel, size));
+            if out.len() >= 400 {
+                return;
+            }
+        }
+        if is_dir && depth < max_depth {
+            collect_dir_entries(root, &path, filter, depth + 1, max_depth, out);
+        }
+    }
 }
 
 pub fn read_local_file(raw_path: &str, max_chars: usize) -> Result<String, String> {
@@ -320,6 +364,45 @@ fn extract_rich_doc_text(path: &Path) -> Result<String, String> {
             return Ok(String::from_utf8_lossy(&out.stdout).to_string());
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        let is_docx = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("docx"));
+        if is_docx {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let ps = r#"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$zip = [System.IO.Compression.ZipFile]::OpenRead($env:CLUSER_DOCX_PATH)
+$entry = $zip.GetEntry('word/document.xml')
+if ($entry) {
+  $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+  $xml = $sr.ReadToEnd()
+  $sr.Close()
+  $txt = [regex]::Replace($xml, '<w:p[^>]*>', "`n")
+  $txt = [regex]::Replace($txt, '<[^>]+>', '')
+  [Console]::Out.Write([System.Net.WebUtility]::HtmlDecode($txt))
+}
+$zip.Dispose()
+"#;
+            if let Ok(out) = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+                .env("CLUSER_DOCX_PATH", path)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).to_string();
+                    if !s.trim().is_empty() {
+                        return Ok(s);
+                    }
+                }
+            }
+        }
+    }
     let bytes = fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
     Ok(String::from_utf8_lossy(&bytes).to_string())
 }
@@ -347,6 +430,8 @@ if let doc = PDFDocument(url: url), let txt = doc.string {
             return Ok(String::from_utf8_lossy(&out.stdout).to_string());
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
     Err("PDF text extraction is currently supported natively on macOS (PDFKit); open the PDF in your viewer to inspect it.".into())
 }
 
@@ -531,6 +616,9 @@ mod tests {
         assert!(dir.join("Images/photo.png").is_file());
         assert!(dir.join("Documents/notes.md").is_file());
         assert!(dir.join("Audio/beat.wav").is_file());
+
+        let found = list_files(&dir.to_string_lossy(), Some("beat"), 10, true).unwrap();
+        assert!(found.contains("Audio/beat.wav"));
 
         let _ = fs::remove_dir_all(&dir);
     }

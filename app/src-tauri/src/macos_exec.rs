@@ -702,7 +702,11 @@ impl DesktopExecutor {
                     .get("max_results")
                     .and_then(Value::as_u64)
                     .unwrap_or(40) as usize;
-                crate::fs_tools::list_files(path, query, max_results)
+                let recursive = args
+                    .get("recursive")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                crate::fs_tools::list_files(path, query, max_results, recursive)
             }
             "read_file" => {
                 let path = args
