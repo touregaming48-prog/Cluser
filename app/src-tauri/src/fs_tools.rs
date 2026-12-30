@@ -82,7 +82,12 @@ pub fn ensure_safe_path(path: &Path) -> Result<PathBuf, String> {
         path.to_path_buf()
     };
 
-    let norm = resolved.to_string_lossy().replace('\\', "/").to_lowercase();
+    let raw_norm = resolved.to_string_lossy().replace('\\', "/").to_lowercase();
+    let norm = raw_norm
+        .strip_prefix("//?/unc/")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| raw_norm.strip_prefix("//?/").map(str::to_string))
+        .unwrap_or(raw_norm);
 
     // Block OS / system directories
     let blocked_prefixes = [
@@ -121,6 +126,11 @@ pub fn ensure_safe_path(path: &Path) -> Result<PathBuf, String> {
         "/keychains",
         "/library/keychains",
         "/appdata/local/google/chrome/user data",
+        "/appdata/local/microsoft/edge/user data",
+        "/appdata/local/bravesoftware/brave-browser/user data",
+        "/appdata/roaming/mozilla/firefox/profiles",
+        "/appdata/roaming/cluser/vault.dpapi",
+        "/vault.dpapi",
         "/application support/google/chrome",
         "/.npmrc",
         "/.netrc",
@@ -589,6 +599,17 @@ mod tests {
         assert!(ensure_safe_path(Path::new("/Users/test/.ssh/id_rsa")).is_err());
         assert!(ensure_safe_path(Path::new("/Users/test/project/.env")).is_err());
         assert!(ensure_safe_path(Path::new("/Users/test/../etc/hosts")).is_err());
+        assert!(ensure_safe_path(Path::new(r"\\?\C:\Windows\System32")).is_err());
+        assert!(
+            ensure_safe_path(Path::new(r"C:\Users\test\AppData\Roaming\Cluser\vault.dpapi"))
+                .is_err()
+        );
+        assert!(ensure_safe_path(Path::new(
+            r"C:\Users\test\AppData\Local\Microsoft\Edge\User Data\Default\Cookies"
+        ))
+        .is_err());
+        #[cfg(target_os = "windows")]
+        assert!(ensure_safe_path(Path::new(r"C:\Windows")).is_err());
         assert!(ensure_safe_path(Path::new("/Users/test/Downloads/report.txt")).is_ok());
     }
 

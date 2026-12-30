@@ -1188,16 +1188,25 @@ fn speak_tts(state: State<SharedState>, text: String, locale: String) -> Result<
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = locale;
+        let lang_tag = match locale.trim().to_lowercase().as_str() {
+            "fr" => "fr-",
+            "zh" => "zh-",
+            _ => "en-",
+        };
         let ps = r#"
 Add-Type -AssemblyName System.Speech
 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try {
+    $v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name.ToLower().StartsWith($env:CLUSER_TTS_LOCALE) } | Select-Object -First 1
+    if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }
+} catch {}
 $s.Rate = 1
 $s.Speak($env:CLUSER_TTS_TEXT)
 "#;
         let child = Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", ps])
             .env("CLUSER_TTS_TEXT", &clean)
+            .env("CLUSER_TTS_LOCALE", lang_tag)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
