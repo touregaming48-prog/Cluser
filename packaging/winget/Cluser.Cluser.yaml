@@ -1,0 +1,24 @@
+PackageIdentifier: Cluser.Cluser
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: Cluser Contributors
+PublisherUrl: https://github.com/touregaming48-prog/Cluser
+PackageName: Cluser
+PackageUrl: https://github.com/touregaming48-prog/Cluser
+License: MIT
+LicenseUrl: https://github.com/touregaming48-prog/Cluser/blob/main/LICENSE
+ShortDescription: Open-source, zero-screenshot MCP desktop engine in Rust (5 ms DOM + native OS accessibility).
+Moniker: cluser
+Tags:
+  - ai
+  - mcp
+  - desktop-automation
+  - rust
+  - tauri
+Installers:
+  - Architecture: x64
+    InstallerType: nullsoft
+    InstallerUrl: https://github.com/touregaming48-prog/Cluser/releases/download/v1.0.0/Cluser_1.0.0_x64-setup.exe
+    InstallerSha256: REPLACE_WITH_RELEASE_SHA256
+ManifestType: singleton
+ManifestVersion: 1.6.0
