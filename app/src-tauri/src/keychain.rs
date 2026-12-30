@@ -1,0 +1,180 @@
+use std::collections::HashMap;
+
+#[cfg(target_os = "macos")]
+const KEYCHAIN_SERVICE: &str = "com.cluser.desktop.apikeys";
+#[cfg(target_os = "macos")]
+const KEYCHAIN_ACCOUNT: &str = "cluser-providers-v1";
+
+/// Persist provider API keys securely using the native OS vault:
+/// - macOS: native Keychain (`security add-generic-password -U`)
+/// - Windows: native DPAPI per-user encryption (`System.Security.Cryptography.ProtectedData`)
+///   stored in `%APPDATA%\Cluser\vault.dpapi`
+/// - Other OS: returns Err so caller falls back gracefully.
+pub fn save_api_keys_secure(keys: &HashMap<String, String>) -> Result<String, String> {
+    let payload = serde_json::to_string(keys)
+        .map_err(|e| format!("Failed to serialize API keys: {e}"))?;
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        let out = Command::new("security")
+            .args([
+                "add-generic-password",
+                "-U",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                KEYCHAIN_ACCOUNT,
+                "-w",
+                &payload,
+            ])
+            .output()
+            .map_err(|e| format!("macOS Keychain write failed: {e}"))?;
+        if out.status.success() {
+            Ok("macOS Keychain".to_string())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(format!("macOS Keychain error: {err}"))
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::io::Write;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let vault_path = windows_vault_path()?;
+        if let Some(parent) = vault_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let ps = r#"
+Add-Type -AssemblyName System.Security
+$plain = [Console]::In.ReadToEnd()
+$bytes = [System.Text.Encoding]::UTF8.GetBytes($plain)
+$enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+[System.IO.File]::WriteAllBytes($env:CLUSER_VAULT_PATH, $enc)
+"#;
+        let mut child = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .env("CLUSER_VAULT_PATH", &vault_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Windows DPAPI spawn failed: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("Windows DPAPI write failed: {e}"))?;
+        if out.status.success() {
+            Ok("Windows DPAPI Credential Vault".to_string())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(format!("Windows DPAPI error: {err}"))
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = payload;
+        Err("OS Keychain not available on this platform.".into())
+    }
+}
+
+/// Load provider API keys from the native OS vault.
+pub fn load_api_keys_secure() -> Result<Option<HashMap<String, String>>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        let out = Command::new("security")
+            .args([
+                "find-generic-password",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                KEYCHAIN_ACCOUNT,
+                "-w",
+            ])
+            .output()
+            .map_err(|e| format!("macOS Keychain read failed: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let map = serde_json::from_str::<HashMap<String, String>>(&raw)
+            .map_err(|e| format!("Corrupt Keychain JSON: {e}"))?;
+        Ok(Some(map))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let vault_path = windows_vault_path()?;
+        if !vault_path.is_file() {
+            return Ok(None);
+        }
+        let ps = r#"
+Add-Type -AssemblyName System.Security
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$enc = [System.IO.File]::ReadAllBytes($env:CLUSER_VAULT_PATH)
+$dec = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+[Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($dec))
+"#;
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .env("CLUSER_VAULT_PATH", &vault_path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Windows DPAPI read failed: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let map = serde_json::from_str::<HashMap<String, String>>(&raw)
+            .map_err(|e| format!("Corrupt DPAPI vault JSON: {e}"))?;
+        Ok(Some(map))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Ok(None)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_vault_path() -> Result<std::path::PathBuf, String> {
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "APPDATA unavailable".to_string())?;
+    Ok(base.join("Cluser").join("vault.dpapi"))
+}
+
+pub fn vault_label() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macOS Keychain"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Windows DPAPI Vault"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "Local Storage"
+    }
+}

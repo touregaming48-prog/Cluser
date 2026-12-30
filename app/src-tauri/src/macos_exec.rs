@@ -299,6 +299,23 @@ impl DesktopExecutor {
                 "Gérer le bureau virtuel ({})",
                 args.get("action").and_then(Value::as_str).unwrap_or("?")
             ),
+            "list_files" => format!(
+                "Lister le dossier \"{}\"",
+                args.get("path").and_then(Value::as_str).unwrap_or("~")
+            ),
+            "read_file" => format!(
+                "Lire le fichier local \"{}\"",
+                args.get("path").and_then(Value::as_str).unwrap_or("?")
+            ),
+            "organize_files" => format!(
+                "Organiser fichiers ({}) sur \"{}\"",
+                args.get("action").and_then(Value::as_str).unwrap_or("?"),
+                args.get("path").and_then(Value::as_str).unwrap_or("?")
+            ),
+            "request_user_takeover" => format!(
+                "Passage de main utilisateur : {}",
+                args.get("reason").and_then(Value::as_str).unwrap_or("action manuelle")
+            ),
             "browser_switch_tab" => "Changer d'onglet navigateur".to_string(),
             "browser_history" => format!(
                 "Historique navigateur ({})",
@@ -677,6 +694,50 @@ impl DesktopExecutor {
                     .ok_or_else(|| "Paramètre manquant: action".to_string())?;
                 let desktop_id = args.get("desktop_id").and_then(Value::as_str);
                 self.manage_desktop(action, desktop_id)
+            }
+            "list_files" => {
+                let path = args.get("path").and_then(Value::as_str).unwrap_or("~");
+                let query = args.get("query").and_then(Value::as_str);
+                let max_results = args
+                    .get("max_results")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(40) as usize;
+                crate::fs_tools::list_files(path, query, max_results)
+            }
+            "read_file" => {
+                let path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing parameter: path".to_string())?;
+                let max_chars = args
+                    .get("max_chars")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(4000) as usize;
+                crate::fs_tools::read_local_file(path, max_chars)
+            }
+            "organize_files" => {
+                let action = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing parameter: action".to_string())?;
+                let path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing parameter: path".to_string())?;
+                let destination = args.get("destination").and_then(Value::as_str);
+                crate::fs_tools::organize_files(action, path, destination)
+            }
+            "request_user_takeover" => {
+                let reason = args
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Manual step required");
+                let instructions = args
+                    .get("instructions")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Complete this step on your screen, then click Continue.");
+                self.perm_gate
+                    .request_user_takeover(&self.app, &self.stop_flag, reason, instructions)
             }
             other => Err(format!("Outil inconnu: {other}")),
         };

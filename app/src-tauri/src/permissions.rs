@@ -17,7 +17,7 @@ pub struct PermissionPolicies {
     pub launch_app: String,
     #[serde(default = "default_ask")]
     pub manage_desktop: String,
-    #[serde(default = "default_deny")]
+    #[serde(default = "default_ask")]
     pub filesystem: String,
 }
 
@@ -27,9 +27,6 @@ fn default_session() -> String {
 fn default_ask() -> String {
     "ask".to_string()
 }
-fn default_deny() -> String {
-    "deny".to_string()
-}
 
 impl Default for PermissionPolicies {
     fn default() -> Self {
@@ -38,7 +35,7 @@ impl Default for PermissionPolicies {
             mouse_keyboard: default_ask(),
             launch_app: default_ask(),
             manage_desktop: default_ask(),
-            filesystem: default_deny(),
+            filesystem: default_ask(),
         }
     }
 }
@@ -86,9 +83,11 @@ impl PermissionGate {
             | "browser_list_tabs"
             | "inspect_canvas"
             | "inspect_screen"
-            | "set_cursor_speed" => "read_ui_tree",
+            | "set_cursor_speed"
+            | "request_user_takeover" => "read_ui_tree",
             "launch_app" | "close_app" | "open_url" | "open_search" => "launch_app",
             "manage_desktop" => "manage_desktop",
+            "list_files" | "read_file" | "organize_files" => "filesystem",
             "click_element"
             | "type_text"
             | "press_hotkey"
@@ -208,6 +207,52 @@ impl PermissionGate {
         Ok(())
     }
 
+    /// Pause cleanly for a human-in-the-loop manual step (2FA, login, CAPTCHA, checkout)
+    /// and wait until the user clicks "Continue" in the HUD or main window (up to 5 min).
+    pub fn request_user_takeover(
+        &self,
+        app: &AppHandle,
+        stop_flag: &AtomicBool,
+        reason: &str,
+        instructions: &str,
+    ) -> Result<String, String> {
+        if stop_flag.load(Ordering::SeqCst) {
+            return Err("Execution interrupted by emergency stop.".into());
+        }
+
+        let id = format!(
+            "takeover-{}",
+            self.seq.fetch_add(1, Ordering::SeqCst) + 1
+        );
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut map) = self.pending.lock() {
+            map.insert(id.clone(), tx);
+        }
+
+        // Hide AI cursor overlay so the user has an unobstructed view while taking control
+        let _ = app.emit_to("overlay", "ai-cursor-hide", ());
+
+        let payload = json!({
+            "request_id": id,
+            "reason": reason,
+            "instructions": instructions,
+        });
+        let _ = app.emit_to("main", "prompt-takeover-request", payload.clone());
+        let _ = app.emit_to("hud", "hud-takeover", payload);
+
+        let decision = self.wait_for_decision(&id, rx, stop_flag, Duration::from_secs(300))?;
+        let _ = app.emit_to("main", "prompt-takeover-cleared", &id);
+        let _ = app.emit_to("hud", "hud-takeover-cleared", &id);
+
+        if !decision.granted {
+            return Err("Manual takeover cancelled by user.".into());
+        }
+        Ok(
+            "User completed the manual step and clicked Continue. Inspect the current screen/page and continue the remaining task."
+                .to_string(),
+        )
+    }
+
     fn wait_for_decision(
         &self,
         request_id: &str,
@@ -260,6 +305,10 @@ mod tests {
         assert_eq!(PermissionGate::scope_for_tool("open_search"), "launch_app");
         assert_eq!(PermissionGate::scope_for_tool("click_element"), "mouse_keyboard");
         assert_eq!(PermissionGate::scope_for_tool("manage_desktop"), "manage_desktop");
+        assert_eq!(PermissionGate::scope_for_tool("list_files"), "filesystem");
+        assert_eq!(PermissionGate::scope_for_tool("read_file"), "filesystem");
+        assert_eq!(PermissionGate::scope_for_tool("organize_files"), "filesystem");
+        assert_eq!(PermissionGate::scope_for_tool("request_user_takeover"), "read_ui_tree");
     }
 
     #[test]

@@ -40,6 +40,15 @@ pub struct ChatHistoryEntry {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChatAttachment {
+    pub name: String,
+    pub kind: String,
+    #[serde(default)]
+    pub mime_type: String,
+    pub data: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AiPromptRequest {
     pub provider: String,
@@ -61,6 +70,10 @@ pub struct AiPromptRequest {
     pub allowed_monitors: Vec<usize>,
     #[serde(default = "default_true")]
     pub show_active_border: bool,
+    #[serde(default)]
+    pub user_memory: String,
+    #[serde(default)]
+    pub attachments: Vec<ChatAttachment>,
 }
 
 fn default_true() -> bool {
@@ -517,6 +530,56 @@ fn canonical_tools() -> Vec<CanonicalTool> {
                 }
             }),
         },
+        CanonicalTool {
+            name: "list_files",
+            description: "Safely lists files and folders in a local user directory (e.g. \"Downloads\", \"Desktop\", \"Documents\", or \"~/Projects\") sorted by most recent, with optional filename search filter. Protected by filesystem permission & security sandbox.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Directory path or shortcut (\"Downloads\", \"Desktop\", \"Documents\", \"~\", or absolute path)." },
+                    "query": { "type": "string", "description": "Optional case-insensitive filename substring filter." },
+                    "max_results": { "type": "integer", "description": "Max entries to return (1..80, default 40)." }
+                },
+                "required": ["path"]
+            }),
+        },
+        CanonicalTool {
+            name: "read_file",
+            description: "Reads a local text, Markdown, code, CSV, JSON, RTF, DOCX, or PDF file cleanly (with automatic secret redaction). Use when the user asks to inspect, summarize, or extract info from a local document.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "File path (e.g. \"~/Downloads/invoice.pdf\" or \"~/Desktop/notes.txt\")." },
+                    "max_chars": { "type": "integer", "description": "Max characters to read (200..12000, default 4000)." }
+                },
+                "required": ["path"]
+            }),
+        },
+        CanonicalTool {
+            name: "organize_files",
+            description: "Non-destructive local file organization (mkdir, move/rename, copy, or sort_by_type which sorts loose files in a folder like Downloads into Images/Documents/Audio/Videos/Archives/Code/Installers). NEVER deletes files and NEVER overwrites existing files.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "One of: \"mkdir\", \"move\", \"rename\", \"copy\", \"sort_by_type\"." },
+                    "path": { "type": "string", "description": "Target directory or source file path." },
+                    "destination": { "type": "string", "description": "Destination path (required for move, rename, copy)." }
+                },
+                "required": ["action", "path"]
+            }),
+        },
+        CanonicalTool {
+            name: "request_user_takeover",
+            description: "Pauses Cluser cleanly and hands control back to the user whenever a sensitive or human-only step appears (login, password, 2FA, CAPTCHA, final checkout/payment confirmation, or personal choice). Shows a clear Continue button in the floating HUD so the user completes the step and Cluser resumes the exact plan.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "reason": { "type": "string", "description": "Short title (e.g. \"Sign in / 2FA required\", \"CAPTCHA verification\", \"Confirm payment\")." },
+                    "instructions": { "type": "string", "description": "Clear 1-sentence instruction telling the user what to do before clicking Continue." }
+                },
+                "required": ["reason", "instructions"]
+            }),
+        },
     ]
 }
 
@@ -658,6 +721,7 @@ fn build_system_instruction(
     bridge_live: bool,
     active_tab_ctx: Option<&str>,
     disabled_extensions: &[String],
+    user_memory: &str,
 ) -> String {
     let os_hint = if cfg!(target_os = "windows") {
         "OS actuel : Windows (raccourcis Ctrl ; respecte TOUJOURS l'application exacte demandée par l'utilisateur : Word/winword, notepad, calc, explorer, msedge, chrome ; bureau virtuel via manage_desktop)."
@@ -669,6 +733,12 @@ fn build_system_instruction(
         None => user_prompt.to_string(),
     };
     let skills_block = match_skills_for_prompt(&skill_query, disabled_extensions);
+    let memory_block = if user_memory.trim().is_empty() {
+        String::new()
+    } else {
+        let trimmed: String = user_memory.trim().chars().take(1200).collect();
+        format!("\nPRÉFÉRENCES & MÉMOIRE LOCALE DE L'UTILISATEUR (opt-in) :\n{trimmed}\n")
+    };
     let tab_block = match active_tab_ctx {
         Some(tab) => format!(
             "\nONGLET NAVIGATEUR ACTUELLEMENT OUVERT : {tab}\nRÈGLE 0 (CONTEXTE DE LA PAGE OUVERTE) : Tiens TOUJOURS compte de l'onglet déjà ouvert ci-dessus ! Si l'utilisateur est DÉJÀ sur Google Maps, Google Earth, Three.js, YouTube, Amazon ou Wikipédia et demande de glisser, déplacer la carte, zoomer, chercher un lieu ou continuer une action, RESTE sur cette page (ne quitte PAS le site avec `open_search(site=\"google\")` !).\n- Sur une CARTE ou SCÈNE 3D (Google Maps, Google Earth, Three.js, Sketchfab, etc.) : appelle TOUJOURS `inspect_canvas()` AVANT de prétendre voir un lieu ou une direction ! Pour glisser la carte vers l'EST (à droite) → glisse la souris vers la GAUCHE (`from_x=0.75, to_x=0.25`) ; vers l'OUEST → glisse vers la DROITE (`from_x=0.25, to_x=0.75`) ; vers le NORD → glisse vers le BAS (`from_y=0.25, to_y=0.75`) ; vers le SUD → glisse vers le HAUT (`from_y=0.75, to_y=0.25`). Si la ville demandée est loin et la carte trop zoomée, dézoome d'abord (`scroll(direction=\"down\", amount=10)`) pour la voir sur `inspect_canvas()` puis glisse dessus — OU utilise la barre de recherche de la carte si demandé. Ne dis JAMAIS que la carte est centrée sur une ville si tu ne l'as pas réellement vérifié via `inspect_canvas()` !"
@@ -677,14 +747,15 @@ fn build_system_instruction(
     };
 
     format!(
-        "{}\n\n{}{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub quand tu n'es PAS déjà sur le bon site, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe.\n4) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n5) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.\n6) INTELLIGENCE ADAPTATIVE & APPS CRÉATIVES (FL Studio, Photoshop, Blender, Finder, Drag & Drop) : n'abandonne JAMAIS après un premier chemin bloqué — trouve une alternative ! Si une app native a une interface graphique personnalisée (FL Studio, Ableton, GarageBand, Blender, Photoshop, jeux) ou si `get_ui_tree` renvoie peu de boutons utiles, appelle `inspect_screen(scope=\"window\")` (ou `scope=\"monitor\"` pour un glisser-déposer entre 2 fenêtres comme Téléchargements → Discord) puis clique/glisse avec précision en coordonnées `0.0..1.0` (`click_element(x, y)` / `drag_mouse`).
-7) DÉBRIEF FINAL STRUCTURÉ & DÉTAILLÉ (OBLIGATOIRE après toute tâche avec actions) : Quand tu as exécuté une ou plusieurs actions sur le bureau ou le navigateur, ne te contente JAMAIS d'une seule phrase vague et ne cite JAMAIS les noms internes de tes outils techniques (`clipboard`, `browser_extract`, `open_search`, `get_ui_tree`, `click_element`, etc.). Rédige un débrief clair, pro et structuré en Markdown dans la langue de l'utilisateur :
+        "{}\n\n{}{}{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub quand tu n'es PAS déjà sur le bon site, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe. Si tu rencontres une connexion (login/2FA), un CAPTCHA ou une étape de paiement, appelle `request_user_takeover(reason, instructions)` pour laisser l'utilisateur faire cette étape puis reprendre automatiquement dès qu'il clique Continuer !\n4) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n5) État de l'extension navigateur DOM : {}. Si elle est non connectée et que `get_ui_tree` ne voit pas le contenu web, ne boucle pas : ouvre simplement la bonne page de recherche avec `open_search` et informe l'utilisateur en 1 phrase.\n6) INTELLIGENCE ADAPTATIVE, FICHIERS LOCAUX & APPS CRÉATIVES : Pour lister, lire (TXT/CSV/JSON/PDF/DOCX) ou trier des fichiers locaux (ex. Téléchargements, Bureau, Documents), utilise directement `list_files`, `read_file` et `organize_files` (ultra rapide et sécurisé) au lieu de cliquer lentement dans Finder/Explorateur ! Et pour les apps natives créatives (FL Studio, Ableton, GarageBand, Blender, Photoshop, jeux), appelle `inspect_screen(scope=\"window\")` (ou `scope=\"monitor\"` pour un glisser-déposer entre 2 fenêtres) puis clique/glisse avec précision en coordonnées `0.0..1.0`.
+7) DÉBRIEF FINAL STRUCTURÉ & DÉTAILLÉ (OBLIGATOIRE après toute tâche avec actions) : Quand tu as exécuté une ou plusieurs actions sur le bureau ou le navigateur, ne te contente JAMAIS d'une seule phrase vague et ne cite JAMAIS les noms internes de tes outils techniques (`clipboard`, `browser_extract`, `open_search`, `get_ui_tree`, `click_element`, `list_files`, etc.). Rédige un débrief clair, pro et structuré en Markdown dans la langue de l'utilisateur :
    - Commence par un court titre ou résumé clair en **gras** confirmant l'objectif atteint.
-   - Ajoute une liste à puces (`- ...`) détaillant concrètement chaque étape clé réalisée (site ou app ouverte, recherche effectuée, contenu/image trouvé, élément cliqué, texte ou image copié, etc.).
+   - Ajoute une liste à puces (`- ...`) détaillant concrètement chaque étape clé réalisée (site ou app ouverte, recherche effectuée, contenu/image trouvé, élément cliqué, fichier lu/trié, texte ou image copié, etc.).
    - Termine par une courte ligne **Résultat / Suite** précisant l'état actuel sur l'écran (ou l'action immédiate disponible, ex. image prête à coller avec `Cmd+V` / `Ctrl+V`, ou résumé utile de ce qui a été trouvé).
    - Pour une simple question conversationnelle sans outil, réponds normalement et directement.{}",
         base_prompt,
         os_hint,
+        memory_block,
         tab_block,
         if bridge_live {
             "CONNECTÉE (DOM 5 ms actif — utilise browser_extract / get_ui_tree + click_element)"
@@ -693,6 +764,18 @@ fn build_system_instruction(
         },
         skills_block
     )
+}
+
+fn enrich_prompt_with_text_attachments(prompt: &str, attachments: &[ChatAttachment]) -> String {
+    let mut out = prompt.to_string();
+    for att in attachments {
+        if att.kind != "image" && !att.data.trim().is_empty() {
+            let safe = crate::fs_tools::redact_file_secrets(&att.data);
+            let snippet: String = safe.chars().take(6000).collect();
+            out.push_str(&format!("\n\n[Attached file: {}]\n{}", att.name, snippet));
+        }
+    }
+    out
 }
 
 fn extract_message_text(msg: &Value) -> String {
@@ -956,6 +1039,7 @@ fn has_mutating_trace(traces: &[ExecutedTrace]) -> bool {
                 | "drag_mouse"
                 | "hold_key"
                 | "clipboard"
+                | "organize_files"
         )
     })
 }
@@ -1508,6 +1592,7 @@ fn call_gemini_agent_loop(
         bridge_live,
         active_tab_ctx.as_deref(),
         &req.disabled_extensions,
+        &req.user_memory,
     );
     let mut executor = DesktopExecutor::new(
         app.clone(),
@@ -1536,9 +1621,20 @@ fn call_gemini_agent_loop(
             json!({ "role": role, "parts": [{ "text": snippet }] })
         })
         .collect();
+    let mut user_parts: Vec<Value> = vec![json!({
+        "text": enrich_prompt_with_text_attachments(&req.prompt, &req.attachments)
+    })];
+    for att in &req.attachments {
+        if att.kind == "image" && !att.data.trim().is_empty() {
+            let mime = if att.mime_type.is_empty() { "image/png" } else { att.mime_type.as_str() };
+            user_parts.push(json!({
+                "inlineData": { "mimeType": mime, "data": att.data }
+            }));
+        }
+    }
     contents.push(json!({
         "role": "user",
-        "parts": [{ "text": req.prompt }]
+        "parts": user_parts
     }));
 
     let mut total_in: u64 = 0;
@@ -1771,6 +1867,7 @@ fn call_claude_agent_loop(
         bridge_live,
         active_tab_ctx.as_deref(),
         &req.disabled_extensions,
+        &req.user_memory,
     );
     let mut executor = DesktopExecutor::new(
         app.clone(),
@@ -1799,10 +1896,31 @@ fn call_claude_agent_loop(
             json!({ "role": role, "content": snippet })
         })
         .collect();
-    messages.push(json!({
-        "role": "user",
-        "content": req.prompt
-    }));
+    let enriched = enrich_prompt_with_text_attachments(&req.prompt, &req.attachments);
+    let image_atts: Vec<&ChatAttachment> = req
+        .attachments
+        .iter()
+        .filter(|a| a.kind == "image" && !a.data.trim().is_empty())
+        .collect();
+    if image_atts.is_empty() {
+        messages.push(json!({
+            "role": "user",
+            "content": enriched
+        }));
+    } else {
+        let mut blocks: Vec<Value> = vec![json!({ "type": "text", "text": enriched })];
+        for att in image_atts {
+            let mime = if att.mime_type.is_empty() { "image/png" } else { att.mime_type.as_str() };
+            blocks.push(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": mime, "data": att.data }
+            }));
+        }
+        messages.push(json!({
+            "role": "user",
+            "content": blocks
+        }));
+    }
     let mut ui_tree_tool_ids: HashSet<String> = HashSet::new();
 
     let mut total_in: u64 = 0;
@@ -2054,6 +2172,7 @@ fn call_openai_agent_loop(
         bridge_live,
         active_tab_ctx.as_deref(),
         &req.disabled_extensions,
+        &req.user_memory,
     );
     let mut executor = DesktopExecutor::new(
         app.clone(),
@@ -2078,7 +2197,25 @@ fn call_openai_agent_loop(
             messages.push(json!({ "role": role, "content": snippet }));
         }
     }
-    messages.push(json!({ "role": "user", "content": req.prompt }));
+    let enriched_openai = enrich_prompt_with_text_attachments(&req.prompt, &req.attachments);
+    let openai_imgs: Vec<&ChatAttachment> = req
+        .attachments
+        .iter()
+        .filter(|a| a.kind == "image" && !a.data.trim().is_empty())
+        .collect();
+    if openai_imgs.is_empty() {
+        messages.push(json!({ "role": "user", "content": enriched_openai }));
+    } else {
+        let mut parts: Vec<Value> = vec![json!({ "type": "text", "text": enriched_openai })];
+        for att in openai_imgs {
+            let mime = if att.mime_type.is_empty() { "image/png" } else { att.mime_type.as_str() };
+            parts.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:{mime};base64,{}", att.data) }
+            }));
+        }
+        messages.push(json!({ "role": "user", "content": parts }));
+    }
 
     let mut total_in: u64 = 0;
     let mut total_out: u64 = 0;
@@ -2367,6 +2504,7 @@ fn call_ollama_agent_loop(
         bridge_live,
         active_tab_ctx.as_deref(),
         &req.disabled_extensions,
+        &req.user_memory,
     );
     let mut executor = DesktopExecutor::new(
         app.clone(),
@@ -2390,7 +2528,21 @@ fn call_ollama_agent_loop(
             messages.push(json!({ "role": role, "content": snippet }));
         }
     }
-    messages.push(json!({ "role": "user", "content": req.prompt }));
+    let enriched_ollama = enrich_prompt_with_text_attachments(&req.prompt, &req.attachments);
+    let ollama_imgs: Vec<String> = if ollama_model_supports_vision(&active_model) {
+        req.attachments
+            .iter()
+            .filter(|a| a.kind == "image" && !a.data.trim().is_empty())
+            .map(|a| a.data.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if ollama_imgs.is_empty() {
+        messages.push(json!({ "role": "user", "content": enriched_ollama }));
+    } else {
+        messages.push(json!({ "role": "user", "content": enriched_ollama, "images": ollama_imgs }));
+    }
 
     let mut total_in: u64 = 0;
     let mut total_out: u64 = 0;
@@ -2631,7 +2783,7 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 23);
+        assert_eq!(count, 27);
         assert!(detect_prompt_cursor_speed("bouge plus lentement stp") < 0.5);
         assert!(detect_prompt_cursor_speed("fais ça au ralenti") < 0.35);
         assert!(detect_prompt_cursor_speed("va plus vite") > 1.5);

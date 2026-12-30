@@ -76,6 +76,21 @@ interface ProviderConfigMeta {
   isUrl?: boolean;
 }
 
+interface ChatAttachmentItem {
+  id: string;
+  name: string;
+  kind: "image" | "text";
+  mime_type: string;
+  data: string;
+  previewUrl?: string;
+}
+
+interface PendingTakeover {
+  request_id: string;
+  reason: string;
+  instructions: string;
+}
+
 interface ChatMessage {
   id: number;
   role: "user" | "assistant";
@@ -86,6 +101,7 @@ interface ChatMessage {
   inputTokens?: number;
   outputTokens?: number;
   durationMs?: number;
+  attachmentNames?: string[];
   isLive?: boolean;
   needsSetup?: boolean;
   isOffline?: boolean;
@@ -370,7 +386,7 @@ let policies: Record<PermissionScope, ScopePolicy> = {
   mouse_keyboard: "ask",
   launch_app: "ask",
   manage_desktop: "ask",
-  filesystem: "deny",
+  filesystem: "ask",
 };
 
 interface OpenWindowDto {
@@ -706,6 +722,119 @@ let voiceSpeechRec: BrowserSpeechRecognition | null = null;
 let voiceSpeechRecWorking = false;
 
 const expandedDebriefIds = new Set<number>();
+
+// ───────── V2 State: Hands-Free Voice Q&A, Attachments, Takeover, Local Memory & Keychain ─────────
+let handsFreeVoiceMode = localStorage.getItem("cluser_handsfree_voice") === "1";
+let ttsSpeaking = false;
+let voiceSilenceTicks = 0;
+let voiceHeardSpeech = false;
+let pendingAttachments: ChatAttachmentItem[] = [];
+let pendingTakeover: PendingTakeover | null = null;
+let keychainVaultLabel = "";
+let keychainBacked = false;
+let memoryEnabled = localStorage.getItem("cluser_memory_enabled") === "1";
+let userMemoryText = localStorage.getItem("cluser_user_memory") ?? "";
+
+function saveMemoryPrefs(): void {
+  localStorage.setItem("cluser_memory_enabled", memoryEnabled ? "1" : "0");
+  localStorage.setItem("cluser_user_memory", userMemoryText);
+}
+
+function speakResponseText(text: string): void {
+  const clean = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[`*#_>-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return;
+  // Keep voice readback crisp (first ~280 chars / ~2 sentences)
+  const spoken = clean.length > 280 ? `${clean.slice(0, 276)}…` : clean;
+  ttsSpeaking = true;
+  void invoke("speak_tts", { text: spoken, locale })
+    .catch(() => {
+      try {
+        if ("speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(spoken);
+          u.lang = locale === "fr" ? "fr-FR" : locale === "zh" ? "zh-CN" : "en-US";
+          window.speechSynthesis.speak(u);
+        }
+      } catch {
+        // ignore
+      }
+    })
+    .finally(() => {
+      window.setTimeout(() => {
+        ttsSpeaking = false;
+      }, 6000);
+    });
+}
+
+function stopSpeaking(): void {
+  ttsSpeaking = false;
+  void invoke("stop_tts").catch(() => {});
+  try {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  } catch {
+    // ignore
+  }
+}
+
+async function addFilesAsAttachments(fileList: FileList | File[]): Promise<void> {
+  const files = Array.from(fileList);
+  for (const file of files) {
+    if (pendingAttachments.length >= 4) {
+      showToast(L("Maximum 4 pièces jointes par message.", "Maximum 4 attachments per prompt."));
+      break;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      showToast(
+        L(
+          `${file.name} dépasse 4 Mo (trop lourd pour le chat).`,
+          `${file.name} exceeds 4 MB limit.`
+        )
+      );
+      continue;
+    }
+    if (file.type.startsWith("image/")) {
+      const dataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => resolve("");
+        reader.readAsDataURL(file);
+      });
+      const comma = dataUrl.indexOf(",");
+      if (comma > 0) {
+        pendingAttachments = [
+          ...pendingAttachments,
+          {
+            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name || "image.png",
+            kind: "image",
+            mime_type: file.type || "image/png",
+            data: dataUrl.slice(comma + 1),
+            previewUrl: dataUrl,
+          },
+        ];
+      }
+    } else {
+      const text = await file.text().catch(() => "");
+      if (text.trim()) {
+        pendingAttachments = [
+          ...pendingAttachments,
+          {
+            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name || "document.txt",
+            kind: "text",
+            mime_type: file.type || "text/plain",
+            data: text.slice(0, 12_000),
+          },
+        ];
+      }
+    }
+  }
+  render();
+}
 
 function joinVoiceText(base: string, spoken: string): string {
   const b = base.trimEnd();
@@ -1089,13 +1218,33 @@ async function startVoiceRecording(): Promise<void> {
   }
 
   voiceState = "recording";
+  voiceSilenceTicks = 0;
+  voiceHeardSpeech = false;
   render();
 
   // Start instant browser SpeechRecognition if available, plus rolling WAV live fallback every 1.4s
   tryStartBrowserSpeechRecognition();
   voiceLiveIntervalId = window.setInterval(() => {
     void runLiveRollingTranscriptionTick();
-  }, 1400);
+    // Hands-Free Voice Mode: auto-send after ~2.4s of silence once speech was detected!
+    if (handsFreeVoiceMode && voiceState === "recording") {
+      const recentRms =
+        voiceBackendMode === "web"
+          ? computeChunksRms(voicePcmChunks, Math.max(0, voicePcmChunks.length - 8))
+          : 0;
+      if (recentRms > 0.012 || voiceLastLiveText.trim().length > 0) {
+        if (recentRms > 0.012) {
+          voiceHeardSpeech = true;
+          voiceSilenceTicks = 0;
+        } else if (voiceHeardSpeech || voiceLastLiveText.trim().length >= 3) {
+          voiceSilenceTicks += 1;
+          if (voiceSilenceTicks >= 2 && voiceElapsedSec >= 2) {
+            void stopAndTranscribeVoice(true);
+          }
+        }
+      }
+    }
+  }, 1200);
 
   voiceTimerId = window.setInterval(() => {
     voiceElapsedSec += 1;
@@ -1127,8 +1276,9 @@ async function cancelVoiceRecording(): Promise<void> {
   }
 }
 
-async function stopAndTranscribeVoice(): Promise<void> {
+async function stopAndTranscribeVoice(autoSubmitOverride = false): Promise<void> {
   if (voiceState !== "recording") return;
+  const shouldAutoSend = autoSubmitOverride || handsFreeVoiceMode;
   const wasNative = voiceBackendMode === "native";
   const chunksSnapshot = voicePcmChunks;
   const sampleRateSnapshot = voiceSampleRate;
@@ -1145,6 +1295,11 @@ async function stopAndTranscribeVoice(): Promise<void> {
     const cleaned = finalSpoken.trim();
     if (cleaned) {
       draftPrompt = joinVoiceText(baseSnapshot, cleaned);
+      if (shouldAutoSend && draftPrompt.trim()) {
+        const toSend = draftPrompt.trim();
+        submitPrompt(toSend);
+        return;
+      }
       render();
       requestAnimationFrame(() => {
         const inp = document.querySelector<HTMLTextAreaElement>("#prompt-input");
@@ -1312,6 +1467,8 @@ const ICONS = {
   pause: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`,
   stop: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>`,
   mic: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>`,
+  paperclip: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
+  volume: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
   arrowUp: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>`,
   chevron: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
@@ -1324,7 +1481,18 @@ function t() {
 }
 
 function saveApiKeys(): void {
-  localStorage.setItem("noname_api_keys", JSON.stringify(apiKeys));
+  // Store encrypted in native OS vault (macOS Keychain / Windows DPAPI)
+  void invoke<string>("save_secure_api_keys", { keys: { ...apiKeys } })
+    .then((vault) => {
+      keychainBacked = true;
+      keychainVaultLabel = vault;
+      // Keep only non-secret Ollama local URL in localStorage once vaulted
+      localStorage.setItem("noname_api_keys", JSON.stringify({ ollama: apiKeys.ollama }));
+    })
+    .catch(() => {
+      // Graceful fallback if OS vault is unavailable
+      localStorage.setItem("noname_api_keys", JSON.stringify(apiKeys));
+    });
 }
 
 function saveUsage(): void {
@@ -1474,7 +1642,11 @@ function resolvePermission(granted: boolean, remember: boolean): void {
   render();
 }
 
-async function executePromptWithModel(text: string, model: ModelMeta): Promise<void> {
+async function executePromptWithModel(
+  text: string,
+  model: ModelMeta,
+  attachmentsSnapshot: ChatAttachmentItem[] = []
+): Promise<void> {
   const dict = t();
   const hasKey = model.provider === "ollama" ? Boolean(apiKeys.ollama.trim()) : Boolean(apiKeys[model.provider].trim());
 
@@ -1528,8 +1700,15 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
           disabled_extensions: Array.from(disabledExtensions),
           allowed_monitors: [...allowedMonitors],
           show_active_border: showActiveBorder,
+          user_memory: memoryEnabled ? userMemoryText : "",
+          attachments: attachmentsSnapshot.map((a) => ({
+            name: a.name,
+            kind: a.kind,
+            mime_type: a.mime_type,
+            data: a.data,
+          })),
           system_prompt:
-            "Tu es l'agent desktop Cluser. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, close_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, wait_ms) puis rédige un débrief final clair et détaillé en Markdown.",
+            "Tu es l'agent desktop Cluser. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, close_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, list_files, read_file, organize_files, request_user_takeover, wait_ms) puis rédige un débrief final clair et détaillé en Markdown.",
         },
       });
       const durationMs = Math.max(100, Math.round(performance.now() - startedAt));
@@ -1540,12 +1719,13 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
         summary: tr.summary,
         tokens: tr.tokens,
       }));
+      const replyText = resp.text || "(Réponse vide)";
       messages = [
         ...messages,
         {
           id: msgSeq++,
           role: "assistant",
-          text: resp.text || "(Réponse vide)",
+          text: replyText,
           timestamp: Date.now(),
           modelLabel: `${model.providerLabel} · ${model.name}`,
           isLive: true,
@@ -1556,6 +1736,9 @@ async function executePromptWithModel(text: string, model: ModelMeta): Promise<v
         },
       ];
       syncActiveConversation();
+      if (handsFreeVoiceMode) {
+        speakResponseText(replyText);
+      }
     } catch (err) {
       const rawErr = String(err);
       const lowErr = rawErr.toLowerCase();
@@ -1645,15 +1828,26 @@ function submitPrompt(rawText: string): void {
   }
 
   const now = Date.now();
+  const attachmentsToSend = [...pendingAttachments];
+  pendingAttachments = [];
   agentState = "ready";
   modelMenuOpen = false;
   draftPrompt = "";
 
-  messages = [...messages, { id: msgSeq++, role: "user", text, timestamp: now }];
+  messages = [
+    ...messages,
+    {
+      id: msgSeq++,
+      role: "user",
+      text,
+      timestamp: now,
+      attachmentNames: attachmentsToSend.map((a) => a.name),
+    },
+  ];
   syncActiveConversation(text);
 
   const runAction = () => {
-    void executePromptWithModel(text, model);
+    void executePromptWithModel(text, model, attachmentsToSend);
   };
 
   const launchOrAskPermission = () => {
@@ -1915,6 +2109,10 @@ function getToolDisplayLabel(tool: string): { label: string; badge: string } {
     inspect_screen: { fr: "Vision écran natif", en: "Native screen vision", badge: "VIS" },
     batch_actions: { fr: "Séquence d'actions", en: "Action batch", badge: "BATCH" },
     set_cursor_speed: { fr: "Vitesse du curseur", en: "Cursor speed", badge: "SPD" },
+    list_files: { fr: "Liste de fichiers", en: "List files", badge: "FILE" },
+    read_file: { fr: "Lecture de fichier", en: "Read local file", badge: "READ" },
+    organize_files: { fr: "Organisation fichiers", en: "Organize files", badge: "SORT" },
+    request_user_takeover: { fr: "Passage de main", en: "User takeover", badge: "HAND" },
     wait_ms: { fr: "Synchronisation", en: "Sync wait", badge: "SYNC" },
   };
   const found = map[tool];
@@ -2024,6 +2222,15 @@ function renderPromptPage(): string {
           </div>
         </div>
         <div class="actions-bar">
+          <button
+            id="btn-voice-handsfree"
+            class="btn ${handsFreeVoiceMode ? "btn-primary" : ""}"
+            type="button"
+            title="${L("Mode vocal mains-libres : envoi auto + réponse vocale", "Hands-free voice Q&A: auto-send + spoken reply")}"
+          >
+            ${ICONS.volume}
+            <span>${handsFreeVoiceMode ? L("Vocal Q&R : ON", "Voice Q&A: ON") : L("Vocal Q&R", "Voice Q&A")}</span>
+          </button>
           <div class="segmented" role="tablist">
             <button class="seg-btn ${controlMode === "supervised" ? "active" : ""}" data-mode="supervised">${dict.prompt.supervised}</button>
             <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">${dict.prompt.autonomous}</button>
@@ -2142,7 +2349,13 @@ function renderPromptPage(): string {
                         <div class="offline-sub">${escapeHtml(msg.text)}</div>`
                       : msg.role === "assistant"
                       ? renderAssistantMarkdown(msg.text)
-                      : `<div>${escapeHtml(msg.text)}</div>`
+                      : `<div>${escapeHtml(msg.text)}</div>${
+                          msg.attachmentNames && msg.attachmentNames.length > 0
+                            ? `<div class="att-msg-chips">${msg.attachmentNames
+                                .map((n) => `<span class="att-msg-chip">${ICONS.paperclip} ${escapeHtml(n)}</span>`)
+                                .join("")}</div>`
+                            : ""
+                        }`
                   }
                   ${
                     msg.needsSetup
@@ -2169,8 +2382,8 @@ function renderPromptPage(): string {
                   <span>${formatTime(msg.timestamp)}</span>
                   ${
                     msg.role === "user"
-                      ? `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-pin-prompt="${escapeHtml(msg.text)}">${L("+ Modèle", "+ Model")}</button>`
-                      : ""
+                      ? `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-pin-prompt="${escapeHtml(msg.text)}">${L("+ Routine", "+ Routine")}</button>`
+                      : `<button class="text-btn" style="font-size:10.5px; margin-left:4px;" data-speak-msg="${msg.id}" title="${L("Lire à voix haute", "Read aloud")}">${ICONS.volume}</button>`
                   }
                 </div>
               </div>`
@@ -2217,7 +2430,29 @@ function renderPromptPage(): string {
             : ""
         }
         ${renderModelPopover()}
-        <div class="composer">
+        <div class="composer" id="composer-dropzone">
+          ${
+            pendingAttachments.length > 0
+              ? `<div class="att-bar">
+                  ${pendingAttachments
+                    .map((att) =>
+                      att.kind === "image" && att.previewUrl
+                        ? `<div class="att-chip is-image">
+                            <img src="${att.previewUrl}" alt="${escapeHtml(att.name)}" />
+                            <span>${escapeHtml(att.name)}</span>
+                            <button type="button" class="att-del" data-del-att="${att.id}">×</button>
+                          </div>`
+                        : `<div class="att-chip">
+                            ${ICONS.paperclip}
+                            <span>${escapeHtml(att.name)}</span>
+                            <button type="button" class="att-del" data-del-att="${att.id}">×</button>
+                          </div>`
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
+          <input id="chat-file-input" type="file" multiple accept="image/*,.txt,.md,.csv,.json,.js,.ts,.py,.rs,.html,.css,.xml,.yaml,.yml,.log" style="display:none;" />
           <textarea
             id="prompt-input"
             class="composer-input"
@@ -2235,6 +2470,13 @@ function renderPromptPage(): string {
               <span class="mcp-pill">${ready ? dict.prompt.liveModeBadge : dict.prompt.simModeBadge}</span>
             </div>
             <div class="composer-right">
+              ${
+                voiceState === "idle"
+                  ? `<button id="btn-attach-file" class="mic-btn" type="button" ${sendingPrompt ? "disabled" : ""} title="${L("Joindre une image ou un fichier (ou glisser-déposer)", "Attach image or file (or drag & drop)")}">
+                      ${ICONS.paperclip}
+                    </button>`
+                  : ""
+              }
               ${
                 voiceState === "recording"
                   ? `<div class="voice-pill" role="status" aria-live="polite">
@@ -2991,6 +3233,48 @@ function renderSettingsGeneralTab(): string {
 
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="card-header">
+        <span class="card-title">${L("Mémoire locale & Routines 1-clic (100 % privé)", "Local Memory & 1-Click Routines (100% private)")}</span>
+        <button id="switch-memory-enabled" class="switch ${memoryEnabled ? "on" : ""}" aria-label="Toggle local user memory"></button>
+      </div>
+      <div class="api-row">
+        <div class="toggle-desc" style="margin-bottom: 6px;">${L(
+          "Optionnel : enregistre tes préférences locales (navigateur favori, dossier de travail, ton de réponse). Stocké uniquement sur ton ordinateur, injecté uniquement si activé.",
+          "Optional: store personal preferences locally (default browser, work folder, preferred reply style). Stored only on your device and used only when enabled."
+        )}</div>
+        <textarea
+          id="input-user-memory"
+          class="field-input"
+          rows="3"
+          style="height: auto; padding: 10px 12px; resize: vertical;"
+          placeholder="${escapeHtml(L(
+            "Ex : Mon navigateur principal est Chrome. Mon dossier projets est ~/Projects. Réponds toujours en français de manière concise.",
+            "e.g. Primary browser is Chrome. Work folder is ~/Projects. Always reply concisely."
+          ))}"
+        >${escapeHtml(userMemoryText)}</textarea>
+      </div>
+      <div class="api-row">
+        <div class="api-row-head" style="margin-bottom: 6px;">
+          <div>
+            <div class="toggle-title">${L("Routines enregistrées", "Saved 1-Click Routines")} (${promptTemplates.length})</div>
+            <div class="toggle-desc">${L("Clique sur « + Routine » sous n'importe quel prompt envoyé pour l'ajouter ici, ou lance une routine en 1 clic.", "Click '+ Routine' under any sent prompt to pin it here, or run any routine in 1 click.")}</div>
+          </div>
+        </div>
+        <div class="suggestions" style="justify-content: flex-start; margin-top: 2px; max-width: 100%;">
+          ${promptTemplates
+            .map(
+              (tpl) => `
+              <span class="template-chip-wrap">
+                <button class="suggestion-chip" data-run-routine="${escapeHtml(tpl.prompt)}" title="${escapeHtml(tpl.prompt)}">▶ ${escapeHtml(tpl.title)}</button>
+                <button class="tpl-del-btn" data-del-template="${tpl.id}" title="${L("Supprimer", "Delete")}">×</button>
+              </span>`
+            )
+            .join("")}
+        </div>
+      </div>
+    </section>
+
+    <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
+      <div class="card-header">
         <span class="card-title">${dict.settings.aboutSection}</span>
       </div>
       <div class="toggle-row">
@@ -3065,11 +3349,14 @@ function renderSettingsGeneralTab(): string {
 
 function renderSettingsModelsTab(): string {
   const dict = t();
+  const vaultBadge = keychainVaultLabel
+    ? `${keychainBacked ? "🔒" : "🛡"} ${escapeHtml(keychainVaultLabel)}`
+    : escapeHtml(dict.settings.apiSectionHint);
   return `
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="card-header">
         <span class="card-title">${dict.settings.apiSection}</span>
-        <span style="font-size: 11px; color: var(--text-tertiary);">${dict.settings.apiSectionHint}</span>
+        <span class="${keychainBacked ? "badge-ok" : "nav-badge"}">${vaultBadge}</span>
       </div>
 
       ${PROVIDERS.map((p) => {
@@ -3671,6 +3958,32 @@ function renderWebExtOfferModal(): string {
               ? `<button id="btn-web-offer-run" class="btn btn-primary">Lancer ma demande →</button>`
               : `<button id="btn-web-offer-later" class="btn btn-primary">Continuer maintenant →</button>`
           }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderTakeoverModal(): string {
+  if (!pendingTakeover) return "";
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-sheet">
+        <div class="modal-head">
+          <div class="empty-icon" style="margin-bottom: 0; color: #818cf8;">${ICONS.shield}</div>
+          <div class="modal-title">${L("À toi la main · Étape manuelle", "Your turn · Manual Takeover")}</div>
+        </div>
+        <p class="modal-sub">${L(
+          "Cluser s'est mis en pause pour te laisser effectuer cette étape sensible en toute sécurité.",
+          "Cluser paused cleanly so you can complete this sensitive step safely."
+        )}</p>
+        <div class="modal-detail">
+          <div><strong>${escapeHtml(pendingTakeover.reason)}</strong></div>
+          <div style="color: var(--text-secondary);">${escapeHtml(pendingTakeover.instructions)}</div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-takeover-cancel" class="btn btn-danger">${L("Annuler", "Cancel")}</button>
+          <button id="btn-takeover-resume" class="btn btn-primary">${L("J'ai fini, continuer →", "I'm done, continue →")}</button>
         </div>
       </div>
     </div>
@@ -4959,6 +5272,119 @@ function bindEvents(): void {
     void cancelVoiceRecording();
   });
 
+  document.querySelector("#btn-voice-handsfree")?.addEventListener("click", () => {
+    handsFreeVoiceMode = !handsFreeVoiceMode;
+    localStorage.setItem("cluser_handsfree_voice", handsFreeVoiceMode ? "1" : "0");
+    if (!handsFreeVoiceMode) stopSpeaking();
+    showToast(
+      handsFreeVoiceMode
+        ? L("Mode Vocal Q&R activé : parle, envoi auto après silence + réponse vocale !", "Hands-Free Voice Q&A enabled: auto-send on silence + spoken reply!")
+        : L("Mode Vocal Q&R désactivé.", "Hands-Free Voice Q&A disabled.")
+    );
+    render();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-speak-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.speakMsg);
+      const found = messages.find((m) => m.id === id);
+      if (!found) return;
+      if (ttsSpeaking) {
+        stopSpeaking();
+      } else {
+        speakResponseText(found.text);
+      }
+    });
+  });
+
+  // Chat attachments (button, paste image, drag & drop)
+  const fileInput = document.querySelector<HTMLInputElement>("#chat-file-input");
+  document.querySelector("#btn-attach-file")?.addEventListener("click", () => {
+    fileInput?.click();
+  });
+  fileInput?.addEventListener("change", () => {
+    if (fileInput.files && fileInput.files.length > 0) {
+      void addFilesAsAttachments(fileInput.files);
+      fileInput.value = "";
+    }
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-del-att]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.delAtt;
+      pendingAttachments = pendingAttachments.filter((a) => a.id !== id);
+      render();
+    });
+  });
+  const dropZone = document.querySelector<HTMLDivElement>("#composer-dropzone");
+  if (dropZone) {
+    dropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropZone.classList.add("is-dragover");
+    });
+    dropZone.addEventListener("dragleave", () => {
+      dropZone.classList.remove("is-dragover");
+    });
+    dropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropZone.classList.remove("is-dragover");
+      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+        void addFilesAsAttachments(e.dataTransfer.files);
+      }
+    });
+  }
+  input?.addEventListener("paste", (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      void addFilesAsAttachments(files);
+    }
+  });
+
+  // Takeover modal buttons
+  document.querySelector("#btn-takeover-resume")?.addEventListener("click", () => {
+    if (!pendingTakeover) return;
+    const id = pendingTakeover.request_id;
+    pendingTakeover = null;
+    render();
+    void invoke("resolve_user_takeover", { requestId: id, resume: true }).catch(() => {});
+  });
+  document.querySelector("#btn-takeover-cancel")?.addEventListener("click", () => {
+    if (!pendingTakeover) return;
+    const id = pendingTakeover.request_id;
+    pendingTakeover = null;
+    render();
+    void invoke("resolve_user_takeover", { requestId: id, resume: false }).catch(() => {});
+  });
+
+  // Local Memory & Routines controls
+  document.querySelector("#switch-memory-enabled")?.addEventListener("click", () => {
+    memoryEnabled = !memoryEnabled;
+    saveMemoryPrefs();
+    render();
+  });
+  document.querySelector<HTMLTextAreaElement>("#input-user-memory")?.addEventListener("input", (e) => {
+    userMemoryText = (e.target as HTMLTextAreaElement).value;
+    saveMemoryPrefs();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-run-routine]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const promptText = btn.dataset.runRoutine ?? "";
+      if (!promptText.trim()) return;
+      activeTab = "prompt";
+      render();
+      submitPrompt(promptText);
+    });
+  });
+
   document.querySelectorAll<HTMLButtonElement>("[data-toggle-debrief]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = Number(btn.dataset.toggleDebrief);
@@ -5104,6 +5530,7 @@ function render(): void {
       </main>
     </div>
     ${renderWebExtOfferModal()}
+    ${renderTakeoverModal()}
     ${renderPermissionModal()}
     ${renderOnboardingModal()}
     ${renderExtCreateModal()}
@@ -5164,6 +5591,18 @@ window.addEventListener("online", () => {
 window.addEventListener("offline", () => {
   isOffline = true;
   render();
+});
+
+// Hot-plug monitor auto-refresh whenever window regains focus or display geometry changes
+window.addEventListener("focus", () => {
+  void invoke<MonitorDto[]>("list_monitors")
+    .then((mons) => {
+      if (mons.length !== monitors.length || JSON.stringify(mons) !== JSON.stringify(monitors)) {
+        monitors = mons;
+        if (activeTab === "settings" && settingsSubTab === "permissions") render();
+      }
+    })
+    .catch(() => {});
 });
 
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -5258,7 +5697,17 @@ async function bootstrap(): Promise<void> {
       overlayVisible = false;
       demoRunning = false;
       pendingPermission = null;
+      pendingTakeover = null;
+      stopSpeaking();
       showToast(t().permissions.stopToast);
+    }),
+    safeListen<PendingTakeover>("prompt-takeover-request", (event) => {
+      pendingTakeover = event.payload;
+      safeRender();
+    }),
+    safeListen<string>("prompt-takeover-cleared", () => {
+      pendingTakeover = null;
+      safeRender();
     }),
     safeListen<{ tab?: TabId; subtab?: SettingsSubTab; new_chat?: boolean }>(
       "tray-navigate",
@@ -5387,6 +5836,26 @@ async function bootstrap(): Promise<void> {
     }),
     invoke<MonitorDto[]>("list_monitors").then((mons) => {
       monitors = mons;
+    }),
+    invoke<string>("get_keychain_status").then((label) => {
+      keychainVaultLabel = label;
+    }),
+    invoke<Record<string, string> | null>("load_secure_api_keys").then((vaulted) => {
+      if (vaulted && Object.keys(vaulted).length > 0) {
+        apiKeys = { ...apiKeys, ...vaulted } as Record<ProviderId, string>;
+        keychainBacked = true;
+        // Strip legacy plaintext cloud keys from localStorage once confirmed in OS vault
+        localStorage.setItem("noname_api_keys", JSON.stringify({ ollama: apiKeys.ollama }));
+        safeRender();
+      } else {
+        // Auto-migrate existing plaintext keys into OS Keychain on first launch
+        const hasCloudKey = (Object.keys(apiKeys) as ProviderId[]).some(
+          (p) => p !== "ollama" && Boolean(apiKeys[p]?.trim())
+        );
+        if (hasCloudKey) {
+          saveApiKeys();
+        }
+      }
     }),
     !isOffline ? runUpdateCheck(false) : Promise.resolve(),
   ]);

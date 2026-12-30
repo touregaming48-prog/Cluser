@@ -1,6 +1,8 @@
 mod ai;
 mod browser_bridge;
+mod fs_tools;
 mod ipc;
+mod keychain;
 mod macos_exec;
 mod permissions;
 mod skills;
@@ -25,6 +27,7 @@ struct SharedState {
     browser: BrowserBridge,
     perm_gate: PermissionGate,
     mic_recorder: Mutex<Option<(Child, std::path::PathBuf)>>,
+    tts_child: Mutex<Option<Child>>,
 }
 
 #[derive(Serialize)]
@@ -1104,6 +1107,116 @@ fn send_permission_decision(
 }
 
 #[tauri::command]
+fn resolve_user_takeover(
+    state: State<SharedState>,
+    request_id: String,
+    resume: bool,
+) -> Result<bool, String> {
+    Ok(state.perm_gate.resolve(&request_id, resume, false))
+}
+
+#[tauri::command]
+fn save_secure_api_keys(keys: std::collections::HashMap<String, String>) -> Result<String, String> {
+    keychain::save_api_keys_secure(&keys)
+}
+
+#[tauri::command]
+fn load_secure_api_keys() -> Result<Option<std::collections::HashMap<String, String>>, String> {
+    keychain::load_api_keys_secure()
+}
+
+#[tauri::command]
+fn get_keychain_status() -> String {
+    keychain::vault_label().to_string()
+}
+
+#[tauri::command]
+fn stop_tts(state: State<SharedState>) -> Result<(), String> {
+    if let Ok(mut guard) = state.tts_child.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn speak_tts(state: State<SharedState>, text: String, locale: String) -> Result<(), String> {
+    let clean: String = text
+        .replace(['`', '*', '#', '_'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(500)
+        .collect();
+    if clean.trim().is_empty() {
+        return Ok(());
+    }
+    let _ = stop_tts(state.clone());
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        let voice = match locale.trim().to_lowercase().as_str() {
+            "fr" => "Thomas",
+            "zh" => "Tingting",
+            _ => "Samantha",
+        };
+        let child = Command::new("say")
+            .args(["-v", voice, "-r", "195", &clean])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .or_else(|_| {
+                Command::new("say")
+                    .args(["-r", "195", &clean])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            })
+            .map_err(|e| format!("macOS TTS failed: {e}"))?;
+        if let Ok(mut guard) = state.tts_child.lock() {
+            *guard = Some(child);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let _ = locale;
+        let ps = r#"
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$s.Rate = 1
+$s.Speak($env:CLUSER_TTS_TEXT)
+"#;
+        let child = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .env("CLUSER_TTS_TEXT", &clean)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Windows TTS failed: {e}"))?;
+        if let Ok(mut guard) = state.tts_child.lock() {
+            *guard = Some(child);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (state, locale);
+        Ok(())
+    }
+}
+
+#[tauri::command]
 fn send_pause_state(state: State<SharedState>, paused: bool) -> Result<bool, String> {
     if !paused {
         state.stop_flag.store(false, Ordering::SeqCst);
@@ -1690,6 +1803,7 @@ pub fn run() {
                 browser,
                 perm_gate: PermissionGate::new(),
                 mic_recorder: Mutex::new(None),
+                tts_child: Mutex::new(None),
             });
             let _ = configure_overlay_window(app.handle());
             let _ = setup_app_menu(app);
@@ -1728,6 +1842,12 @@ pub fn run() {
             download_and_launch_update,
             trigger_emergency_stop,
             send_permission_decision,
+            resolve_user_takeover,
+            save_secure_api_keys,
+            load_secure_api_keys,
+            get_keychain_status,
+            speak_tts,
+            stop_tts,
             send_pause_state,
             set_overlay_visible,
             emit_cursor_move,
