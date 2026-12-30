@@ -526,7 +526,14 @@ impl DesktopExecutor {
             }
             "get_ui_tree" => {
                 let filter = args.get("filter").and_then(Value::as_str);
-                self.get_ui_tree(filter)
+                self.get_ui_tree(filter).map(|mut out| {
+                    if self.last_nodes.len() < 4 {
+                        out.push_str(
+                            "\n[Tip: sparse UI tree — if this is a new, visual, or complex interface, call inspect_screen(scope=\"window\") to see the actual screen and click/drag accurately using 0.0..1.0 coordinates.]",
+                        );
+                    }
+                    out
+                })
             }
             "scroll" => {
                 let direction = args
