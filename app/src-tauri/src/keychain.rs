@@ -51,6 +51,7 @@ pub fn save_api_keys_secure(keys: &HashMap<String, String>) -> Result<String, St
         }
         let ps = r#"
 Add-Type -AssemblyName System.Security
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
 $plain = [Console]::In.ReadToEnd()
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($plain)
 $enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)

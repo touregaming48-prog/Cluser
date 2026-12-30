@@ -357,6 +357,7 @@ fn compute_window_layout_rect(
     Some(UiRect { x, y, w, h })
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn target_matches_frontmost(front: &str, target: &str) -> bool {
     let f = front.trim().to_lowercase();
     let t = target.trim().to_lowercase();
@@ -5404,69 +5405,6 @@ mod win32_3d {
             thread::sleep(Duration::from_millis(35));
             unsafe {
                 let _ = SetCursorPos(orig.x, orig.y);
-            }
-        }
-        Ok(())
-    }
-
-    /// Real native macOS gesture to carry a window across Spaces:
-    /// holds left click on the title bar while pressing Ctrl+Right/Left, then releases & restores user cursor.
-    pub fn carry_window_to_space(grab_x: f64, grab_y: f64, direction: &str) -> Result<(), String> {
-        let saved_user_pos = current_cursor_location();
-        let pt = CGPoint { x: grab_x, y: grab_y };
-        let arrow_vk: u16 = if direction == "left" { 123 } else { 124 };
-        const CG_EVENT_FLAG_MASK_CONTROL: u64 = 1 << 18;
-
-        unsafe {
-            let mv = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_MOUSE_MOVED, pt, CG_MOUSE_BUTTON_LEFT);
-            if !mv.is_null() {
-                CGEventPost(CG_HID_EVENT_TAP, mv);
-                CFRelease(mv);
-            }
-            thread::sleep(Duration::from_millis(35));
-
-            let down = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_DOWN, pt, CG_MOUSE_BUTTON_LEFT);
-            if !down.is_null() {
-                CGEventPost(CG_HID_EVENT_TAP, down);
-                CFRelease(down);
-            }
-            thread::sleep(Duration::from_millis(120));
-
-            let kdown = CGEventCreateKeyboardEvent(std::ptr::null(), arrow_vk, true);
-            let kup = CGEventCreateKeyboardEvent(std::ptr::null(), arrow_vk, false);
-            if !kdown.is_null() {
-                CGEventSetFlags(kdown, CG_EVENT_FLAG_MASK_CONTROL);
-                CGEventPost(CG_HID_EVENT_TAP, kdown);
-                CFRelease(kdown);
-            }
-            thread::sleep(Duration::from_millis(60));
-            if !kup.is_null() {
-                CGEventSetFlags(kup, CG_EVENT_FLAG_MASK_CONTROL);
-                CGEventPost(CG_HID_EVENT_TAP, kup);
-                CFRelease(kup);
-            }
-            // Wait for macOS Space slide animation to finish carrying the window
-            thread::sleep(Duration::from_millis(650));
-
-            let up = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_UP, pt, CG_MOUSE_BUTTON_LEFT);
-            if !up.is_null() {
-                CGEventPost(CG_HID_EVENT_TAP, up);
-                CFRelease(up);
-            }
-
-            if let Some(orig) = saved_user_pos {
-                thread::sleep(Duration::from_millis(45));
-                let _ = CGWarpMouseCursorPosition(orig);
-                let restore = CGEventCreateMouseEvent(
-                    std::ptr::null(),
-                    CG_EVENT_MOUSE_MOVED,
-                    orig,
-                    CG_MOUSE_BUTTON_LEFT,
-                );
-                if !restore.is_null() {
-                    CGEventPost(CG_HID_EVENT_TAP, restore);
-                    CFRelease(restore);
-                }
             }
         }
         Ok(())
