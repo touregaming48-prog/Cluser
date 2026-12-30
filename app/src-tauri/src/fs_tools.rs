@@ -56,6 +56,18 @@ pub fn resolve_user_path(raw: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Strip Windows extended-length verbatim prefixes (`\\?\`, `\\?\UNC\`) for readable output.
+fn display_clean_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
 /// Hard-coded fail-closed security check blocking OS system paths and credential files.
 pub fn ensure_safe_path(path: &Path) -> Result<PathBuf, String> {
     // Reject explicit parent traversal components before canonicalizing
@@ -217,7 +229,7 @@ pub fn list_files(
 ) -> Result<String, String> {
     let target = ensure_safe_path(&resolve_user_path(raw_path)?)?;
     if !target.is_dir() {
-        return Err(format!("'{}' is not a directory.", target.display()));
+        return Err(format!("'{}' is not a directory.", display_clean_path(&target)));
     }
     let filter = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
     let limit = max_results.clamp(1, 80);
@@ -234,7 +246,7 @@ pub fn list_files(
     let mode_label = if recursive { " (recursive)" } else { "" };
     let mut out = format!(
         "DIRECTORY \"{}\"{mode_label} ({total} item(s)):\n",
-        target.display()
+        display_clean_path(&target)
     );
     if entries.is_empty() {
         out.push_str("(empty or no matching items)");
@@ -316,7 +328,7 @@ fn collect_dir_entries(
 pub fn read_local_file(raw_path: &str, max_chars: usize) -> Result<String, String> {
     let target = ensure_safe_path(&resolve_user_path(raw_path)?)?;
     if !target.is_file() {
-        return Err(format!("'{}' is not an existing file.", target.display()));
+        return Err(format!("'{}' is not an existing file.", display_clean_path(&target)));
     }
     let meta = fs::metadata(&target).map_err(|e| format!("Metadata error: {e}"))?;
     if meta.len() > 15 * 1024 * 1024 {
@@ -335,7 +347,7 @@ pub fn read_local_file(raw_path: &str, max_chars: usize) -> Result<String, Strin
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "mp4" | "mov" | "mp3" | "wav" | "zip" | "dmg" | "exe" => {
             return Ok(format!(
                 "Binary file \"{}\" ({}, .{}). Cannot read as plain text.",
-                target.display(),
+                display_clean_path(&target),
                 format_size(meta.len()),
                 ext
             ));
@@ -352,13 +364,13 @@ pub fn read_local_file(raw_path: &str, max_chars: usize) -> Result<String, Strin
     if char_count > limit {
         Ok(format!(
             "FILE \"{}\" ({} chars, showing first {}):\n{}",
-            target.display(),
+            display_clean_path(&target),
             char_count,
             limit,
             snippet
         ))
     } else {
-        Ok(format!("FILE \"{}\":\n{}", target.display(), snippet))
+        Ok(format!("FILE \"{}\":\n{}", display_clean_path(&target), snippet))
     }
 }
 
@@ -490,14 +502,14 @@ pub fn organize_files(
             if dest.exists() {
                 return Err(format!(
                     "Safety guard: destination '{}' already exists (overwrite blocked).",
-                    dest.display()
+                    display_clean_path(&dest)
                 ));
             }
             if let Some(parent) = dest.parent() {
                 let _ = fs::create_dir_all(parent);
             }
             fs::rename(&src, &dest).map_err(|e| format!("Move failed: {e}"))?;
-            Ok(format!("Moved '{}' → '{}'", src.display(), dest.display()))
+            Ok(format!("Moved '{}' → '{}'", display_clean_path(&src), display_clean_path(&dest)))
         }
         "copy" => {
             let dest_raw = raw_dest
@@ -515,14 +527,14 @@ pub fn organize_files(
             if dest.exists() {
                 return Err(format!(
                     "Safety guard: destination '{}' already exists (overwrite blocked).",
-                    dest.display()
+                    display_clean_path(&dest)
                 ));
             }
             if let Some(parent) = dest.parent() {
                 let _ = fs::create_dir_all(parent);
             }
             fs::copy(&src, &dest).map_err(|e| format!("Copy failed: {e}"))?;
-            Ok(format!("Copied '{}' → '{}'", src.display(), dest.display()))
+            Ok(format!("Copied '{}' → '{}'", display_clean_path(&src), display_clean_path(&dest)))
         }
         "sort_by_type" => {
             if !src.is_dir() {
@@ -642,5 +654,21 @@ mod tests {
         assert!(found.contains("Audio/beat.wav"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn display_clean_path_strips_windows_verbatim_prefix() {
+        assert_eq!(
+            display_clean_path(Path::new(r"\\?\C:\Users\elies\Documents")),
+            r"C:\Users\elies\Documents"
+        );
+        assert_eq!(
+            display_clean_path(Path::new(r"\\?\UNC\server\share\file.txt")),
+            r"\\server\share\file.txt"
+        );
+        assert_eq!(
+            display_clean_path(Path::new("/Users/test/Documents")),
+            "/Users/test/Documents"
+        );
     }
 }
