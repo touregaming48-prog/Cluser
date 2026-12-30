@@ -321,6 +321,64 @@ fn format_bounds_outcome_note(outcome: WindowBoundsOutcome, requested_w: f64, re
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SearchTarget {
+    Spotify { uri: String, web_fallback: String },
+    AppleMusic,
+    Web { url: String, fallback_from: Option<String> },
+}
+
+fn resolve_open_search_target(site: &str, query: &str) -> SearchTarget {
+    let raw_site = site.trim().to_lowercase();
+    let q = percent_encode(query.trim());
+    match raw_site.as_str() {
+        "spotify" => {
+            let q_uri = q.replace('+', "%20");
+            SearchTarget::Spotify {
+                uri: format!("spotify:search:{q_uri}"),
+                web_fallback: format!("https://open.spotify.com/search/{q_uri}"),
+            }
+        }
+        "apple_music" | "apple music" | "music" | "itunes" => SearchTarget::AppleMusic,
+        "wikipedia" | "wiki" => SearchTarget::Web {
+            url: format!("https://fr.wikipedia.org/w/index.php?search={q}"),
+            fallback_from: None,
+        },
+        "amazon" | "amazon.fr" => SearchTarget::Web {
+            url: format!("https://www.amazon.fr/s?k={q}"),
+            fallback_from: None,
+        },
+        "youtube" | "yt" => SearchTarget::Web {
+            url: format!("https://www.youtube.com/results?search_query={q}"),
+            fallback_from: None,
+        },
+        "github" => SearchTarget::Web {
+            url: format!("https://github.com/search?q={q}"),
+            fallback_from: None,
+        },
+        "reddit" => SearchTarget::Web {
+            url: format!("https://www.reddit.com/search/?q={q}"),
+            fallback_from: None,
+        },
+        "duckduckgo" | "ddg" => SearchTarget::Web {
+            url: format!("https://duckduckgo.com/?q={q}"),
+            fallback_from: None,
+        },
+        "google_images" | "images" | "google images" | "image" => SearchTarget::Web {
+            url: format!("https://www.google.com/search?tbm=isch&udm=2&q={q}"),
+            fallback_from: None,
+        },
+        "" | "google" | "web" => SearchTarget::Web {
+            url: format!("https://www.google.com/search?q={q}"),
+            fallback_from: None,
+        },
+        _ => SearchTarget::Web {
+            url: format!("https://www.google.com/search?q={q}"),
+            fallback_from: Some(site.trim().to_string()),
+        },
+    }
+}
+
 fn compute_window_layout_rect(
     screen_x: f64,
     screen_y: f64,
@@ -2709,18 +2767,72 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
     }
 
     fn open_search(&mut self, site: &str, query: &str, browser: Option<&str>) -> Result<String, String> {
-        let q = percent_encode(query.trim());
-        let url = match site.trim().to_lowercase().as_str() {
-            "wikipedia" | "wiki" => format!("https://fr.wikipedia.org/w/index.php?search={q}"),
-            "amazon" | "amazon.fr" => format!("https://www.amazon.fr/s?k={q}"),
-            "youtube" | "yt" => format!("https://www.youtube.com/results?search_query={q}"),
-            "github" => format!("https://github.com/search?q={q}"),
-            "google_images" | "images" | "google images" | "image" => {
-                format!("https://www.google.com/search?tbm=isch&udm=2&q={q}")
+        let trimmed_query = query.trim();
+        match resolve_open_search_target(site, trimmed_query) {
+            SearchTarget::Spotify { uri, web_fallback } => {
+                self.prefer_browser_dom = false;
+                self.nodes_invalidated = true;
+                #[cfg(target_os = "macos")]
+                {
+                    let spotify_installed = std::path::Path::new("/Applications/Spotify.app").exists();
+                    if spotify_installed {
+                        let _ = std::process::Command::new("open").arg(&uri).output();
+                        thread::sleep(Duration::from_millis(850));
+                        Self::activate_macos_app("Spotify");
+                        self.set_target_app(Some("Spotify".to_string()));
+                        return Ok(format!(
+                            "Application Spotify ouverte sur la recherche « {trimmed_query} ». ATTENTION : aucune musique n'est encore lancée — appelle get_ui_tree(filter=\"{trimmed_query}\") ou inspect_screen(scope=\"window\") pour cliquer sur un résultat / bouton Lire avant d'affirmer que la musique joue."
+                        ));
+                    }
+                    let _ = uri;
+                    let res = self.open_url(&web_fallback, browser)?;
+                    Ok(format!(
+                        "Spotify Web ouvert sur la recherche « {trimmed_query} » ({res}). Clique sur un résultat pour lancer la lecture."
+                    ))
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    let opened = silent_windows_command("cmd")
+                        .args(["/C", "start", "", &uri])
+                        .status()
+                        .is_ok_and(|s| s.success());
+                    if opened {
+                        thread::sleep(Duration::from_millis(900));
+                        self.set_target_app(Some("Spotify".to_string()));
+                        return Ok(format!(
+                            "Spotify ouvert sur la recherche « {trimmed_query} ». ATTENTION : aucune musique n'est encore lancée — appelle get_ui_tree ou inspect_screen pour cliquer sur Lire avant d'affirmer que la musique joue."
+                        ));
+                    }
+                    let res = self.open_url(&web_fallback, browser)?;
+                    Ok(format!(
+                        "Spotify Web ouvert sur la recherche « {trimmed_query} » ({res})."
+                    ))
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                {
+                    let _ = uri;
+                    self.open_url(&web_fallback, browser)
+                }
             }
-            _ => format!("https://www.google.com/search?q={q}"),
-        };
-        self.open_url(&url, browser)
+            SearchTarget::AppleMusic => {
+                self.prefer_browser_dom = false;
+                self.nodes_invalidated = true;
+                let launched = self.launch_app("Music")?;
+                Ok(format!(
+                    "{launched} — Apple Music ouvert (pas une recherche Google). Utilise l'onglet Rechercher dans Apple Music puis saisis « {trimmed_query} » et clique sur Lire."
+                ))
+            }
+            SearchTarget::Web { url, fallback_from } => {
+                let res = self.open_url(&url, browser)?;
+                if let Some(unknown) = fallback_from {
+                    Ok(format!(
+                        "⚠️ Site « {unknown} » non géré nativement par open_search : recherche ouverte sur Google à la place ({res}). Ne prétends PAS que l'application ou le site « {unknown} » a été ouvert — utilise launch_app si c'est une app native !"
+                    ))
+                } else {
+                    Ok(res)
+                }
+            }
+        }
     }
 
     fn open_url(&mut self, url: &str, browser: Option<&str>) -> Result<String, String> {
@@ -5611,6 +5723,37 @@ mod common_tests {
         assert!(format_bounds_outcome_note(WindowBoundsOutcome::Resized, 960.0, 1046.0).is_empty());
         assert!(format_bounds_outcome_note(WindowBoundsOutcome::PositionOnly, 960.0, 1046.0).contains("non redimensionnable"));
         assert!(format_bounds_outcome_note(WindowBoundsOutcome::Clamped { actual_w: 940, actual_h: 600 }, 735.0, 464.0).contains("940×600"));
+    }
+
+    #[test]
+    fn open_search_routes_spotify_and_flags_unknown_sites() {
+        use super::{resolve_open_search_target, SearchTarget};
+
+        assert_eq!(
+            resolve_open_search_target("spotify", "Ninho Jefe"),
+            SearchTarget::Spotify {
+                uri: "spotify:search:Ninho%20Jefe".to_string(),
+                web_fallback: "https://open.spotify.com/search/Ninho%20Jefe".to_string(),
+            }
+        );
+        assert_eq!(
+            resolve_open_search_target("apple music", "Daft Punk"),
+            SearchTarget::AppleMusic
+        );
+        match resolve_open_search_target("wikipedia", "SpaceX") {
+            SearchTarget::Web { url, fallback_from } => {
+                assert!(url.contains("fr.wikipedia.org"));
+                assert!(fallback_from.is_none());
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
+        match resolve_open_search_target("unknownapp", "Ninho") {
+            SearchTarget::Web { url, fallback_from } => {
+                assert!(url.contains("google.com/search"));
+                assert_eq!(fallback_from.as_deref(), Some("unknownapp"));
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
     }
 
     #[test]
