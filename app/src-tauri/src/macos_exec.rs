@@ -311,6 +311,102 @@ impl DesktopExecutor {
             .output();
     }
 
+    #[cfg(target_os = "macos")]
+    fn detect_running_browser_app(&self) -> Option<String> {
+        use std::process::Command;
+        let script = r#"
+try
+    tell application "System Events"
+        set runningNames to name of every application process whose visible is true
+    end tell
+    set prefs to {"Comet", "Google Chrome", "Arc", "Brave Browser", "Microsoft Edge", "Firefox", "Safari"}
+    repeat with b in prefs
+        if runningNames contains (b as text) then
+            return b as text
+        end if
+    end repeat
+    return ""
+on error
+    return ""
+end try
+"#;
+        let out = Command::new("osascript").args(["-e", script]).output().ok()?;
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if name.is_empty() { None } else { Some(name) }
+    }
+
+    /// Always brings the active browser visibly to the foreground before DOM / image / media
+    /// actions so the user sees the real webpage underneath the AI cursor instead of a hidden tab.
+    fn bring_browser_to_front(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(browser) = self.detect_running_browser_app() {
+                let already_front = Self::frontmost_app_name()
+                    .is_some_and(|f| target_matches_frontmost(&f, &browser));
+                if !already_front {
+                    Self::activate_macos_app(&browser);
+                    thread::sleep(Duration::from_millis(180));
+                }
+                self.set_target_app(Some(browser));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use noname_os_adapter::OsAdapter;
+            if let Ok(wins) = self.win_adapter.list_windows() {
+                let browser_hit = wins.into_iter().find(|w| {
+                    let t = w.title.to_lowercase();
+                    t.contains("chrome")
+                        || t.contains("edge")
+                        || t.contains("comet")
+                        || t.contains("brave")
+                        || t.contains("firefox")
+                });
+                if let Some(win) = browser_hit {
+                    if !win.is_foreground {
+                        let ps = r#"
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class CF { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); }'
+$p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq $env:CLUSER_WIN_TITLE } | Select-Object -First 1
+if ($p) { [CF]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [CF]::SetForegroundWindow($p.MainWindowHandle) | Out-Null }
+"#;
+                        let _ = silent_windows_command("powershell")
+                            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+                            .env("CLUSER_WIN_TITLE", &win.title)
+                            .output();
+                        thread::sleep(Duration::from_millis(160));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ensures the app Cluser is currently operating on is visibly on top (never hidden behind
+    /// Cluser itself or another window) so the user can watch every action transparently.
+    fn ensure_target_visible_frontmost(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            if self.last_tree_from_browser {
+                self.bring_browser_to_front();
+                return;
+            }
+            if let Some(target) = self.target_app_name.clone() {
+                let already_front = Self::frontmost_app_name()
+                    .is_some_and(|f| target_matches_frontmost(&f, &target));
+                if !already_front {
+                    Self::activate_macos_app(&target);
+                    thread::sleep(Duration::from_millis(150));
+                    self.target_app_pid = Self::resolve_macos_app_pid(&target);
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if self.last_tree_from_browser {
+                self.bring_browser_to_front();
+            }
+        }
+    }
+
     /// Reclaims focus briefly on `target_app_name` ONLY if the user clicked into another app
     /// while Cluser is working. Returns `Some(previous_user_app)` so the caller can immediately
     /// restore the user's app right after the atomic shortcut/paste/type completes.
@@ -990,6 +1086,7 @@ end run
         }
         let kind = res.get("kind").and_then(Value::as_str).unwrap_or("web");
         let title = res.get("title").and_then(Value::as_str).unwrap_or("Page web");
+        self.bring_browser_to_front();
         let (ax, ay) = self.active_window_anchor(0.46, 0.34, 480.0, 260.0);
         self.show_cursor(
             ax,
@@ -1133,6 +1230,7 @@ end run
             "switch_tab",
             json!({ "tab_id": tab_id, "index": index, "query": query }),
         )?;
+        self.bring_browser_to_front();
         Ok(res
             .get("message")
             .and_then(Value::as_str)
@@ -1145,6 +1243,7 @@ end run
             return Err("Extension Browser Bridge non connectée.".into());
         }
         let res = self.browser.call("media", args.clone())?;
+        self.bring_browser_to_front();
         let msg = res
             .get("message")
             .and_then(Value::as_str)
@@ -1171,6 +1270,7 @@ end run
         let res = self
             .browser
             .call("history", json!({ "direction": direction }))?;
+        self.bring_browser_to_front();
         thread::sleep(Duration::from_millis(450));
         Ok(res
             .get("message")
@@ -2167,6 +2267,7 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
         self.set_target_app(None);
         if self.browser.is_connected() && browser.is_none() {
             if let Ok(res) = self.browser.call("navigate", json!({ "url": url })) {
+                self.bring_browser_to_front();
                 thread::sleep(Duration::from_millis(1150));
                 let msg = res
                     .get("message")
@@ -2829,6 +2930,7 @@ if (procs.length === 0) {
             _ => "Clic",
         };
 
+        self.ensure_target_visible_frontmost();
         self.show_cursor(
             cx,
             cy,
@@ -3439,6 +3541,11 @@ if (procs.length === 0) {
                 "No image source found. Call browser_extract() on Google Images/Wikipedia first, then pass id or url.".to_string()
             })?;
 
+            // Ensure the browser showing Google Images / the source photo is visibly on top
+            if self.last_tree_from_browser || target_bounds.is_some() {
+                self.bring_browser_to_front();
+            }
+
             let (cx, cy) = if let Some(ref b) = target_bounds {
                 (b.x + b.w / 2.0, b.y + b.h / 2.0)
             } else {
@@ -3534,6 +3641,7 @@ if (procs.length === 0) {
                     os_clipboard_write(&clean)?;
                     thread::sleep(Duration::from_millis(60));
                 }
+                self.ensure_target_visible_frontmost();
                 let (px, py) = self.active_window_anchor(0.48, 0.86, 460.0, 56.0);
                 let paste_lbl = if cfg!(target_os = "macos") {
                     "Coller (⌘V)"
