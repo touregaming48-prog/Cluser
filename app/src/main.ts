@@ -2201,6 +2201,7 @@ function getToolDisplayLabel(tool: string): { label: string; badge: string } {
     launch_app: { fr: "Ouverture d'application", en: "Launch app", badge: "APP" },
     close_app: { fr: "Fermeture d'application", en: "Close app", badge: "APP" },
     manage_desktop: { fr: "Gestion bureau virtuel", en: "Virtual desktop", badge: "DESK" },
+    manage_window: { fr: "Disposition fenêtres", en: "Window layout", badge: "WIN" },
     clipboard: { fr: "Presse-papiers OS", en: "OS Clipboard", badge: "CLIP" },
     inspect_canvas: { fr: "Vision 3D / Canvas", en: "3D Canvas vision", badge: "3D" },
     inspect_screen: { fr: "Vision écran natif", en: "Native screen vision", badge: "VIS" },

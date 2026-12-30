@@ -87,7 +87,7 @@ impl PermissionGate {
             | "request_user_takeover"
             | "update_plan" => "read_ui_tree",
             "launch_app" | "close_app" | "open_url" | "open_search" => "launch_app",
-            "manage_desktop" => "manage_desktop",
+            "manage_desktop" | "manage_window" => "manage_desktop",
             "list_files" | "read_file" | "organize_files" => "filesystem",
             "click_element"
             | "type_text"
@@ -306,6 +306,7 @@ mod tests {
         assert_eq!(PermissionGate::scope_for_tool("open_search"), "launch_app");
         assert_eq!(PermissionGate::scope_for_tool("click_element"), "mouse_keyboard");
         assert_eq!(PermissionGate::scope_for_tool("manage_desktop"), "manage_desktop");
+        assert_eq!(PermissionGate::scope_for_tool("manage_window"), "manage_desktop");
         assert_eq!(PermissionGate::scope_for_tool("list_files"), "filesystem");
         assert_eq!(PermissionGate::scope_for_tool("read_file"), "filesystem");
         assert_eq!(PermissionGate::scope_for_tool("organize_files"), "filesystem");

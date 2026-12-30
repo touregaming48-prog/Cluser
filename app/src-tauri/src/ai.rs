@@ -378,7 +378,7 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "batch_actions",
-            description: "Exécute une séquence d'actions en UN SEUL tour pour aller 3× plus vite et économiser le quota API ! Supporte TOUS les outils : update_plan, open_search, open_url, browser_extract, launch_app, close_app, list_files, read_file, organize_files, clipboard, press_hotkey, type_text, click_element, wait_ms.",
+            description: "Exécute une séquence d'actions en UN SEUL tour pour aller 3× plus vite et économiser le quota API ! Supporte TOUS les outils : update_plan, open_search, open_url, browser_extract, launch_app, close_app, manage_desktop, manage_window, list_files, read_file, organize_files, clipboard, press_hotkey, type_text, click_element, wait_ms.",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -399,12 +399,27 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "manage_desktop",
-            description: "Crée, liste, bascule ou ferme un bureau virtuel dédié de l'IA (Windows Bureaux virtuels et macOS Spaces).",
+            description: "Crée, liste, bascule ou contrôle les bureaux virtuels / Spaces (Windows 11 Virtual Desktops et macOS Spaces) : create, list, switch (desktop_id=\"prev\"/\"next\"), overview (Mission Control / Win+Tab), show_desktop (révéler le bureau), close (retour bureau principal).",
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "description": "Un parmi: create, list, switch, close." },
-                    "desktop_id": { "type": "string", "description": "ID du bureau cible (ou prev/next sur macOS)." }
+                    "action": { "type": "string", "description": "Un parmi: create, list, switch, overview, show_desktop, close." },
+                    "desktop_id": { "type": "string", "description": "ID du bureau cible (ou prev/next)." }
+                },
+                "required": ["action"]
+            }),
+        },
+        CanonicalTool {
+            name: "manage_window",
+            description: "Orchestrates windows cleanly across macOS & Windows 11 (works on dual/multi-monitors with exact coordinates): list open windows, focus, tile/snap (left, right, top, bottom, top_left, top_right, bottom_left, bottom_right, center, maximize, minimize, fullscreen), split-screen TWO apps side_by_side (app + second_app), move_to_screen (screen=1,2...), or move_to_desktop (direction=\"next\"/\"prev\"/\"new\") to carry a window into another Space/Virtual Desktop!",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "One of: list, focus, left, right, top, bottom, top_left, top_right, bottom_left, bottom_right, center, maximize, minimize, fullscreen, side_by_side, move_to_screen, move_to_desktop." },
+                    "app": { "type": "string", "description": "Optional target app name (e.g. \"Microsoft Word\", \"Chrome\", \"Discord\", \"Spotify\", \"Finder\")." },
+                    "second_app": { "type": "string", "description": "Second app name placed on the right half for action=\"side_by_side\"." },
+                    "screen": { "type": "integer", "description": "Optional 1-based target display index (1, 2, ...)." },
+                    "direction": { "type": "string", "description": "For move_to_desktop: \"next\", \"prev\", or \"new\" (creates a new Space/Desktop first)." }
                 },
                 "required": ["action"]
             }),
@@ -788,7 +803,8 @@ fn build_system_instruction(
    - Regroupe les séquences prévisibles en 1 seul tour avec `batch_actions` (ex. `[update_plan(...), launch_app(\"Microsoft Word\"), type_text(\"Titre\", submit=true), clipboard(action=\"paste\"), press_hotkey([\"return\"]), type_text(\"Contenu...\")]`) pour diviser par 3 le nombre d'appels API !
    - Si une sous-tâche est bloquée, note-la `failed` ou trouve une alternative intelligente, puis continue les sous-tâches suivantes !
    - Marque toutes les sous-tâches terminées dans `update_plan` avant de rédiger ton débrief final.
-9) ENVOI D'IMAGES VISIBLES DE BOUT EN BOUT (CONFIANCE UTILISATEUR) : Quand l'utilisateur demande d'envoyer une image/photo à quelqu'un (Discord, Messages, WhatsApp, Slack, Word, etc.), ne t'arrête JAMAIS après l'avoir simplement copiée ! Exécute tout le parcours visible jusqu'au bout :
+9) GESTION COMPLÈTE DE L'OS, SPACES & DISPOSITION DES FENÊTRES : Utilise `manage_desktop` (`create`, `switch`, `overview`, `show_desktop`, `list`, `close`) et `manage_window` (`left`, `right`, `top`, `bottom`, `top_left`, `top_right`, `bottom_left`, `bottom_right`, `center`, `maximize`, `minimize`, `fullscreen`, `side_by_side`, `move_to_screen`, `move_to_desktop`) pour créer des espaces dédiés, déplacer des fenêtres vers un autre écran ou Space, ou disposer 2–4 applications proprement en 1 seul appel !
+10) ENVOI D'IMAGES VISIBLES DE BOUT EN BOUT (CONFIANCE UTILISATEUR) : Quand l'utilisateur demande d'envoyer une image/photo à quelqu'un (Discord, Messages, WhatsApp, Slack, Word, etc.), ne t'arrête JAMAIS après l'avoir simplement copiée ! Exécute tout le parcours visible jusqu'au bout :
    1. `open_search(site=\"google_images\", query=\"...\")` → `wait_ms(1400)` → `browser_extract()`.
    2. Appelle `clipboard(action=\"copy_image\", id=<img_id>)` (le curseur glisse visiblement sur la photo, fait un clic droit ambre et copie l'image).
    3. Retourne visiblement sur l'application cible (`launch_app(\"Discord\")` / Messages / Word...) → `wait_ms(500)`.
@@ -1339,6 +1355,7 @@ fn has_mutating_trace(traces: &[ExecutedTrace]) -> bool {
                 | "open_url"
                 | "launch_app"
                 | "manage_desktop"
+                | "manage_window"
                 | "batch_actions"
                 | "browser_media"
                 | "drag_mouse"
@@ -3172,7 +3189,7 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 28);
+        assert_eq!(count, 29);
         assert!(detect_prompt_cursor_speed("bouge plus lentement stp") < 0.5);
         assert!(detect_prompt_cursor_speed("fais ça au ralenti") < 0.35);
         assert!(detect_prompt_cursor_speed("va plus vite") > 1.5);

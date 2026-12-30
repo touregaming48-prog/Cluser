@@ -124,6 +124,42 @@ pub struct CachedNode {
     pub bounds: UiRect,
 }
 
+fn compute_window_layout_rect(
+    screen_x: f64,
+    screen_y: f64,
+    screen_w: f64,
+    screen_h: f64,
+    layout: &str,
+    top_inset: f64,
+    bottom_inset: f64,
+) -> Option<UiRect> {
+    let ax = screen_x;
+    let ay = screen_y + top_inset;
+    let aw = (screen_w).max(320.0);
+    let ah = (screen_h - top_inset - bottom_inset).max(240.0);
+    let hw = (aw / 2.0).floor();
+    let hh = (ah / 2.0).floor();
+
+    let (x, y, w, h) = match layout.trim().to_lowercase().as_str() {
+        "left" | "left_half" | "gauche" => (ax, ay, hw, ah),
+        "right" | "right_half" | "droite" => (ax + hw, ay, aw - hw, ah),
+        "top" | "top_half" | "haut" => (ax, ay, aw, hh),
+        "bottom" | "bottom_half" | "bas" => (ax, ay + hh, aw, ah - hh),
+        "top_left" | "tl" | "haut_gauche" => (ax, ay, hw, hh),
+        "top_right" | "tr" | "haut_droite" => (ax + hw, ay, aw - hw, hh),
+        "bottom_left" | "bl" | "bas_gauche" => (ax, ay + hh, hw, ah - hh),
+        "bottom_right" | "br" | "bas_droite" => (ax + hw, ay + hh, aw - hw, ah - hh),
+        "center" | "centre" => {
+            let cw = (aw * 0.72).round().max(480.0);
+            let ch = (ah * 0.78).round().max(360.0);
+            (ax + ((aw - cw) / 2.0).round(), ay + ((ah - ch) / 2.0).round(), cw, ch)
+        }
+        "maximize" | "full" | "max" | "maximiser" => (ax, ay, aw, ah),
+        _ => return None,
+    };
+    Some(UiRect { x, y, w, h })
+}
+
 fn target_matches_frontmost(front: &str, target: &str) -> bool {
     let f = front.trim().to_lowercase();
     let t = target.trim().to_lowercase();
@@ -461,6 +497,11 @@ end run
             "manage_desktop" => format!(
                 "Gérer le bureau virtuel ({})",
                 args.get("action").and_then(Value::as_str).unwrap_or("?")
+            ),
+            "manage_window" => format!(
+                "Disposer fenêtre ({}) {}",
+                args.get("action").and_then(Value::as_str).unwrap_or("?"),
+                args.get("app").and_then(Value::as_str).unwrap_or("")
             ),
             "list_files" => format!(
                 "Lister le dossier \"{}\"",
@@ -869,6 +910,7 @@ end run
                 let desktop_id = args.get("desktop_id").and_then(Value::as_str);
                 self.manage_desktop(action, desktop_id)
             }
+            "manage_window" => self.manage_window(args),
             "list_files" => {
                 let path = args.get("path").and_then(Value::as_str).unwrap_or("~");
                 let query = args.get("query").and_then(Value::as_str);
@@ -1346,10 +1388,20 @@ end run
         use noname_os_adapter::{DesktopAction, OsAdapter};
 
         let act = match action.trim().to_lowercase().as_str() {
-            "create" => DesktopAction::Create,
+            "create" | "new" => DesktopAction::Create,
             "list" => DesktopAction::List,
             "switch" => DesktopAction::Switch,
-            "close" => DesktopAction::Close,
+            "close" | "home" => DesktopAction::Close,
+            "overview" | "mission_control" | "task_view" => {
+                self.show_cursor(420.0, 200.0, "Vue des bureaux (Win+Tab)", None);
+                self.press_hotkey(&["win".to_string(), "tab".to_string()])?;
+                return Ok("Vue des bureaux Windows (Win+Tab) ouverte.".into());
+            }
+            "show_desktop" => {
+                self.show_cursor(420.0, 200.0, "Afficher le bureau (Win+D)", None);
+                self.press_hotkey(&["win".to_string(), "d".to_string()])?;
+                return Ok("Bureau Windows affiché / restauré (Win+D).".into());
+            }
             other => return Err(format!("Action manage_desktop inconnue : {other}")),
         };
         self.show_cursor(420.0, 200.0, &format!("Bureau IA · {action}"), None);
@@ -1456,8 +1508,520 @@ end run
                 thread::sleep(Duration::from_millis(400));
                 Ok("Retour sur le bureau principal macOS effectué (fenêtres préservées).".into())
             }
+            "overview" | "mission_control" | "task_view" => {
+                let _ = Command::new("open")
+                    .args(["-a", "Mission Control"])
+                    .status()
+                    .map_err(|e| format!("Impossible d'ouvrir Mission Control : {e}"))?;
+                thread::sleep(Duration::from_millis(450));
+                Ok("Mission Control (vue d'ensemble des Spaces et fenêtres) ouvert.".into())
+            }
+            "show_desktop" => {
+                // Raccourci natif macOS pour révéler le bureau sans fermer d'apps
+                let script = "tell application \"System Events\" to key code 103";
+                let _ = Command::new("osascript").args(["-e", script]).output();
+                thread::sleep(Duration::from_millis(300));
+                Ok("Affichage du bureau macOS basculé (F11).".into())
+            }
             other => Err(format!("Action manage_desktop inconnue : {other}")),
         }
+    }
+
+    fn resolve_target_monitor(&self, screen_idx: Option<usize>) -> Result<crate::MonitorDto, String> {
+        let monitors = crate::collect_monitors(&self.app);
+        if monitors.is_empty() {
+            return Ok(crate::MonitorDto {
+                index: 1,
+                name: "Primary".into(),
+                x: 0,
+                y: 0,
+                width: 1440,
+                height: 900,
+                scale_factor: 1.0,
+                is_primary: true,
+            });
+        }
+        let chosen = if let Some(idx) = screen_idx {
+            monitors
+                .iter()
+                .find(|m| m.index == idx)
+                .cloned()
+                .ok_or_else(|| {
+                    format!(
+                        "Écran {idx} introuvable ({} écran(s) détecté(s)).",
+                        monitors.len()
+                    )
+                })?
+        } else if !self.allowed_monitors.is_empty() {
+            monitors
+                .iter()
+                .find(|m| self.allowed_monitors.contains(&m.index))
+                .cloned()
+                .unwrap_or_else(|| monitors[0].clone())
+        } else {
+            monitors
+                .iter()
+                .find(|m| m.is_primary)
+                .cloned()
+                .unwrap_or_else(|| monitors[0].clone())
+        };
+        let cx = chosen.x as f64 + chosen.width as f64 / 2.0;
+        let cy = chosen.y as f64 + chosen.height as f64 / 2.0;
+        self.ensure_monitor_allowed(cx, cy)?;
+        Ok(chosen)
+    }
+
+    fn manage_window(&mut self, args: &Value) -> Result<String, String> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("list")
+            .trim()
+            .to_lowercase();
+        let app_name = args
+            .get("app")
+            .or_else(|| args.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let second_app = args
+            .get("second_app")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let screen_idx = args.get("screen").and_then(Value::as_u64).map(|v| v as usize);
+        let direction = args
+            .get("direction")
+            .and_then(Value::as_str)
+            .unwrap_or("next")
+            .trim()
+            .to_lowercase();
+
+        self.manage_window_native(&action, app_name, second_app, screen_idx, &direction)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_macos_window_bounds(&self, app_name: &str, rect: &UiRect) -> Result<(), String> {
+        use std::process::Command;
+        let safe_app = app_name.replace('"', "\\\"");
+        let x = rect.x.round() as i32;
+        let y = rect.y.round() as i32;
+        let w = rect.w.round().max(320.0) as i32;
+        let h = rect.h.round().max(240.0) as i32;
+
+        let script = format!(
+            r#"
+tell application "System Events"
+    if not (exists process "{safe_app}") then
+        error "App not running"
+    end if
+    tell process "{safe_app}"
+        if (count of windows) is 0 then
+            error "No open window"
+        end if
+        set position of window 1 to {{{x}, {y}}}
+        set size of window 1 to {{{w}, {h}}}
+    end tell
+end tell
+"#
+        );
+        let out = Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("Erreur redimensionnement macOS : {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("Impossible de placer '{app_name}' : {err}"));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_window_bounds(&self, app_name: &str) -> Option<UiRect> {
+        use std::process::Command;
+        let safe_app = app_name.replace('"', "\\\"");
+        let script = format!(
+            r#"
+try
+    tell application "System Events"
+        tell process "{safe_app}"
+            set pos to position of window 1
+            set sz to size of window 1
+            return (item 1 of pos as text) & "," & (item 2 of pos as text) & "," & (item 1 of sz as text) & "," & (item 2 of sz as text)
+        end tell
+    end tell
+on error
+    return ""
+end try
+"#
+        );
+        let out = Command::new("osascript").args(["-e", &script]).output().ok()?;
+        let txt = String::from_utf8_lossy(&out.stdout);
+        let parts: Vec<f64> = txt
+            .trim()
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f64>().ok())
+            .collect();
+        if parts.len() == 4 && parts[2] > 60.0 && parts[3] > 60.0 {
+            Some(UiRect { x: parts[0], y: parts[1], w: parts[2], h: parts[3] })
+        } else {
+            None
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn manage_window_native(
+        &mut self,
+        action: &str,
+        app_name: Option<&str>,
+        second_app: Option<&str>,
+        screen_idx: Option<usize>,
+        direction: &str,
+    ) -> Result<String, String> {
+        use std::process::Command;
+
+        if action == "list" {
+            let script = r#"
+tell application "System Events"
+    set out to ""
+    repeat with p in (every application process whose visible is true)
+        set pname to name of p
+        try
+            if (count of windows of p) > 0 then
+                set w to window 1 of p
+                set wt to ""
+                try
+                    set wt to name of w as text
+                end try
+                set pos to position of w
+                set sz to size of w
+                set out to out & pname & " | " & wt & " (" & (item 1 of pos) & "," & (item 2 of pos) & " " & (item 1 of sz) & "x" & (item 2 of sz) & ")" & linefeed
+            end if
+        end try
+    end repeat
+    return out
+end tell
+"#;
+            let out = Command::new("osascript")
+                .args(["-e", script])
+                .output()
+                .map_err(|e| format!("Erreur lecture fenêtres macOS : {e}"))?;
+            let list = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(if list.is_empty() {
+                "Aucune fenêtre visible détectée.".into()
+            } else {
+                format!("FENÊTRES OUVERTES :\n{list}")
+            });
+        }
+
+        let resolved_target: String = if let Some(raw) = app_name {
+            Self::normalize_macos_app_name(raw).to_string()
+        } else if let Some(t) = &self.target_app_name {
+            t.clone()
+        } else if let Some(f) = Self::frontmost_app_name() {
+            f
+        } else {
+            return Err("Impossible d'identifier la fenêtre cible.".into());
+        };
+
+        if action == "focus" {
+            return self.launch_app(&resolved_target);
+        }
+
+        if action == "side_by_side" {
+            let right_raw = second_app
+                .ok_or_else(|| "Paramètre manquant : second_app pour side_by_side".to_string())?;
+            let right_app = Self::normalize_macos_app_name(right_raw).to_string();
+            let mon = self.resolve_target_monitor(screen_idx)?;
+            let left_rect = compute_window_layout_rect(
+                mon.x as f64,
+                mon.y as f64,
+                mon.width as f64,
+                mon.height as f64,
+                "left",
+                28.0,
+                6.0,
+            )
+            .ok_or_else(|| "Layout left invalide".to_string())?;
+            let right_rect = compute_window_layout_rect(
+                mon.x as f64,
+                mon.y as f64,
+                mon.width as f64,
+                mon.height as f64,
+                "right",
+                28.0,
+                6.0,
+            )
+            .ok_or_else(|| "Layout right invalide".to_string())?;
+
+            // Ensure both apps are running & have open windows
+            if self.macos_window_bounds(&resolved_target).is_none() {
+                let _ = self.launch_app(&resolved_target);
+                thread::sleep(Duration::from_millis(350));
+            }
+            if self.macos_window_bounds(&right_app).is_none() {
+                let _ = self.launch_app(&right_app);
+                thread::sleep(Duration::from_millis(350));
+            }
+
+            let lc_x = left_rect.x + left_rect.w / 2.0;
+            let lc_y = left_rect.y + 32.0;
+            self.show_cursor(lc_x, lc_y, &format!("Split gauche · {resolved_target}"), Some(left_rect.clone()));
+            self.set_macos_window_bounds(&resolved_target, &left_rect)?;
+            thread::sleep(Duration::from_millis(160));
+
+            let rc_x = right_rect.x + right_rect.w / 2.0;
+            let rc_y = right_rect.y + 32.0;
+            self.show_cursor(rc_x, rc_y, &format!("Split droite · {right_app}"), Some(right_rect.clone()));
+            self.set_macos_window_bounds(&right_app, &right_rect)?;
+            Self::activate_macos_app(&resolved_target);
+            self.set_target_app(Some(resolved_target.clone()));
+
+            return Ok(format!(
+                "Disposition côte à côte appliquée sur Écran {} : '{resolved_target}' à gauche, '{right_app}' à droite.",
+                mon.index
+            ));
+        }
+
+        if action == "minimize" {
+            let safe = resolved_target.replace('"', "\\\"");
+            let script = format!(
+                "tell application \"System Events\" to tell process \"{safe}\" to set value of attribute \"AXMinimized\" of window 1 to true"
+            );
+            let _ = Command::new("osascript").args(["-e", &script]).output();
+            return Ok(format!("Fenêtre '{resolved_target}' réduite dans le Dock."));
+        }
+
+        if action == "fullscreen" {
+            Self::activate_macos_app(&resolved_target);
+            thread::sleep(Duration::from_millis(180));
+            self.set_target_app(Some(resolved_target.clone()));
+            self.press_hotkey(&["ctrl".to_string(), "command".to_string(), "f".to_string()])?;
+            return Ok(format!("Plein écran basculé sur '{resolved_target}'."));
+        }
+
+        if action == "move_to_desktop" {
+            let dir_key = if direction == "prev" || direction == "left" {
+                "left"
+            } else {
+                "right"
+            };
+            if direction == "new" {
+                let _ = self.manage_desktop("create", None);
+                thread::sleep(Duration::from_millis(350));
+                let _ = self.press_hotkey(&["ctrl".to_string(), "left".to_string()]);
+                thread::sleep(Duration::from_millis(380));
+            }
+            Self::activate_macos_app(&resolved_target);
+            thread::sleep(Duration::from_millis(240));
+            let bounds = self
+                .macos_window_bounds(&resolved_target)
+                .ok_or_else(|| format!("Fenêtre de '{resolved_target}' introuvable."))?;
+            let grab_x = bounds.x + bounds.w * 0.50;
+            let grab_y = bounds.y + 13.0;
+            self.show_cursor(grab_x, grab_y, &format!("Space → {resolved_target}"), None);
+            thread::sleep(Duration::from_millis(self.glide_wait_ms(260)));
+            macos_cg::carry_window_to_space(grab_x, grab_y, dir_key)?;
+            self.set_target_app(Some(resolved_target.clone()));
+            return Ok(format!(
+                "Fenêtre '{resolved_target}' déplacée vers le Space ({direction})."
+            ));
+        }
+
+        // Tile / snap / move_to_screen
+        let mon = self.resolve_target_monitor(screen_idx)?;
+        let layout_key = if action == "move_to_screen" { "center" } else { action };
+        let rect = compute_window_layout_rect(
+            mon.x as f64,
+            mon.y as f64,
+            mon.width as f64,
+            mon.height as f64,
+            layout_key,
+            28.0,
+            6.0,
+        )
+        .ok_or_else(|| {
+            format!("Action manage_window inconnue : '{action}'. Valides : list, focus, left, right, top, bottom, top_left, top_right, bottom_left, bottom_right, center, maximize, minimize, fullscreen, side_by_side, move_to_screen, move_to_desktop.")
+        })?;
+
+        if self.macos_window_bounds(&resolved_target).is_none() {
+            let _ = self.launch_app(&resolved_target);
+            thread::sleep(Duration::from_millis(350));
+        }
+        Self::activate_macos_app(&resolved_target);
+        thread::sleep(Duration::from_millis(120));
+        let cx = rect.x + rect.w / 2.0;
+        let cy = rect.y + 32.0;
+        self.show_cursor(cx, cy, &format!("Fenêtre · {resolved_target} → {action}"), Some(rect.clone()));
+        self.set_macos_window_bounds(&resolved_target, &rect)?;
+        self.set_target_app(Some(resolved_target.clone()));
+        Ok(format!(
+            "Fenêtre '{resolved_target}' placée ({action}) sur Écran {} ({:.0}×{:.0}).",
+            mon.index, rect.w, rect.h
+        ))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn set_windows_window_bounds(
+        &self,
+        title_hint: Option<&str>,
+        rect: &UiRect,
+    ) -> Result<(), String> {
+        let hint = title_hint.unwrap_or("");
+        let x = rect.x.round() as i32;
+        let y = rect.y.round() as i32;
+        let w = rect.w.round().max(320.0) as i32;
+        let h = rect.h.round().max(240.0) as i32;
+        let ps = r#"
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class CluserWin {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+}
+"@
+$target = [IntPtr]::Zero
+$hint = $env:CLUSER_WIN_HINT
+if ($hint -and $hint.Length -gt 0) {
+  $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*$hint*" -or $_.MainWindowTitle -like "*$hint*") } | Select-Object -First 1
+  if ($p) { $target = $p.MainWindowHandle }
+}
+if ($target -eq [IntPtr]::Zero) { $target = [CluserWin]::GetForegroundWindow() }
+if ($target -eq [IntPtr]::Zero) { exit 2 }
+[CluserWin]::ShowWindow($target, 9) | Out-Null
+[CluserWin]::MoveWindow($target, [int]$env:CLUSER_X, [int]$env:CLUSER_Y, [int]$env:CLUSER_W, [int]$env:CLUSER_H, $true) | Out-Null
+[CluserWin]::SetForegroundWindow($target) | Out-Null
+"#;
+        let out = silent_windows_command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .env("CLUSER_WIN_HINT", hint)
+            .env("CLUSER_X", x.to_string())
+            .env("CLUSER_Y", y.to_string())
+            .env("CLUSER_W", w.to_string())
+            .env("CLUSER_H", h.to_string())
+            .output()
+            .map_err(|e| format!("Windows MoveWindow failed: {e}"))?;
+        if !out.status.success() {
+            return Err("Impossible de trouver ou déplacer la fenêtre Windows cible.".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn manage_window_native(
+        &mut self,
+        action: &str,
+        app_name: Option<&str>,
+        second_app: Option<&str>,
+        screen_idx: Option<usize>,
+        direction: &str,
+    ) -> Result<String, String> {
+        use noname_os_adapter::OsAdapter;
+        if action == "list" {
+            let wins = self.win_adapter.list_windows()?;
+            let lines: Vec<String> = wins
+                .into_iter()
+                .take(20)
+                .map(|w| {
+                    format!(
+                        "{} ({},{} {}x{})",
+                        w.title, w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h
+                    )
+                })
+                .collect();
+            return Ok(format!("FENÊTRES OUVERTES :\n{}", lines.join("\n")));
+        }
+        if action == "focus" {
+            let target = app_name.ok_or_else(|| "Paramètre manquant : app".to_string())?;
+            return self.launch_app(target);
+        }
+        if action == "minimize" {
+            let hint = app_name.unwrap_or("");
+            let ps = r#"
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class CW { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); }'
+$h = [IntPtr]::Zero
+if ($env:CLUSER_WIN_HINT) {
+  $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*$($env:CLUSER_WIN_HINT)*" -or $_.MainWindowTitle -like "*$($env:CLUSER_WIN_HINT)*") } | Select-Object -First 1
+  if ($p) { $h = $p.MainWindowHandle }
+}
+if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
+[CW]::ShowWindow($h, 6) | Out-Null
+"#;
+            let _ = silent_windows_command("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+                .env("CLUSER_WIN_HINT", hint)
+                .output();
+            return Ok(format!("Fenêtre réduite ({hint})."));
+        }
+        if action == "fullscreen" {
+            if let Some(target) = app_name {
+                let _ = self.launch_app(target);
+            }
+            self.press_hotkey(&["f11".to_string()])?;
+            return Ok("Plein écran basculé (F11).".into());
+        }
+        if action == "move_to_desktop" {
+            if direction == "new" {
+                let _ = self.manage_desktop("create", None);
+                return Ok("Nouveau bureau virtuel Windows créé.".into());
+            }
+            let _ = self.manage_desktop("switch", Some(direction));
+            return Ok(format!("Basculement de bureau Windows ({direction})."));
+        }
+
+        let mon = self.resolve_target_monitor(screen_idx)?;
+        let scale = mon.scale_factor.max(1.0);
+        let px_x = mon.x as f64 * scale;
+        let px_y = mon.y as f64 * scale;
+        let px_w = mon.width as f64 * scale;
+        let px_h = mon.height as f64 * scale;
+
+        if action == "side_by_side" {
+            let left_app = app_name.ok_or_else(|| "Paramètre manquant : app".to_string())?;
+            let right_app = second_app.ok_or_else(|| "Paramètre manquant : second_app".to_string())?;
+            let left_rect = compute_window_layout_rect(px_x, px_y, px_w, px_h, "left", 0.0, 48.0 * scale)
+                .ok_or_else(|| "Layout left invalide".to_string())?;
+            let right_rect = compute_window_layout_rect(px_x, px_y, px_w, px_h, "right", 0.0, 48.0 * scale)
+                .ok_or_else(|| "Layout right invalide".to_string())?;
+            let _ = self.launch_app(left_app);
+            thread::sleep(Duration::from_millis(320));
+            self.set_windows_window_bounds(Some(left_app), &left_rect)?;
+            let _ = self.launch_app(right_app);
+            thread::sleep(Duration::from_millis(320));
+            self.set_windows_window_bounds(Some(right_app), &right_rect)?;
+            return Ok(format!(
+                "Disposition côte à côte appliquée sur Écran {} : '{left_app}' à gauche, '{right_app}' à droite.",
+                mon.index
+            ));
+        }
+
+        let layout_key = if action == "move_to_screen" { "center" } else { action };
+        let rect = compute_window_layout_rect(px_x, px_y, px_w, px_h, layout_key, 0.0, 48.0 * scale)
+            .ok_or_else(|| format!("Action manage_window inconnue : '{action}'"))?;
+        if let Some(target) = app_name {
+            let _ = self.launch_app(target);
+            thread::sleep(Duration::from_millis(240));
+        }
+        self.set_windows_window_bounds(app_name, &rect)?;
+        Ok(format!(
+            "Fenêtre placée ({action}) sur Écran {} ({:.0}×{:.0} px).",
+            mon.index, rect.w, rect.h
+        ))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn manage_window_native(
+        &mut self,
+        _action: &str,
+        _app_name: Option<&str>,
+        _second_app: Option<&str>,
+        _screen_idx: Option<usize>,
+        _direction: &str,
+    ) -> Result<String, String> {
+        Err("manage_window non supporté sur cet OS".into())
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -3622,6 +4186,7 @@ mod macos_cg {
             wheel_count: u32,
             wheel1: i32,
         ) -> *mut c_void;
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
         fn CGEventCreate(source: *const c_void) -> *mut c_void;
         fn CGEventGetLocation(event: *const c_void) -> CGPoint;
         fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
@@ -3980,6 +4545,69 @@ mod macos_cg {
         Ok(())
     }
 
+    /// Real native macOS gesture to carry a window across Spaces:
+    /// holds left click on the title bar while pressing Ctrl+Right/Left, then releases & restores user cursor.
+    pub fn carry_window_to_space(grab_x: f64, grab_y: f64, direction: &str) -> Result<(), String> {
+        let saved_user_pos = current_cursor_location();
+        let pt = CGPoint { x: grab_x, y: grab_y };
+        let arrow_vk: u16 = if direction == "left" { 123 } else { 124 };
+        const CG_EVENT_FLAG_MASK_CONTROL: u64 = 1 << 18;
+
+        unsafe {
+            let mv = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_MOUSE_MOVED, pt, CG_MOUSE_BUTTON_LEFT);
+            if !mv.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, mv);
+                CFRelease(mv);
+            }
+            thread::sleep(Duration::from_millis(35));
+
+            let down = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_DOWN, pt, CG_MOUSE_BUTTON_LEFT);
+            if !down.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, down);
+                CFRelease(down);
+            }
+            thread::sleep(Duration::from_millis(120));
+
+            let kdown = CGEventCreateKeyboardEvent(std::ptr::null(), arrow_vk, true);
+            let kup = CGEventCreateKeyboardEvent(std::ptr::null(), arrow_vk, false);
+            if !kdown.is_null() {
+                CGEventSetFlags(kdown, CG_EVENT_FLAG_MASK_CONTROL);
+                CGEventPost(CG_HID_EVENT_TAP, kdown);
+                CFRelease(kdown);
+            }
+            thread::sleep(Duration::from_millis(60));
+            if !kup.is_null() {
+                CGEventSetFlags(kup, CG_EVENT_FLAG_MASK_CONTROL);
+                CGEventPost(CG_HID_EVENT_TAP, kup);
+                CFRelease(kup);
+            }
+            // Wait for macOS Space slide animation to finish carrying the window
+            thread::sleep(Duration::from_millis(650));
+
+            let up = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_UP, pt, CG_MOUSE_BUTTON_LEFT);
+            if !up.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, up);
+                CFRelease(up);
+            }
+
+            if let Some(orig) = saved_user_pos {
+                thread::sleep(Duration::from_millis(45));
+                let _ = CGWarpMouseCursorPosition(orig);
+                let restore = CGEventCreateMouseEvent(
+                    std::ptr::null(),
+                    CG_EVENT_MOUSE_MOVED,
+                    orig,
+                    CG_MOUSE_BUTTON_LEFT,
+                );
+                if !restore.is_null() {
+                    CGEventPost(CG_HID_EVENT_TAP, restore);
+                    CFRelease(restore);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn hold_key(vk: u16, duration_ms: u64, stop_flag: &AtomicBool) -> Result<(), String> {
         let start = Instant::now();
         let target = Duration::from_millis(duration_ms.clamp(50, 3000));
@@ -4205,6 +4833,69 @@ mod win32_3d {
         Ok(())
     }
 
+    /// Real native macOS gesture to carry a window across Spaces:
+    /// holds left click on the title bar while pressing Ctrl+Right/Left, then releases & restores user cursor.
+    pub fn carry_window_to_space(grab_x: f64, grab_y: f64, direction: &str) -> Result<(), String> {
+        let saved_user_pos = current_cursor_location();
+        let pt = CGPoint { x: grab_x, y: grab_y };
+        let arrow_vk: u16 = if direction == "left" { 123 } else { 124 };
+        const CG_EVENT_FLAG_MASK_CONTROL: u64 = 1 << 18;
+
+        unsafe {
+            let mv = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_MOUSE_MOVED, pt, CG_MOUSE_BUTTON_LEFT);
+            if !mv.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, mv);
+                CFRelease(mv);
+            }
+            thread::sleep(Duration::from_millis(35));
+
+            let down = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_DOWN, pt, CG_MOUSE_BUTTON_LEFT);
+            if !down.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, down);
+                CFRelease(down);
+            }
+            thread::sleep(Duration::from_millis(120));
+
+            let kdown = CGEventCreateKeyboardEvent(std::ptr::null(), arrow_vk, true);
+            let kup = CGEventCreateKeyboardEvent(std::ptr::null(), arrow_vk, false);
+            if !kdown.is_null() {
+                CGEventSetFlags(kdown, CG_EVENT_FLAG_MASK_CONTROL);
+                CGEventPost(CG_HID_EVENT_TAP, kdown);
+                CFRelease(kdown);
+            }
+            thread::sleep(Duration::from_millis(60));
+            if !kup.is_null() {
+                CGEventSetFlags(kup, CG_EVENT_FLAG_MASK_CONTROL);
+                CGEventPost(CG_HID_EVENT_TAP, kup);
+                CFRelease(kup);
+            }
+            // Wait for macOS Space slide animation to finish carrying the window
+            thread::sleep(Duration::from_millis(650));
+
+            let up = CGEventCreateMouseEvent(std::ptr::null(), CG_EVENT_LEFT_MOUSE_UP, pt, CG_MOUSE_BUTTON_LEFT);
+            if !up.is_null() {
+                CGEventPost(CG_HID_EVENT_TAP, up);
+                CFRelease(up);
+            }
+
+            if let Some(orig) = saved_user_pos {
+                thread::sleep(Duration::from_millis(45));
+                let _ = CGWarpMouseCursorPosition(orig);
+                let restore = CGEventCreateMouseEvent(
+                    std::ptr::null(),
+                    CG_EVENT_MOUSE_MOVED,
+                    orig,
+                    CG_MOUSE_BUTTON_LEFT,
+                );
+                if !restore.is_null() {
+                    CGEventPost(CG_HID_EVENT_TAP, restore);
+                    CFRelease(restore);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn hold_key(vk: u16, duration_ms: u64, stop_flag: &AtomicBool) -> Result<(), String> {
         let scan = unsafe { MapVirtualKeyW(vk as u32, 0) as u16 };
         let send_k = |up: bool| {
@@ -4353,6 +5044,24 @@ mod common_tests {
         assert!(is_sensitive_field_label("Credit card number"));
         assert!(is_sensitive_field_label("Code 2FA / OTP"));
         assert!(!is_sensitive_field_label("Rechercher sur Wikipédia"));
+    }
+
+    #[test]
+    fn window_layout_engine_tiles_primary_and_negative_monitors() {
+        let left = super::compute_window_layout_rect(0.0, 0.0, 1920.0, 1080.0, "left", 28.0, 6.0).unwrap();
+        assert_eq!((left.x, left.y, left.w, left.h), (0.0, 28.0, 960.0, 1046.0));
+
+        let right = super::compute_window_layout_rect(0.0, 0.0, 1920.0, 1080.0, "right", 28.0, 6.0).unwrap();
+        assert_eq!((right.x, right.y, right.w, right.h), (960.0, 28.0, 960.0, 1046.0));
+
+        let br = super::compute_window_layout_rect(-1470.0, -100.0, 1470.0, 956.0, "bottom_right", 28.0, 0.0).unwrap();
+        assert_eq!(br.x, -735.0);
+        assert_eq!(br.y, -100.0 + 28.0 + 464.0);
+        assert_eq!((br.w, br.h), (735.0, 464.0));
+
+        let center = super::compute_window_layout_rect(0.0, 0.0, 1920.0, 1080.0, "center", 0.0, 48.0).unwrap();
+        assert!(center.x > 100.0 && center.w < 1920.0 && center.h < 1032.0);
+        assert!(super::compute_window_layout_rect(0.0, 0.0, 1920.0, 1080.0, "invalid_xyz", 0.0, 0.0).is_none());
     }
 
     #[test]
