@@ -1914,6 +1914,108 @@ body,
   grid-column: 1 / 2;
 }
 
+/* ───────── Subtask Execution Plan Card ───────── */
+.plan-card {
+  margin-top: 10px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.plan-card.is-live {
+  border-color: rgba(99, 102, 241, 0.38);
+}
+
+.plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plan-pct {
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.plan-bar-track {
+  height: 3px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.plan-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6366f1, #34d399);
+  transition: width 0.25s ease;
+}
+
+.plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.plan-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.plan-item.is-done {
+  color: var(--text-primary);
+}
+
+.plan-item.is-in_progress {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.plan-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: var(--bg-elevated);
+  color: var(--text-tertiary);
+}
+
+.plan-dot.is-done {
+  background: rgba(34, 197, 94, 0.16);
+  color: var(--dot-ok);
+}
+
+.plan-dot.is-in_progress {
+  background: rgba(99, 102, 241, 0.2);
+  color: #818cf8;
+  animation: recBlink 1.1s ease-in-out infinite;
+}
+
+.plan-dot.is-failed {
+  background: rgba(229, 72, 77, 0.18);
+  color: #e5484d;
+}
+
 /* ───────── Structured Execution Debrief Card ───────── */
 .debrief-card {
   margin-top: 11px;

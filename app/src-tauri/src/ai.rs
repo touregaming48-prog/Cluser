@@ -84,6 +84,12 @@ fn default_control_mode() -> String {
     "supervised".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanStep {
+    pub title: String,
+    pub status: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ExecutedTrace {
     pub tool: String,
@@ -99,6 +105,7 @@ pub struct AiPromptResponse {
     pub total_tokens: u64,
     pub api_calls: u64,
     pub traces: Vec<ExecutedTrace>,
+    pub plan: Vec<PlanStep>,
 }
 
 struct CanonicalTool {
@@ -581,6 +588,28 @@ fn canonical_tools() -> Vec<CanonicalTool> {
                 "required": ["reason", "instructions"]
             }),
         },
+        CanonicalTool {
+            name: "update_plan",
+            description: "Creates or updates the live subtask checklist when the user's prompt contains 2 or more subtasks. Always call this FIRST on multi-step prompts to decompose every subtask in order, then update statuses (in_progress -> done) as you complete each subtask so zero subtasks are skipped.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered list of subtasks (2..12).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": { "type": "string", "description": "Short imperative subtask title." },
+                                "status": { "type": "string", "description": "One of: pending, in_progress, done, skipped, failed." }
+                            },
+                            "required": ["title", "status"]
+                        }
+                    }
+                },
+                "required": ["steps"]
+            }),
+        },
     ]
 }
 
@@ -753,7 +782,12 @@ fn build_system_instruction(
    - Commence par un court titre ou résumé clair en **gras** confirmant l'objectif atteint.
    - Ajoute une liste à puces (`- ...`) détaillant concrètement chaque étape clé réalisée (site ou app ouverte, recherche effectuée, contenu/image trouvé, élément cliqué, fichier lu/trié, texte ou image copié, etc.).
    - Termine par une courte ligne **Résultat / Suite** précisant l'état actuel sur l'écran (ou l'action immédiate disponible, ex. image prête à coller avec `Cmd+V` / `Ctrl+V`, ou résumé utile de ce qui a été trouvé).
-   - Pour une simple question conversationnelle sans outil, réponds normalement et directement.{}",
+   - Pour une simple question conversationnelle sans outil, réponds normalement et directement.
+8) PROMPTS À PLUSIEURS SOUS-TÂCHES (EXÉCUTION FIABLE DE A À Z) : Si le prompt contient 2 sous-tâches ou plus (ex. « fais A, puis B, puis C » ou une liste numérotée) :
+   - Appelle TOUJOURS `update_plan(steps=[...])` dès le premier tour pour découper TOUTES les sous-tâches dans l'ordre (la 1re en `in_progress`, les suivantes en `pending`).
+   - Exécute les sous-tâches l'une après l'autre sans en oublier une seule, en appelant `update_plan` à chaque transition (`done` → suivante `in_progress`) et en combinant avec `batch_actions` dès que possible pour rester rapide.
+   - Si une sous-tâche est bloquée, note-la `failed` ou trouve une alternative intelligente, puis continue les sous-tâches suivantes !
+   - Marque toutes les sous-tâches terminées dans `update_plan` avant de rédiger ton débrief final.{}",
         base_prompt,
         os_hint,
         memory_block,
@@ -887,6 +921,67 @@ fn truncate_trace_summary(first_line: &str, max_chars: usize) -> String {
     format!("{clean}…")
 }
 
+fn parse_plan_steps(args: &Value) -> Vec<PlanStep> {
+    args.get("steps")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(12)
+                .filter_map(|item| {
+                    let title = item.get("title").and_then(Value::as_str)?.trim();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let raw_status = item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("pending")
+                        .trim()
+                        .to_lowercase();
+                    let status = match raw_status.as_str() {
+                        "in_progress" | "done" | "skipped" | "failed" => raw_status,
+                        _ => "pending".to_string(),
+                    };
+                    Some(PlanStep {
+                        title: title.chars().take(90).collect(),
+                        status,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn check_incomplete_plan_nudge(
+    plan: &[PlanStep],
+    plan_nudges: &mut usize,
+    turn: usize,
+    turn_limit: usize,
+) -> Option<String> {
+    if plan.is_empty() || *plan_nudges >= 2 || turn + 2 >= turn_limit {
+        return None;
+    }
+    let remaining: Vec<&str> = plan
+        .iter()
+        .filter(|s| s.status == "pending" || s.status == "in_progress")
+        .map(|s| s.title.as_str())
+        .collect();
+    if remaining.is_empty() {
+        return None;
+    }
+    *plan_nudges += 1;
+    let bullets = remaining
+        .iter()
+        .map(|t| format!("- {t}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(format!(
+        "[SOUS-TÂCHES RESTANTES DANS TON PLAN — CONTINUE]\nIl reste {} sous-tâche(s) non terminée(s) :\n{}\n\nPoursuis immédiatement ces sous-tâches restantes et mets à jour `update_plan` (status=\"done\" / \"failed\") avant de rédiger ton débrief final !",
+        remaining.len(),
+        bullets
+    ))
+}
+
 /// Exécute un lot d'appels d'outils bureau, émet les événements UI temps réel et enregistre les traces.
 fn execute_tool_batch(
     app: &AppHandle,
@@ -894,11 +989,61 @@ fn execute_tool_batch(
     calls: Vec<PendingToolCall>,
     repeat_count: usize,
     traces: &mut Vec<ExecutedTrace>,
+    current_plan: &mut Vec<PlanStep>,
+    turn_limit: &mut usize,
 ) -> (Vec<ExecutedToolResult>, bool) {
     let mut has_new_tree = false;
     let mut results = Vec::with_capacity(calls.len());
 
     for call in calls {
+        if call.name == "update_plan" {
+            let steps = parse_plan_steps(&call.args);
+            if !steps.is_empty() {
+                *current_plan = steps;
+                if current_plan.len() >= 3 {
+                    let needed = (current_plan.len() * 6).min(45);
+                    if needed > *turn_limit {
+                        *turn_limit = needed;
+                    }
+                }
+                let done_cnt = current_plan.iter().filter(|s| s.status == "done").count();
+                let active_title = current_plan
+                    .iter()
+                    .find(|s| s.status == "in_progress")
+                    .map(|s| s.title.as_str())
+                    .unwrap_or("");
+                let total = current_plan.len();
+                let hud_msg = if !active_title.is_empty() {
+                    format!("Étape {}/{} · {}", (done_cnt + 1).min(total), total, active_title)
+                } else {
+                    format!("Plan · {done_cnt}/{total} terminées")
+                };
+                emit_agent_status(app, &hud_msg);
+                let _ = app.emit_to("main", "agent-plan-update", current_plan.clone());
+                let pending_cnt = current_plan
+                    .iter()
+                    .filter(|s| s.status == "pending" || s.status == "in_progress")
+                    .count();
+                results.push(ExecutedToolResult {
+                    id: call.id,
+                    name: call.name,
+                    ok: true,
+                    output: format!(
+                        "Plan updated ({done_cnt}/{total} done, {pending_cnt} remaining). Active: \"{active_title}\"."
+                    ),
+                    image: None,
+                });
+            } else {
+                results.push(ExecutedToolResult {
+                    id: call.id,
+                    name: call.name,
+                    ok: false,
+                    output: "update_plan requires a non-empty `steps` array of { title, status }.".into(),
+                    image: None,
+                });
+            }
+            continue;
+        }
         if call.name == "get_ui_tree"
             || call.name == "browser_extract"
             || call.name == "inspect_canvas"
@@ -1162,6 +1307,7 @@ fn finalize_agent_response(
     total_out: u64,
     api_calls: u64,
     traces: Vec<ExecutedTrace>,
+    plan: Vec<PlanStep>,
 ) -> AiPromptResponse {
     if final_text.trim().is_empty() {
         final_text = if traces.is_empty() {
@@ -1181,6 +1327,7 @@ fn finalize_agent_response(
         total_tokens: total_in + total_out,
         api_calls,
         traces,
+        plan,
     }
 }
 
@@ -1199,6 +1346,8 @@ fn prune_old_ui_trees_gemini(contents: &mut [Value]) {
                         || fname == Some("browser_extract")
                         || fname == Some("inspect_canvas")
                         || fname == Some("inspect_screen")
+                        || fname == Some("list_files")
+                        || fname == Some("read_file")
                     {
                         if let Some(resp) = fr.get_mut("response") {
                             *resp = json!({
@@ -1270,6 +1419,8 @@ fn prune_old_ui_trees_openai(messages: &mut [Value]) {
             || tool_name == Some("browser_extract")
             || tool_name == Some("inspect_canvas")
             || tool_name == Some("inspect_screen")
+            || tool_name == Some("list_files")
+            || tool_name == Some("read_file")
         {
             msg["content"] = Value::String(PRUNED_UI_TREE_NOTE.to_string());
         }
@@ -1583,7 +1734,7 @@ fn call_gemini_agent_loop(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
         req.model
     );
-    let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
+    let max_turns = req.max_actions.unwrap_or(15).clamp(1, 45);
     let tools = gemini_tool_declarations();
     let bridge_live = browser.is_connected();
     let active_tab_ctx = fetch_active_tab_context(&browser);
@@ -1656,8 +1807,10 @@ fn call_gemini_agent_loop(
     let mut pre_verify_text: Option<String> = None;
     let mut tools_after_verify = false;
     let mut turn_limit = max_turns;
+    let mut current_plan: Vec<PlanStep> = Vec::new();
+    let mut plan_nudges: usize = 0;
 
-    for turn in 0..max_turns {
+    for turn in 0..45 {
         if turn >= turn_limit {
             emit_debug_log(&app, "INFO", "Plafond post-vérification atteint — clôture propre");
             break;
@@ -1771,6 +1924,15 @@ fn call_gemini_agent_loop(
 
         if pending_calls.is_empty() {
             let candidate_text = text_chunks.join("\n");
+            if let Some(nudge_msg) =
+                check_incomplete_plan_nudge(&current_plan, &mut plan_nudges, turn, turn_limit)
+            {
+                contents.push(json!({
+                    "role": "user",
+                    "parts": [{ "text": nudge_msg }]
+                }));
+                continue;
+            }
             if let Some(verify_msg) = maybe_run_final_verification(
                 &app,
                 &mut executor,
@@ -1807,8 +1969,15 @@ fn call_gemini_agent_loop(
             break;
         }
 
-        let (results, has_new_tree) =
-            execute_tool_batch(&app, &mut executor, pending_calls, repeat_count, &mut traces);
+        let (results, has_new_tree) = execute_tool_batch(
+            &app,
+            &mut executor,
+            pending_calls,
+            repeat_count,
+            &mut traces,
+            &mut current_plan,
+            &mut turn_limit,
+        );
 
         if has_new_tree {
             prune_old_ui_trees_gemini(&mut contents);
@@ -1842,7 +2011,7 @@ fn call_gemini_agent_loop(
     }
 
     Ok(finalize_agent_response(
-        final_text, total_in, total_out, api_calls, traces,
+        final_text, total_in, total_out, api_calls, traces, current_plan,
     ))
 }
 
@@ -1858,7 +2027,7 @@ fn call_claude_agent_loop(
     }
 
     let url = "https://api.anthropic.com/v1/messages";
-    let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
+    let max_turns = req.max_actions.unwrap_or(15).clamp(1, 45);
     let tools = claude_tool_declarations();
     let bridge_live = browser.is_connected();
     let active_tab_ctx = fetch_active_tab_context(&browser);
@@ -1942,8 +2111,10 @@ fn call_claude_agent_loop(
     let mut pre_verify_text: Option<String> = None;
     let mut tools_after_verify = false;
     let mut turn_limit = max_turns;
+    let mut current_plan: Vec<PlanStep> = Vec::new();
+    let mut plan_nudges: usize = 0;
 
-    for turn in 0..max_turns {
+    for turn in 0..45 {
         if turn >= turn_limit {
             emit_debug_log(&app, "INFO", "Plafond post-vérification atteint — clôture propre");
             break;
@@ -2058,6 +2229,15 @@ fn call_claude_agent_loop(
 
         if pending_calls.is_empty() {
             let candidate_text = text_chunks.join("\n");
+            if let Some(nudge_msg) =
+                check_incomplete_plan_nudge(&current_plan, &mut plan_nudges, turn, turn_limit)
+            {
+                messages.push(json!({
+                    "role": "user",
+                    "content": nudge_msg
+                }));
+                continue;
+            }
             if let Some(verify_msg) = maybe_run_final_verification(
                 &app,
                 &mut executor,
@@ -2094,8 +2274,15 @@ fn call_claude_agent_loop(
             break;
         }
 
-        let (results, has_new_tree) =
-            execute_tool_batch(&app, &mut executor, pending_calls, repeat_count, &mut traces);
+        let (results, has_new_tree) = execute_tool_batch(
+            &app,
+            &mut executor,
+            pending_calls,
+            repeat_count,
+            &mut traces,
+            &mut current_plan,
+            &mut turn_limit,
+        );
 
         if has_new_tree {
             prune_old_ui_trees_claude(&mut messages, &ui_tree_tool_ids);
@@ -2140,7 +2327,7 @@ fn call_claude_agent_loop(
     }
 
     Ok(finalize_agent_response(
-        final_text, total_in, total_out, api_calls, traces,
+        final_text, total_in, total_out, api_calls, traces, current_plan,
     ))
 }
 
@@ -2163,7 +2350,7 @@ fn call_openai_agent_loop(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(default_url)
         .to_string();
-    let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
+    let max_turns = req.max_actions.unwrap_or(15).clamp(1, 45);
     let tools = openai_tool_declarations();
     let bridge_live = browser.is_connected();
     let active_tab_ctx = fetch_active_tab_context(&browser);
@@ -2240,8 +2427,10 @@ fn call_openai_agent_loop(
     let mut pre_verify_text: Option<String> = None;
     let mut tools_after_verify = false;
     let mut turn_limit = max_turns;
+    let mut current_plan: Vec<PlanStep> = Vec::new();
+    let mut plan_nudges: usize = 0;
 
-    for turn in 0..max_turns {
+    for turn in 0..45 {
         if turn >= turn_limit {
             emit_debug_log(&app, "INFO", "Plafond post-vérification atteint — clôture propre");
             break;
@@ -2375,6 +2564,15 @@ fn call_openai_agent_loop(
         messages.push(assistant_msg);
 
         if pending_calls.is_empty() {
+            if let Some(nudge_msg) =
+                check_incomplete_plan_nudge(&current_plan, &mut plan_nudges, turn, turn_limit)
+            {
+                messages.push(json!({
+                    "role": "user",
+                    "content": nudge_msg
+                }));
+                continue;
+            }
             if let Some(verify_msg) = maybe_run_final_verification(
                 &app,
                 &mut executor,
@@ -2415,8 +2613,15 @@ fn call_openai_agent_loop(
             break;
         }
 
-        let (results, has_new_tree) =
-            execute_tool_batch(&app, &mut executor, pending_calls, repeat_count, &mut traces);
+        let (results, has_new_tree) = execute_tool_batch(
+            &app,
+            &mut executor,
+            pending_calls,
+            repeat_count,
+            &mut traces,
+            &mut current_plan,
+            &mut turn_limit,
+        );
 
         if has_new_tree {
             prune_old_ui_trees_openai(&mut messages);
@@ -2457,7 +2662,7 @@ fn call_openai_agent_loop(
     }
 
     Ok(finalize_agent_response(
-        final_text, total_in, total_out, api_calls, traces,
+        final_text, total_in, total_out, api_calls, traces, current_plan,
     ))
 }
 
@@ -2495,7 +2700,7 @@ fn call_ollama_agent_loop(
         );
         fallback
     };
-    let max_turns = req.max_actions.unwrap_or(10).clamp(1, 20);
+    let max_turns = req.max_actions.unwrap_or(15).clamp(1, 45);
     let tools = openai_tool_declarations();
     let bridge_live = browser.is_connected();
     let active_tab_ctx = fetch_active_tab_context(&browser);
@@ -2567,8 +2772,10 @@ fn call_ollama_agent_loop(
     let mut pre_verify_text: Option<String> = None;
     let mut tools_after_verify = false;
     let mut turn_limit = max_turns;
+    let mut current_plan: Vec<PlanStep> = Vec::new();
+    let mut plan_nudges: usize = 0;
 
-    for turn in 0..max_turns {
+    for turn in 0..45 {
         if turn >= turn_limit {
             emit_debug_log(&app, "INFO", "Plafond post-vérification atteint — clôture propre");
             break;
@@ -2697,6 +2904,15 @@ fn call_ollama_agent_loop(
         messages.push(assistant_msg);
 
         if pending_calls.is_empty() {
+            if let Some(nudge_msg) =
+                check_incomplete_plan_nudge(&current_plan, &mut plan_nudges, turn, turn_limit)
+            {
+                messages.push(json!({
+                    "role": "user",
+                    "content": nudge_msg
+                }));
+                continue;
+            }
             if let Some(verify_msg) = maybe_run_final_verification(
                 &app,
                 &mut executor,
@@ -2733,8 +2949,15 @@ fn call_ollama_agent_loop(
             break;
         }
 
-        let (results, has_new_tree) =
-            execute_tool_batch(&app, &mut executor, pending_calls, repeat_count, &mut traces);
+        let (results, has_new_tree) = execute_tool_batch(
+            &app,
+            &mut executor,
+            pending_calls,
+            repeat_count,
+            &mut traces,
+            &mut current_plan,
+            &mut turn_limit,
+        );
 
         if has_new_tree {
             prune_old_ui_trees_openai(&mut messages);
@@ -2773,7 +2996,7 @@ fn call_ollama_agent_loop(
     }
 
     Ok(finalize_agent_response(
-        final_text, total_in, total_out, api_calls, traces,
+        final_text, total_in, total_out, api_calls, traces, current_plan,
     ))
 }
 
@@ -2784,7 +3007,7 @@ mod tests {
     #[test]
     fn canonical_tools_convert_cleanly_for_all_providers() {
         let count = canonical_tools().len();
-        assert_eq!(count, 27);
+        assert_eq!(count, 28);
         assert!(detect_prompt_cursor_speed("bouge plus lentement stp") < 0.5);
         assert!(detect_prompt_cursor_speed("fais ça au ralenti") < 0.35);
         assert!(detect_prompt_cursor_speed("va plus vite") > 1.5);
@@ -2865,6 +3088,33 @@ mod tests {
         assert!(has_mutating_trace(&mutated));
         assert_eq!(clamp_post_verification_limit(5, 20), 9);
         assert_eq!(clamp_post_verification_limit(18, 20), 20);
+    }
+
+    #[test]
+    fn update_plan_normalizes_steps_and_detects_remaining_subtasks() {
+        let steps = parse_plan_steps(&json!({
+            "steps": [
+                { "title": "Sort Downloads", "status": "done" },
+                { "title": "Open Word", "status": "in_progress" },
+                { "title": "Play Spotify", "status": "UNKNOWN_STATUS" }
+            ]
+        }));
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].status, "done");
+        assert_eq!(steps[1].status, "in_progress");
+        assert_eq!(steps[2].status, "pending");
+
+        let mut nudges = 0;
+        let msg = check_incomplete_plan_nudge(&steps, &mut nudges, 3, 20);
+        assert!(msg.is_some());
+        assert_eq!(nudges, 1);
+        assert!(msg.unwrap().contains("Play Spotify"));
+
+        let all_done = vec![
+            PlanStep { title: "A".into(), status: "done".into() },
+            PlanStep { title: "B".into(), status: "failed".into() },
+        ];
+        assert!(check_incomplete_plan_nudge(&all_done, &mut nudges, 4, 20).is_none());
     }
 
     #[test]

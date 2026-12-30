@@ -50,6 +50,11 @@ interface UpdateCheckResult {
   release_notes_preview: string;
 }
 
+interface PlanStepItem {
+  title: string;
+  status: "pending" | "in_progress" | "done" | "skipped" | "failed" | string;
+}
+
 interface AiPromptResponse {
   text: string;
   input_tokens: number;
@@ -57,6 +62,7 @@ interface AiPromptResponse {
   total_tokens: number;
   api_calls: number;
   traces: Array<{ tool: string; summary: string; tokens: number }>;
+  plan?: PlanStepItem[];
 }
 
 interface ModelMeta {
@@ -101,6 +107,7 @@ interface ChatMessage {
   inputTokens?: number;
   outputTokens?: number;
   durationMs?: number;
+  plan?: PlanStepItem[];
   attachmentNames?: string[];
   isLive?: boolean;
   needsSetup?: boolean;
@@ -333,6 +340,7 @@ let demoRunning = false;
 let sendingPrompt = false;
 let workingStatusText = "";
 let liveWorkingTraces: Array<{ tool: string; summary?: string; tokens: number }> = [];
+let livePlanSteps: PlanStepItem[] = [];
 const CHROME_WEB_STORE_URL = "";
 
 function looksLikeWebPrompt(text: string): boolean {
@@ -1725,6 +1733,7 @@ async function executePromptWithModel(
     sendingPrompt = true;
     workingStatusText = dict.prompt.workingDefault;
     liveWorkingTraces = [];
+    livePlanSteps = [];
     render();
     const threadBefore = document.querySelector<HTMLDivElement>(".prompt-thread");
     if (threadBefore) threadBefore.scrollTop = threadBefore.scrollHeight;
@@ -1782,6 +1791,7 @@ async function executePromptWithModel(
           inputTokens: resp.input_tokens,
           outputTokens: resp.output_tokens,
           durationMs,
+          plan: resp.plan && resp.plan.length > 0 ? resp.plan : livePlanSteps.length > 0 ? [...livePlanSteps] : undefined,
         },
       ];
       syncActiveConversation();
@@ -1826,6 +1836,7 @@ async function executePromptWithModel(
       sendingPrompt = false;
       workingStatusText = "";
       liveWorkingTraces = [];
+      livePlanSteps = [];
       render();
       const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
       if (thread) thread.scrollTop = thread.scrollHeight;
@@ -2199,6 +2210,7 @@ function getToolDisplayLabel(tool: string): { label: string; badge: string } {
     read_file: { fr: "Lecture de fichier", en: "Read local file", badge: "READ" },
     organize_files: { fr: "Organisation fichiers", en: "Organize files", badge: "SORT" },
     request_user_takeover: { fr: "Passage de main", en: "User takeover", badge: "HAND" },
+    update_plan: { fr: "Plan sous-tâches", en: "Subtask plan", badge: "PLAN" },
     wait_ms: { fr: "Synchronisation", en: "Sync wait", badge: "SYNC" },
   };
   const found = map[tool];
@@ -2206,6 +2218,44 @@ function getToolDisplayLabel(tool: string): { label: string; badge: string } {
     return { label: L(found.fr, found.en), badge: found.badge };
   }
   return { label: tool, badge: "ACT" };
+}
+
+function renderSubtaskPlanCard(steps: PlanStepItem[] | undefined, isLive: boolean): string {
+  if (!steps || steps.length === 0) return "";
+  const total = steps.length;
+  const doneCount = steps.filter((s) => s.status === "done").length;
+  const pct = Math.round((doneCount / total) * 100);
+  return `
+    <div class="plan-card ${isLive ? "is-live" : ""}">
+      <div class="plan-head">
+        <span class="plan-title">${L("Plan d'exécution", "Execution Plan")} · ${doneCount}/${total}</span>
+        <span class="plan-pct">${pct}%</span>
+      </div>
+      <div class="plan-bar-track"><div class="plan-bar-fill" style="width:${pct}%"></div></div>
+      <ol class="plan-list">
+        ${steps
+          .map((step) => {
+            const st = step.status || "pending";
+            const icon =
+              st === "done"
+                ? "✓"
+                : st === "in_progress"
+                ? "●"
+                : st === "failed"
+                ? "!"
+                : st === "skipped"
+                ? "–"
+                : "○";
+            return `
+              <li class="plan-item is-${escapeHtml(st)}">
+                <span class="plan-dot is-${escapeHtml(st)}">${icon}</span>
+                <span class="plan-step-text">${escapeHtml(step.title)}</span>
+              </li>`;
+          })
+          .join("")}
+      </ol>
+    </div>
+  `;
 }
 
 function renderExecutionDebrief(msg: ChatMessage): string {
@@ -2460,6 +2510,7 @@ function renderPromptPage(): string {
                         </div>`
                       : ""
                   }
+                  ${renderSubtaskPlanCard(msg.plan, false)}
                   ${renderExecutionDebrief(msg)}
                 </div>
                 <div class="msg-meta">
@@ -2487,6 +2538,7 @@ function renderPromptPage(): string {
                 <span class="spinner-ring"></span>
                 <span class="working-shimmer">${escapeHtml(workingStatusText || dict.prompt.workingDefault)}</span>
               </div>
+              ${renderSubtaskPlanCard(livePlanSteps, true)}
               ${
                 liveWorkingTraces.length > 0
                   ? `<ol class="debrief-timeline live-timeline">
@@ -5889,6 +5941,14 @@ async function bootstrap(): Promise<void> {
     safeListen<string>("agent-status", (event) => {
       if (sendingPrompt) {
         workingStatusText = event.payload;
+        safeRender();
+        const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
+        if (thread) thread.scrollTop = thread.scrollHeight;
+      }
+    }),
+    safeListen<PlanStepItem[]>("agent-plan-update", (event) => {
+      if (sendingPrompt && Array.isArray(event.payload)) {
+        livePlanSteps = event.payload;
         safeRender();
         const thread = document.querySelector<HTMLDivElement>(".prompt-thread");
         if (thread) thread.scrollTop = thread.scrollHeight;

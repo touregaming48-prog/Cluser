@@ -84,7 +84,8 @@ impl PermissionGate {
             | "inspect_canvas"
             | "inspect_screen"
             | "set_cursor_speed"
-            | "request_user_takeover" => "read_ui_tree",
+            | "request_user_takeover"
+            | "update_plan" => "read_ui_tree",
             "launch_app" | "close_app" | "open_url" | "open_search" => "launch_app",
             "manage_desktop" => "manage_desktop",
             "list_files" | "read_file" | "organize_files" => "filesystem",
@@ -309,6 +310,7 @@ mod tests {
         assert_eq!(PermissionGate::scope_for_tool("read_file"), "filesystem");
         assert_eq!(PermissionGate::scope_for_tool("organize_files"), "filesystem");
         assert_eq!(PermissionGate::scope_for_tool("request_user_takeover"), "read_ui_tree");
+        assert_eq!(PermissionGate::scope_for_tool("update_plan"), "read_ui_tree");
     }
 
     #[test]
