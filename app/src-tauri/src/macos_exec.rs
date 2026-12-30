@@ -2670,19 +2670,25 @@ if (procs.length === 0) {
                 "No image source found. Call browser_extract() on Google Images/Wikipedia first, then pass id or url.".to_string()
             })?;
 
-            if let Some(b) = target_bounds {
-                let cx = b.x + b.w / 2.0;
-                let cy = b.y + b.h / 2.0;
-                self.ensure_monitor_allowed(cx, cy)?;
-                self.show_cursor(cx, cy, &format!("Copy Image · {target_label}"), Some(b));
-                thread::sleep(Duration::from_millis(self.glide_wait_ms(320)));
-                self.pulse_click(cx, cy, "left", false);
-            }
+            let (cx, cy) = if let Some(ref b) = target_bounds {
+                (b.x + b.w / 2.0, b.y + b.h / 2.0)
+            } else {
+                self.active_window_anchor(0.36, 0.44, 240.0, 180.0)
+            };
+            self.ensure_monitor_allowed(cx, cy)?;
+            // Visible human-like right-click flow so the user sees the exact image being copied
+            let short_lbl: String = target_label.chars().take(26).collect();
+            self.show_cursor(cx, cy, &format!("Clic droit · {short_lbl}"), target_bounds.clone());
+            thread::sleep(Duration::from_millis(self.glide_wait_ms(380)));
+            self.pulse_click(cx, cy, "right", false);
+            thread::sleep(Duration::from_millis(self.glide_wait_ms(220)));
 
             let bytes = fetch_image_bytes(&src)?;
             os_clipboard_write_image(&bytes)?;
+            self.show_cursor(cx, cy, "Image copiée ✓", target_bounds);
+            thread::sleep(Duration::from_millis(self.glide_wait_ms(180)));
             return Ok(format!(
-                "Image \"{target_label}\" ({} KB) copied to OS clipboard! Switch to Discord/Word/Messages and call clipboard(action=\"paste\") to paste the real image.",
+                "Image \"{target_label}\" ({} KB) visibly right-clicked & copied to OS clipboard! Now switch back to the target app (Discord/Messages/WhatsApp/Word), focus the message box, call clipboard(action=\"paste\"), wait 700ms, and send it.",
                 bytes.len().div_ceil(1024)
             ));
         }
@@ -2759,8 +2765,17 @@ if (procs.length === 0) {
                     os_clipboard_write(&clean)?;
                     thread::sleep(Duration::from_millis(60));
                 }
+                let (px, py) = self.active_window_anchor(0.48, 0.86, 460.0, 56.0);
+                let paste_lbl = if cfg!(target_os = "macos") {
+                    "Coller (⌘V)"
+                } else {
+                    "Coller (Ctrl+V)"
+                };
+                self.show_cursor(px, py, paste_lbl, None);
+                thread::sleep(Duration::from_millis(self.glide_wait_ms(220)));
+                self.pulse_click(px, py, "left", false);
                 self.press_hotkey(&[mod_key.to_string(), "v".to_string()])?;
-                thread::sleep(Duration::from_millis(120));
+                thread::sleep(Duration::from_millis(160));
                 if let Some(raw_text) = text {
                     Ok(format!("Wrote & pasted {} chars via OS clipboard.", raw_text.chars().count()))
                 } else {

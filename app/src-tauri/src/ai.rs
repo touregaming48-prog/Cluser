@@ -787,7 +787,12 @@ fn build_system_instruction(
    - Appelle TOUJOURS `update_plan(steps=[...])` dès le premier tour pour découper TOUTES les sous-tâches dans l'ordre (la 1re en `in_progress`, les suivantes en `pending`).
    - Exécute les sous-tâches l'une après l'autre sans en oublier une seule, en appelant `update_plan` à chaque transition (`done` → suivante `in_progress`) et en combinant avec `batch_actions` dès que possible pour rester rapide.
    - Si une sous-tâche est bloquée, note-la `failed` ou trouve une alternative intelligente, puis continue les sous-tâches suivantes !
-   - Marque toutes les sous-tâches terminées dans `update_plan` avant de rédiger ton débrief final.{}",
+   - Marque toutes les sous-tâches terminées dans `update_plan` avant de rédiger ton débrief final.
+9) ENVOI D'IMAGES VISIBLES DE BOUT EN BOUT (CONFIANCE UTILISATEUR) : Quand l'utilisateur demande d'envoyer une image/photo à quelqu'un (Discord, Messages, WhatsApp, Slack, Word, etc.), ne t'arrête JAMAIS après l'avoir simplement copiée ! Exécute tout le parcours visible jusqu'au bout :
+   1. `open_search(site=\"google_images\", query=\"...\")` → `wait_ms(1400)` → `browser_extract()`.
+   2. Appelle `clipboard(action=\"copy_image\", id=<img_id>)` (le curseur glisse visiblement sur la photo, fait un clic droit ambre et copie l'image).
+   3. Retourne visiblement sur l'application cible (`launch_app(\"Discord\")` / Messages / Word...) → `wait_ms(500)`.
+   4. Ouvre le contact/salon demandé si précisé, clique dans la zone de saisie, colle l'image avec `clipboard(action=\"paste\")`, attends `700 ms` que la miniature s'attache, puis valide l'envoi avec `press_hotkey(keys=[\"return\"])` !{}",
         base_prompt,
         os_hint,
         memory_block,
