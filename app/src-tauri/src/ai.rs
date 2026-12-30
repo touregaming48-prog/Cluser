@@ -378,7 +378,7 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "batch_actions",
-            description: "Exécute une séquence d'actions en UN SEUL tour pour aller 3x plus vite et consommer moins de tokens.",
+            description: "Exécute une séquence d'actions en UN SEUL tour pour aller 3× plus vite et économiser le quota API ! Supporte TOUS les outils : update_plan, open_search, open_url, browser_extract, launch_app, close_app, list_files, read_file, organize_files, clipboard, press_hotkey, type_text, click_element, wait_ms.",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -387,7 +387,7 @@ fn canonical_tools() -> Vec<CanonicalTool> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "tool": { "type": "string", "description": "Nom de l'outil: launch_app, close_app, press_hotkey, type_text, click_element, wait_ms" },
+                                "tool": { "type": "string", "description": "Nom de l'outil (ex: update_plan, open_search, browser_extract, launch_app, clipboard, type_text, press_hotkey, click_element, wait_ms)." },
                                 "args": { "type": "object", "description": "Arguments JSON de l'outil" }
                             },
                             "required": ["tool", "args"]
@@ -777,15 +777,15 @@ fn build_system_instruction(
     };
 
     format!(
-        "{}\n\n{}{}{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub quand tu n'es PAS déjà sur le bon site, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe. Si tu rencontres une connexion (login/2FA), un CAPTCHA ou une étape de paiement, appelle `request_user_takeover(reason, instructions)` pour laisser l'utilisateur faire cette étape puis reprendre automatiquement dès qu'il clique Continuer !\n4) Après `open_search`, attends 1100 ms puis appelle `browser_extract()` (si extension connectée) ou `get_ui_tree(filter=\"...\")` et `click_element(id)` pour ouvrir le bon résultat.\n5) État de l'extension navigateur DOM : {}. Privilégie toujours le DOM 5 ms (`browser_extract` / `get_ui_tree`) en premier pour aller vite et économiser les tokens — mais si l'extension est absente ou si l'arbre UI ne montre pas l'élément voulu, tu peux faire un `inspect_screen(scope=\"window\")` ciblé plutôt que d'abandonner à l'aveugle !\n6) INTELLIGENCE ADAPTATIVE, VISION DE SECOURS & FICHIERS LOCAUX : Pour lister, chercher (`recursive=true`), lire (TXT/CSV/JSON/PDF/DOCX) ou trier des fichiers locaux (Téléchargements, Bureau, Documents), utilise directement `list_files`, `read_file` et `organize_files`. Pour toute tâche nouvelle, complexe, app ou page inconnue, app créative (FL Studio, Ableton, GarageBand, Blender, Photoshop, Figma, jeux), glisser-déposer entre 2 fenêtres, ou si un clic échoue / `get_ui_tree` renvoie peu de boutons utiles → autorise-toi un aperçu visuel ciblé via `inspect_screen(scope=\"window\")` (ou `scope=\"monitor\"`) pour voir exactement l'écran et cliquer/glisser avec précision en coordonnées `0.0..1.0` ! Les anciennes captures sont automatiquement purgées au tour suivant pour garder une faible consommation de tokens.
+        "{}\n\n{}{}{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub quand tu n'es PAS déjà sur le bon site, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe. Si tu rencontres une connexion (login/2FA), un CAPTCHA ou une étape de paiement, appelle `request_user_takeover(reason, instructions)` pour laisser l'utilisateur faire cette étape puis reprendre automatiquement dès qu'il clique Continuer !\n4) Après `open_search` ou `launch_app` (qui attendent déjà le chargement), NE gaspille PAS de tour sur `wait_ms` seul : appelle directement `browser_extract()` ou enchaîne plusieurs actions en 1 seul tour avec `batch_actions` !\n5) État de l'extension navigateur DOM : {}. Privilégie toujours le DOM 5 ms (`browser_extract` / `get_ui_tree`) en premier pour aller vite et économiser les tokens — mais si l'extension est absente ou si l'arbre UI ne montre pas l'élément voulu, tu peux faire un `inspect_screen(scope=\"window\")` ciblé plutôt que d'abandonner à l'aveugle !\n6) INTELLIGENCE ADAPTATIVE, VISION DE SECOURS & FICHIERS LOCAUX : Pour lister, chercher (`recursive=true`), lire (TXT/CSV/JSON/PDF/DOCX) ou trier des fichiers locaux (Téléchargements, Bureau, Documents), utilise directement `list_files`, `read_file` et `organize_files`. Pour toute tâche nouvelle, complexe, app ou page inconnue, app créative (FL Studio, Ableton, GarageBand, Blender, Photoshop, Figma, jeux), glisser-déposer entre 2 fenêtres, ou si un clic échoue / `get_ui_tree` renvoie peu de boutons utiles → autorise-toi un aperçu visuel ciblé via `inspect_screen(scope=\"window\")` (ou `scope=\"monitor\"`) pour voir exactement l'écran et cliquer/glisser avec précision en coordonnées `0.0..1.0` ! Les anciennes captures sont automatiquement purgées au tour suivant pour garder une faible consommation de tokens.
 7) DÉBRIEF FINAL STRUCTURÉ & DÉTAILLÉ (OBLIGATOIRE après toute tâche avec actions) : Quand tu as exécuté une ou plusieurs actions sur le bureau ou le navigateur, ne te contente JAMAIS d'une seule phrase vague et ne cite JAMAIS les noms internes de tes outils techniques (`clipboard`, `browser_extract`, `open_search`, `get_ui_tree`, `click_element`, `list_files`, etc.). Rédige un débrief clair, pro et structuré en Markdown dans la langue de l'utilisateur :
    - Commence par un court titre ou résumé clair en **gras** confirmant l'objectif atteint.
    - Ajoute une liste à puces (`- ...`) détaillant concrètement chaque étape clé réalisée (site ou app ouverte, recherche effectuée, contenu/image trouvé, élément cliqué, fichier lu/trié, texte ou image copié, etc.).
    - Termine par une courte ligne **Résultat / Suite** précisant l'état actuel sur l'écran (ou l'action immédiate disponible, ex. image prête à coller avec `Cmd+V` / `Ctrl+V`, ou résumé utile de ce qui a été trouvé).
    - Pour une simple question conversationnelle sans outil, réponds normalement et directement.
-8) PROMPTS À PLUSIEURS SOUS-TÂCHES (EXÉCUTION FIABLE DE A À Z) : Si le prompt contient 2 sous-tâches ou plus (ex. « fais A, puis B, puis C » ou une liste numérotée) :
-   - Appelle TOUJOURS `update_plan(steps=[...])` dès le premier tour pour découper TOUTES les sous-tâches dans l'ordre (la 1re en `in_progress`, les suivantes en `pending`).
-   - Exécute les sous-tâches l'une après l'autre sans en oublier une seule, en appelant `update_plan` à chaque transition (`done` → suivante `in_progress`) et en combinant avec `batch_actions` dès que possible pour rester rapide.
+8) PROMPTS À PLUSIEURS SOUS-TÂCHES (EXÉCUTION RAPIDE & ÉCONOME EN QUOTA) : Si le prompt contient 2 sous-tâches ou plus :
+   - Appelle `update_plan(steps=[...])` dès le premier tour **EN MÊME TEMPS** que la 1re action réelle (dans le même tour ou via `batch_actions`) — ne fais JAMAIS un tour isolé uniquement pour `update_plan` ou `wait_ms` !
+   - Regroupe les séquences prévisibles en 1 seul tour avec `batch_actions` (ex. `[update_plan(...), launch_app(\"Microsoft Word\"), type_text(\"Titre\", submit=true), clipboard(action=\"paste\"), press_hotkey([\"return\"]), type_text(\"Contenu...\")]`) pour diviser par 3 le nombre d'appels API !
    - Si une sous-tâche est bloquée, note-la `failed` ou trouve une alternative intelligente, puis continue les sous-tâches suivantes !
    - Marque toutes les sous-tâches terminées dans `update_plan` avant de rédiger ton débrief final.
 9) ENVOI D'IMAGES VISIBLES DE BOUT EN BOUT (CONFIANCE UTILISATEUR) : Quand l'utilisateur demande d'envoyer une image/photo à quelqu'un (Discord, Messages, WhatsApp, Slack, Word, etc.), ne t'arrête JAMAIS après l'avoir simplement copiée ! Exécute tout le parcours visible jusqu'au bout :
@@ -863,6 +863,25 @@ fn extract_api_error_message(provider_label: &str, code: u16, detail: &str) -> S
     format!("{provider_label} ({code}) : {msg}")
 }
 
+fn parse_retry_after_seconds(detail: &str) -> Option<u64> {
+    let lower = detail.to_lowercase();
+    for marker in ["retry in ", "retry after ", "wait "] {
+        if let Some(idx) = lower.find(marker) {
+            let after = &lower[idx + marker.len()..];
+            let num_str: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            if let Ok(val) = num_str.parse::<f64>() {
+                if val.is_finite() && val > 0.0 {
+                    return Some((val.ceil() as u64).clamp(2, 48));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn post_json_with_retry(
     provider_label: &str,
     url: &str,
@@ -893,6 +912,84 @@ fn post_json_with_retry(
                 });
             }
             Err(e) => {
+                return Err(HttpPostError::Network(format!(
+                    "Erreur réseau {provider_label} : {e}"
+                )));
+            }
+        }
+    }
+    Err(HttpPostError::Network(format!(
+        "{provider_label} indisponible"
+    )))
+}
+
+/// Smart HTTP POST for multi-step agent loops: on HTTP 429 rate-limit (e.g. Gemini Free Tier 15 RPM),
+/// reads the server's `retry in Xs` hint, displays a live countdown in the HUD/chat while watching
+/// `stop_flag` (< 200ms cancel), then automatically resumes and completes the mission!
+fn post_json_with_smart_retry(
+    app: &AppHandle,
+    stop_flag: &AtomicBool,
+    provider_label: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+) -> Result<Value, HttpPostError> {
+    let agent = http_agent();
+    for attempt in 0..3 {
+        if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(HttpPostError::Network("Arrêt d'urgence activé".into()));
+        }
+        let mut req = agent.post(url).set("Content-Type", "application/json");
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.send_json(body.clone()) {
+            Ok(resp) => {
+                return resp.into_json().map_err(|e| {
+                    HttpPostError::Network(format!("JSON {provider_label} invalide: {e}"))
+                });
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let detail = resp.into_string().unwrap_or_default();
+                if (code == 429 || code == 503) && attempt < 2 {
+                    let wait_secs = if code == 429 {
+                        parse_retry_after_seconds(&detail).unwrap_or(14)
+                    } else {
+                        2
+                    };
+                    emit_debug_log(
+                        app,
+                        "WARN",
+                        &format!(
+                            "{provider_label} ({code}) — pause quota de {wait_secs}s avant reprise automatique..."
+                        ),
+                    );
+                    for remaining in (1..=wait_secs).rev() {
+                        emit_agent_status(
+                            app,
+                            &format!("Pause quota API · reprise dans {remaining} s..."),
+                        );
+                        for _ in 0..5 {
+                            if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                                return Err(HttpPostError::Network(
+                                    "Arrêt d'urgence pendant la pause quota".into(),
+                                ));
+                            }
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                    }
+                    continue;
+                }
+                return Err(HttpPostError::Status {
+                    code,
+                    message: extract_api_error_message(provider_label, code, &detail),
+                });
+            }
+            Err(e) => {
+                if attempt == 0 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
                 return Err(HttpPostError::Network(format!(
                     "Erreur réseau {provider_label} : {e}"
                 )));
@@ -987,6 +1084,51 @@ fn check_incomplete_plan_nudge(
     ))
 }
 
+fn apply_plan_update(
+    app: &AppHandle,
+    args: &Value,
+    current_plan: &mut Vec<PlanStep>,
+    turn_limit: &mut usize,
+) -> Result<String, String> {
+    let steps = parse_plan_steps(args);
+    if steps.is_empty() {
+        return Err("update_plan requires a non-empty `steps` array of { title, status }.".into());
+    }
+    *current_plan = steps;
+    if current_plan.len() >= 3 {
+        let needed = (current_plan.len() * 6).min(45);
+        if needed > *turn_limit {
+            *turn_limit = needed;
+        }
+    }
+    let done_cnt = current_plan.iter().filter(|s| s.status == "done").count();
+    let active_title = current_plan
+        .iter()
+        .find(|s| s.status == "in_progress")
+        .map(|s| s.title.as_str())
+        .unwrap_or("");
+    let total = current_plan.len();
+    let hud_msg = if !active_title.is_empty() {
+        format!(
+            "Étape {}/{} · {}",
+            (done_cnt + 1).min(total),
+            total,
+            active_title
+        )
+    } else {
+        format!("Plan · {done_cnt}/{total} terminées")
+    };
+    emit_agent_status(app, &hud_msg);
+    let _ = app.emit_to("main", "agent-plan-update", current_plan.clone());
+    let pending_cnt = current_plan
+        .iter()
+        .filter(|s| s.status == "pending" || s.status == "in_progress")
+        .count();
+    Ok(format!(
+        "Plan updated ({done_cnt}/{total} done, {pending_cnt} remaining). Active: \"{active_title}\"."
+    ))
+}
+
 /// Exécute un lot d'appels d'outils bureau, émet les événements UI temps réel et enregistre les traces.
 fn execute_tool_batch(
     app: &AppHandle,
@@ -1002,51 +1144,17 @@ fn execute_tool_batch(
 
     for call in calls {
         if call.name == "update_plan" {
-            let steps = parse_plan_steps(&call.args);
-            if !steps.is_empty() {
-                *current_plan = steps;
-                if current_plan.len() >= 3 {
-                    let needed = (current_plan.len() * 6).min(45);
-                    if needed > *turn_limit {
-                        *turn_limit = needed;
-                    }
-                }
-                let done_cnt = current_plan.iter().filter(|s| s.status == "done").count();
-                let active_title = current_plan
-                    .iter()
-                    .find(|s| s.status == "in_progress")
-                    .map(|s| s.title.as_str())
-                    .unwrap_or("");
-                let total = current_plan.len();
-                let hud_msg = if !active_title.is_empty() {
-                    format!("Étape {}/{} · {}", (done_cnt + 1).min(total), total, active_title)
-                } else {
-                    format!("Plan · {done_cnt}/{total} terminées")
-                };
-                emit_agent_status(app, &hud_msg);
-                let _ = app.emit_to("main", "agent-plan-update", current_plan.clone());
-                let pending_cnt = current_plan
-                    .iter()
-                    .filter(|s| s.status == "pending" || s.status == "in_progress")
-                    .count();
-                results.push(ExecutedToolResult {
-                    id: call.id,
-                    name: call.name,
-                    ok: true,
-                    output: format!(
-                        "Plan updated ({done_cnt}/{total} done, {pending_cnt} remaining). Active: \"{active_title}\"."
-                    ),
-                    image: None,
-                });
-            } else {
-                results.push(ExecutedToolResult {
-                    id: call.id,
-                    name: call.name,
-                    ok: false,
-                    output: "update_plan requires a non-empty `steps` array of { title, status }.".into(),
-                    image: None,
-                });
-            }
+            let (ok, output) = match apply_plan_update(app, &call.args, current_plan, turn_limit) {
+                Ok(msg) => (true, msg),
+                Err(err) => (false, err),
+            };
+            results.push(ExecutedToolResult {
+                id: call.id,
+                name: call.name,
+                ok,
+                output,
+                image: None,
+            });
             continue;
         }
         if call.name == "get_ui_tree"
@@ -1068,7 +1176,53 @@ fn execute_tool_batch(
         );
 
         let tool_start = Instant::now();
-        let res = executor.execute_tool(&call.name, &call.args);
+        let res = if call.name == "batch_actions" {
+            if let Some(actions) = call.args.get("actions").and_then(Value::as_array) {
+                let mut parts = Vec::new();
+                let mut batch_err: Option<String> = None;
+                for step in actions {
+                    if executor.is_stopped() {
+                        batch_err = Some("Exécution interrompue par arrêt d'urgence".into());
+                        break;
+                    }
+                    let tool = step.get("tool").and_then(Value::as_str).unwrap_or("");
+                    let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
+                    if tool == "update_plan" {
+                        match apply_plan_update(app, &step_args, current_plan, turn_limit) {
+                            Ok(m) => parts.push(m),
+                            Err(e) => {
+                                batch_err = Some(e);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if tool == "get_ui_tree"
+                        || tool == "browser_extract"
+                        || tool == "inspect_canvas"
+                        || tool == "inspect_screen"
+                    {
+                        has_new_tree = true;
+                    }
+                    match executor.execute_tool(tool, &step_args) {
+                        Ok(out) => parts.push(out),
+                        Err(e) => {
+                            batch_err = Some(e);
+                            break;
+                        }
+                    }
+                }
+                match batch_err {
+                    Some(e) if parts.is_empty() => Err(e),
+                    Some(e) => Ok(format!("{} | ERROR: {e}", parts.join(" | "))),
+                    None => Ok(parts.join(" | ")),
+                }
+            } else {
+                Err("Paramètre manquant: actions".into())
+            }
+        } else {
+            executor.execute_tool(&call.name, &call.args)
+        };
         let tool_ms = tool_start.elapsed().as_millis();
 
         let (ok, mut output_str) = match res {
@@ -1848,7 +2002,9 @@ fn call_gemini_agent_loop(
         });
 
         api_calls += 1;
-        let val = match post_json_with_retry(
+        let val = match post_json_with_smart_retry(
+            &app,
+            executor.stop_flag(),
             "Gemini API",
             &url,
             &[("x-goog-api-key", req.api_key.trim())],
@@ -2147,7 +2303,9 @@ fn call_claude_agent_loop(
         });
 
         api_calls += 1;
-        let val = match post_json_with_retry(
+        let val = match post_json_with_smart_retry(
+            &app,
+            executor.stop_flag(),
             "Claude API",
             url,
             &[
@@ -2469,7 +2627,9 @@ fn call_openai_agent_loop(
         };
 
         api_calls += 1;
-        let val = match post_json_with_retry(
+        let val = match post_json_with_smart_retry(
+            &app,
+            executor.stop_flag(),
             provider_label,
             &url,
             &[("Authorization", auth_header.as_str())],
@@ -3129,6 +3289,11 @@ mod tests {
             "Ouvre FL Studio et fais un beat"
         );
         assert_eq!(clean_transcription_output("  «Test vocal» "), "Test vocal");
+        assert_eq!(
+            parse_retry_after_seconds("Please retry in 39.343117516s."),
+            Some(40)
+        );
+        assert_eq!(parse_retry_after_seconds("Quota exceeded"), None);
     }
 
     #[test]

@@ -339,6 +339,10 @@ impl DesktopExecutor {
         self.stop_flag.load(Ordering::SeqCst)
     }
 
+    pub fn stop_flag(&self) -> &AtomicBool {
+        &self.stop_flag
+    }
+
     #[cfg(target_os = "macos")]
     fn active_window_rect(&self) -> Option<UiRect> {
         use std::process::Command;
@@ -1426,7 +1430,7 @@ impl DesktopExecutor {
         // différent n'est forcé, on navigue dans le MÊME onglet actif (0 onglet dupliqué).
         if self.browser.is_connected() && browser.is_none() {
             if let Ok(res) = self.browser.call("navigate", json!({ "url": url })) {
-                thread::sleep(Duration::from_millis(900));
+                thread::sleep(Duration::from_millis(1150));
                 let msg = res
                     .get("message")
                     .and_then(Value::as_str)
