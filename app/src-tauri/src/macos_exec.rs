@@ -124,6 +124,203 @@ pub struct CachedNode {
     pub bounds: UiRect,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowPlacementPolicy {
+    /// Standard resizable productivity, browser, chat, or editor window — safe to tile/split.
+    Tileable,
+    /// Heavy creative/IDE/3D/DAW window that degrades when squeezed into small tiles;
+    /// prefer maximizing, centering, a second monitor, or its own Space.
+    PreferLarge,
+    /// Compact / fixed-size utility or popup window — keep its natural size without forcing resize.
+    FixedUtility,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowBoundsOutcome {
+    Resized,
+    PositionOnly,
+    Clamped { actual_w: i32, actual_h: i32 },
+}
+
+fn classify_app_window_placement(app_name: &str) -> WindowPlacementPolicy {
+    let n = app_name.trim().to_lowercase();
+    if [
+        "calculator",
+        "calculatrice",
+        "calc",
+        "spotlight",
+        "raycast",
+        "alfred",
+        "keychain access",
+        "trousseau",
+        "clock",
+        "horloge",
+        "voice memos",
+        "dictaphone",
+        "stickies",
+        "aide-mémoire",
+        "photo booth",
+        "font book",
+        "livre des polices",
+        "activity monitor",
+        "moniteur d'activité",
+        "system information",
+        "informations système",
+        "digital color meter",
+        "colorimètre",
+        "archive utility",
+        "utilitaire d'archive",
+        "snipping tool",
+        "outil capture",
+        "character map",
+        "table des caractères",
+        "sound recorder",
+        "enregistreur",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
+    {
+        return WindowPlacementPolicy::FixedUtility;
+    }
+
+    if [
+        "fl studio",
+        "ableton",
+        "logic pro",
+        "garageband",
+        "pro tools",
+        "cubase",
+        "reaper",
+        "blender",
+        "photoshop",
+        "illustrator",
+        "after effects",
+        "premiere",
+        "davinci",
+        "final cut",
+        "figma",
+        "sketch",
+        "unreal",
+        "unity",
+        "godot",
+        "xcode",
+        "android studio",
+        "autocad",
+        "maya",
+        "cinema 4d",
+        "zbrush",
+        "steam",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
+    {
+        return WindowPlacementPolicy::PreferLarge;
+    }
+
+    WindowPlacementPolicy::Tileable
+}
+
+fn is_quarter_window_layout(action: &str) -> bool {
+    matches!(
+        action.trim().to_lowercase().as_str(),
+        "top_left"
+            | "tl"
+            | "haut_gauche"
+            | "top_right"
+            | "tr"
+            | "haut_droite"
+            | "bottom_left"
+            | "bl"
+            | "bas_gauche"
+            | "bottom_right"
+            | "br"
+            | "bas_droite"
+    )
+}
+
+fn is_resize_window_layout(action: &str) -> bool {
+    matches!(
+        action.trim().to_lowercase().as_str(),
+        "left"
+            | "left_half"
+            | "gauche"
+            | "right"
+            | "right_half"
+            | "droite"
+            | "top"
+            | "top_half"
+            | "haut"
+            | "bottom"
+            | "bottom_half"
+            | "bas"
+            | "top_left"
+            | "tl"
+            | "haut_gauche"
+            | "top_right"
+            | "tr"
+            | "haut_droite"
+            | "bottom_left"
+            | "bl"
+            | "bas_gauche"
+            | "bottom_right"
+            | "br"
+            | "bas_droite"
+            | "maximize"
+            | "full"
+            | "max"
+            | "maximiser"
+            | "center"
+            | "centre"
+            | "move_to_screen"
+    )
+}
+
+fn compute_natural_anchor_position(
+    screen: &UiRect,
+    win_size: (f64, f64),
+    layout: &str,
+    top_inset: f64,
+    bottom_inset: f64,
+) -> (f64, f64) {
+    let margin = 20.0;
+    let ax = screen.x;
+    let ay = screen.y + top_inset;
+    let aw = screen.w.max(320.0);
+    let ah = (screen.h - top_inset - bottom_inset).max(240.0);
+    let (win_w, win_h) = win_size;
+    let right_x = (ax + aw - win_w - margin).max(ax);
+    let bottom_y = (ay + ah - win_h - margin).max(ay);
+    let center_x = (ax + (aw - win_w) / 2.0).max(ax);
+    let center_y = (ay + (ah - win_h) / 2.0).max(ay);
+
+    match layout.trim().to_lowercase().as_str() {
+        "left" | "left_half" | "gauche" => (ax + margin, center_y),
+        "right" | "right_half" | "droite" => (right_x, center_y),
+        "top" | "top_half" | "haut" => (center_x, ay + margin),
+        "bottom" | "bottom_half" | "bas" => (center_x, bottom_y),
+        "top_left" | "tl" | "haut_gauche" => (ax + margin, ay + margin),
+        "top_right" | "tr" | "haut_droite" => (right_x, ay + margin),
+        "bottom_left" | "bl" | "bas_gauche" => (ax + margin, bottom_y),
+        "bottom_right" | "br" | "bas_droite" => (right_x, bottom_y),
+        _ => (center_x, center_y),
+    }
+}
+
+fn format_bounds_outcome_note(outcome: WindowBoundsOutcome, requested_w: f64, requested_h: f64) -> String {
+    match outcome {
+        WindowBoundsOutcome::Resized => String::new(),
+        WindowBoundsOutcome::PositionOnly => {
+            " (taille naturelle conservée : fenêtre non redimensionnable)".to_string()
+        }
+        WindowBoundsOutcome::Clamped { actual_w, actual_h } => {
+            format!(
+                " (taille minimale imposée par l'app : {actual_w}×{actual_h} au lieu de {:.0}×{:.0})",
+                requested_w, requested_h
+            )
+        }
+    }
+}
+
 fn compute_window_layout_rect(
     screen_x: f64,
     screen_y: f64,
@@ -1721,7 +1918,7 @@ end run
     }
 
     #[cfg(target_os = "macos")]
-    fn set_macos_window_bounds(&self, app_name: &str, rect: &UiRect) -> Result<(), String> {
+    fn set_macos_window_bounds(&self, app_name: &str, rect: &UiRect) -> Result<WindowBoundsOutcome, String> {
         use std::process::Command;
         let safe_app = app_name.replace('"', "\\\"");
         let x = rect.x.round() as i32;
@@ -1739,8 +1936,28 @@ tell application "System Events"
         if (count of windows) is 0 then
             error "No open window"
         end if
+        set canResize to true
+        try
+            if exists attribute "AXSize" of window 1 then
+                set canResize to settable of attribute "AXSize" of window 1
+            else
+                set canResize to false
+            end if
+        on error
+            set canResize to true
+        end try
         set position of window 1 to {{{x}, {y}}}
-        set size of window 1 to {{{w}, {h}}}
+        if canResize then
+            try
+                set size of window 1 to {{{w}, {h}}}
+                set actualSz to size of window 1
+                return "RESIZED:" & (item 1 of actualSz as text) & "," & (item 2 of actualSz as text)
+            on error
+                return "POSITION_ONLY"
+            end try
+        else
+            return "POSITION_ONLY"
+        end if
     end tell
 end tell
 "#
@@ -1752,6 +1969,54 @@ end tell
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(format!("Impossible de placer '{app_name}' : {err}"));
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if stdout == "POSITION_ONLY" {
+            return Ok(WindowBoundsOutcome::PositionOnly);
+        }
+        if let Some(dims) = stdout.strip_prefix("RESIZED:") {
+            let parts: Vec<i32> = dims
+                .split(',')
+                .filter_map(|s| s.trim().parse::<f64>().ok().map(|v| v.round() as i32))
+                .collect();
+            if parts.len() == 2 && (parts[0] > w + 24 || parts[1] > h + 24) {
+                return Ok(WindowBoundsOutcome::Clamped {
+                    actual_w: parts[0],
+                    actual_h: parts[1],
+                });
+            }
+        }
+        Ok(WindowBoundsOutcome::Resized)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_macos_window_position_only(&self, app_name: &str, x: f64, y: f64) -> Result<(), String> {
+        use std::process::Command;
+        let safe_app = app_name.replace('"', "\\\"");
+        let xi = x.round() as i32;
+        let yi = y.round() as i32;
+        let script = format!(
+            r#"
+tell application "System Events"
+    if not (exists process "{safe_app}") then
+        error "App not running"
+    end if
+    tell process "{safe_app}"
+        if (count of windows) is 0 then
+            error "No open window"
+        end if
+        set position of window 1 to {{{xi}, {yi}}}
+    end tell
+end tell
+"#
+        );
+        let out = Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("Erreur positionnement macOS : {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("Impossible de positionner '{app_name}' : {err}"));
         }
         Ok(())
     }
@@ -1853,6 +2118,19 @@ end tell
                 .ok_or_else(|| "Paramètre manquant : second_app pour side_by_side".to_string())?;
             let right_app = Self::normalize_macos_app_name(right_raw).to_string();
             let mon = self.resolve_target_monitor(screen_idx)?;
+            let left_policy = classify_app_window_placement(&resolved_target);
+            let right_policy = classify_app_window_placement(&right_app);
+
+            // Ensure both apps are running & have open windows
+            if self.macos_window_bounds(&resolved_target).is_none() {
+                let _ = self.launch_app(&resolved_target);
+                thread::sleep(Duration::from_millis(350));
+            }
+            if self.macos_window_bounds(&right_app).is_none() {
+                let _ = self.launch_app(&right_app);
+                thread::sleep(Duration::from_millis(350));
+            }
+
             let left_rect = compute_window_layout_rect(
                 mon.x as f64,
                 mon.y as f64,
@@ -1874,31 +2152,90 @@ end tell
             )
             .ok_or_else(|| "Layout right invalide".to_string())?;
 
-            // Ensure both apps are running & have open windows
-            if self.macos_window_bounds(&resolved_target).is_none() {
-                let _ = self.launch_app(&resolved_target);
-                thread::sleep(Duration::from_millis(350));
-            }
-            if self.macos_window_bounds(&right_app).is_none() {
-                let _ = self.launch_app(&right_app);
-                thread::sleep(Duration::from_millis(350));
-            }
+            let mut notes = Vec::new();
 
-            let lc_x = left_rect.x + left_rect.w / 2.0;
-            let lc_y = left_rect.y + 32.0;
-            self.show_cursor(lc_x, lc_y, &format!("Split gauche · {resolved_target}"), Some(left_rect.clone()));
-            self.set_macos_window_bounds(&resolved_target, &left_rect)?;
+            // Place left app (adapt smartly if FixedUtility)
+            let left_bounds = self.macos_window_bounds(&resolved_target);
+            let right_bounds = self.macos_window_bounds(&right_app);
+
+            if left_policy == WindowPlacementPolicy::FixedUtility {
+                let (nw, nh) = left_bounds
+                    .as_ref()
+                    .map(|b| (b.w, b.h))
+                    .unwrap_or((360.0, 480.0));
+                let screen_rect = UiRect {
+                    x: mon.x as f64,
+                    y: mon.y as f64,
+                    w: mon.width as f64,
+                    h: mon.height as f64,
+                };
+                let (px, py) = compute_natural_anchor_position(&screen_rect, (nw, nh), "left", 28.0, 6.0);
+                self.show_cursor(px + nw / 2.0, py + 24.0, &format!("Position · {resolved_target}"), None);
+                self.set_macos_window_position_only(&resolved_target, px, py)?;
+                notes.push(format!("'{resolved_target}' gardé à sa taille naturelle"));
+            } else {
+                let mut target_left = left_rect.clone();
+                if right_policy == WindowPlacementPolicy::FixedUtility {
+                    let rw = right_bounds.as_ref().map(|b| b.w).unwrap_or(360.0);
+                    let main_w = (mon.width as f64 - rw - 48.0).max(left_rect.w);
+                    target_left.w = main_w;
+                }
+                let lc_x = target_left.x + target_left.w / 2.0;
+                let lc_y = target_left.y + 32.0;
+                self.show_cursor(lc_x, lc_y, &format!("Split gauche · {resolved_target}"), Some(target_left.clone()));
+                let outcome = self.set_macos_window_bounds(&resolved_target, &target_left)?;
+                let note = format_bounds_outcome_note(outcome, target_left.w, target_left.h);
+                if !note.is_empty() {
+                    notes.push(format!("'{resolved_target}'{note}"));
+                }
+            }
             thread::sleep(Duration::from_millis(160));
 
-            let rc_x = right_rect.x + right_rect.w / 2.0;
-            let rc_y = right_rect.y + 32.0;
-            self.show_cursor(rc_x, rc_y, &format!("Split droite · {right_app}"), Some(right_rect.clone()));
-            self.set_macos_window_bounds(&right_app, &right_rect)?;
+            // Place right app (adapt smartly if FixedUtility)
+            if right_policy == WindowPlacementPolicy::FixedUtility {
+                let (nw, nh) = right_bounds
+                    .as_ref()
+                    .map(|b| (b.w, b.h))
+                    .unwrap_or((360.0, 480.0));
+                let screen_rect = UiRect {
+                    x: mon.x as f64,
+                    y: mon.y as f64,
+                    w: mon.width as f64,
+                    h: mon.height as f64,
+                };
+                let (px, py) = compute_natural_anchor_position(&screen_rect, (nw, nh), "right", 28.0, 6.0);
+                self.show_cursor(px + nw / 2.0, py + 24.0, &format!("Position · {right_app}"), None);
+                self.set_macos_window_position_only(&right_app, px, py)?;
+                notes.push(format!("'{right_app}' gardé à sa taille naturelle"));
+            } else {
+                let mut target_right = right_rect.clone();
+                if left_policy == WindowPlacementPolicy::FixedUtility {
+                    let lw = left_bounds.as_ref().map(|b| b.w).unwrap_or(360.0);
+                    let x_start = mon.x as f64 + lw + 36.0;
+                    let main_w = (mon.x as f64 + mon.width as f64 - x_start - 12.0).max(right_rect.w);
+                    target_right.x = x_start;
+                    target_right.w = main_w;
+                }
+                let rc_x = target_right.x + target_right.w / 2.0;
+                let rc_y = target_right.y + 32.0;
+                self.show_cursor(rc_x, rc_y, &format!("Split droite · {right_app}"), Some(target_right.clone()));
+                let outcome = self.set_macos_window_bounds(&right_app, &target_right)?;
+                let note = format_bounds_outcome_note(outcome, target_right.w, target_right.h);
+                if !note.is_empty() {
+                    notes.push(format!("'{right_app}'{note}"));
+                }
+            }
+
             Self::activate_macos_app(&resolved_target);
             self.set_target_app(Some(resolved_target.clone()));
 
+            let suffix = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", notes.join(" ; "))
+            };
             return Ok(format!(
-                "Disposition côte à côte appliquée sur Écran {} : '{resolved_target}' à gauche, '{right_app}' à droite.",
+                "Disposition côte à côte appliquée sur Écran {} : '{resolved_target}' à gauche, '{right_app}' à droite{suffix}.",
                 mon.index
             ));
         }
@@ -1970,14 +2307,60 @@ end tell
         }
         Self::activate_macos_app(&resolved_target);
         thread::sleep(Duration::from_millis(120));
-        let cx = rect.x + rect.w / 2.0;
-        let cy = rect.y + 32.0;
-        self.show_cursor(cx, cy, &format!("Fenêtre · {resolved_target} → {action}"), Some(rect.clone()));
-        self.set_macos_window_bounds(&resolved_target, &rect)?;
+
+        let policy = classify_app_window_placement(&resolved_target);
+        if policy == WindowPlacementPolicy::FixedUtility && is_resize_window_layout(layout_key) {
+            let cur = self.macos_window_bounds(&resolved_target);
+            let (nw, nh) = cur.as_ref().map(|b| (b.w, b.h)).unwrap_or((360.0, 480.0));
+            let screen_rect = UiRect {
+                x: mon.x as f64,
+                y: mon.y as f64,
+                w: mon.width as f64,
+                h: mon.height as f64,
+            };
+            let (px, py) = compute_natural_anchor_position(&screen_rect, (nw, nh), layout_key, 28.0, 6.0);
+            self.show_cursor(px + nw / 2.0, py + 24.0, &format!("Position · {resolved_target}"), None);
+            self.set_macos_window_position_only(&resolved_target, px, py)?;
+            self.set_target_app(Some(resolved_target.clone()));
+            return Ok(format!(
+                "Fenêtre utilitaire à taille fixe '{resolved_target}' repositionnée ({action}) sur Écran {} — taille naturelle conservée ({nw:.0}×{nh:.0}).",
+                mon.index
+            ));
+        }
+
+        let should_upgrade_large = policy == WindowPlacementPolicy::PreferLarge
+            && is_quarter_window_layout(layout_key)
+            && (rect.w < 780.0 || rect.h < 500.0);
+        let effective_rect = if should_upgrade_large {
+            // Keep creative/DAW/IDE apps usable instead of squeezing them into tiny quadrants
+            compute_window_layout_rect(
+                mon.x as f64,
+                mon.y as f64,
+                mon.width as f64,
+                mon.height as f64,
+                "maximize",
+                28.0,
+                6.0,
+            )
+            .unwrap_or(rect)
+        } else {
+            rect
+        };
+        let upgraded_note = if should_upgrade_large {
+            " (agrandie au lieu d'un petit quart d'écran car cette app créative/IDE nécessite de l'espace)"
+        } else {
+            ""
+        };
+
+        let cx = effective_rect.x + effective_rect.w / 2.0;
+        let cy = effective_rect.y + 32.0;
+        self.show_cursor(cx, cy, &format!("Fenêtre · {resolved_target} → {action}"), Some(effective_rect.clone()));
+        let outcome = self.set_macos_window_bounds(&resolved_target, &effective_rect)?;
         self.set_target_app(Some(resolved_target.clone()));
+        let outcome_note = format_bounds_outcome_note(outcome, effective_rect.w, effective_rect.h);
         Ok(format!(
-            "Fenêtre '{resolved_target}' placée ({action}) sur Écran {} ({:.0}×{:.0}).",
-            mon.index, rect.w, rect.h
+            "Fenêtre '{resolved_target}' placée ({action}) sur Écran {} ({:.0}×{:.0}){upgraded_note}{outcome_note}.",
+            mon.index, effective_rect.w, effective_rect.h
         ))
     }
 
@@ -1986,7 +2369,8 @@ end tell
         &self,
         title_hint: Option<&str>,
         rect: &UiRect,
-    ) -> Result<(), String> {
+        position_only: bool,
+    ) -> Result<WindowBoundsOutcome, String> {
         let hint = title_hint.unwrap_or("");
         let x = rect.x.round() as i32;
         let y = rect.y.round() as i32;
@@ -1997,9 +2381,13 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class CluserWin {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hAfter, int X, int Y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 }
 "@
@@ -2012,8 +2400,21 @@ if ($hint -and $hint.Length -gt 0) {
 if ($target -eq [IntPtr]::Zero) { $target = [CluserWin]::GetForegroundWindow() }
 if ($target -eq [IntPtr]::Zero) { exit 2 }
 [CluserWin]::ShowWindow($target, 9) | Out-Null
-[CluserWin]::MoveWindow($target, [int]$env:CLUSER_X, [int]$env:CLUSER_Y, [int]$env:CLUSER_W, [int]$env:CLUSER_H, $true) | Out-Null
-[CluserWin]::SetForegroundWindow($target) | Out-Null
+$style = [CluserWin]::GetWindowLong($target, -16)
+$canResize = (($style -band 0x00040000) -ne 0) -and ($env:CLUSER_POS_ONLY -ne "1")
+if (-not $canResize) {
+  [CluserWin]::SetWindowPos($target, [IntPtr]::Zero, [int]$env:CLUSER_X, [int]$env:CLUSER_Y, 0, 0, 0x0005) | Out-Null
+  [CluserWin]::SetForegroundWindow($target) | Out-Null
+  Write-Output "POSITION_ONLY"
+} else {
+  [CluserWin]::MoveWindow($target, [int]$env:CLUSER_X, [int]$env:CLUSER_Y, [int]$env:CLUSER_W, [int]$env:CLUSER_H, $true) | Out-Null
+  [CluserWin]::SetForegroundWindow($target) | Out-Null
+  $r = New-Object CluserWin+RECT
+  [CluserWin]::GetWindowRect($target, [ref]$r) | Out-Null
+  $aw = $r.Right - $r.Left
+  $ah = $r.Bottom - $r.Top
+  Write-Output "RESIZED:$aw,$ah"
+}
 "#;
         let out = silent_windows_command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", ps])
@@ -2022,12 +2423,29 @@ if ($target -eq [IntPtr]::Zero) { exit 2 }
             .env("CLUSER_Y", y.to_string())
             .env("CLUSER_W", w.to_string())
             .env("CLUSER_H", h.to_string())
+            .env("CLUSER_POS_ONLY", if position_only { "1" } else { "0" })
             .output()
             .map_err(|e| format!("Windows MoveWindow failed: {e}"))?;
         if !out.status.success() {
             return Err("Impossible de trouver ou déplacer la fenêtre Windows cible.".into());
         }
-        Ok(())
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if stdout.contains("POSITION_ONLY") {
+            return Ok(WindowBoundsOutcome::PositionOnly);
+        }
+        if let Some(dims) = stdout.lines().find_map(|l| l.trim().strip_prefix("RESIZED:")) {
+            let parts: Vec<i32> = dims
+                .split(',')
+                .filter_map(|s| s.trim().parse::<i32>().ok())
+                .collect();
+            if parts.len() == 2 && (parts[0] > w + 24 || parts[1] > h + 24) {
+                return Ok(WindowBoundsOutcome::Clamped {
+                    actual_w: parts[0],
+                    actual_h: parts[1],
+                });
+            }
+        }
+        Ok(WindowBoundsOutcome::Resized)
     }
 
     #[cfg(target_os = "windows")]
@@ -2106,14 +2524,30 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
                 .ok_or_else(|| "Layout left invalide".to_string())?;
             let right_rect = compute_window_layout_rect(px_x, px_y, px_w, px_h, "right", 0.0, 48.0 * scale)
                 .ok_or_else(|| "Layout right invalide".to_string())?;
+            let left_pos_only = classify_app_window_placement(left_app) == WindowPlacementPolicy::FixedUtility;
+            let right_pos_only = classify_app_window_placement(right_app) == WindowPlacementPolicy::FixedUtility;
+            let mut notes = Vec::new();
             let _ = self.launch_app(left_app);
             thread::sleep(Duration::from_millis(320));
-            self.set_windows_window_bounds(Some(left_app), &left_rect)?;
+            let lo = self.set_windows_window_bounds(Some(left_app), &left_rect, left_pos_only)?;
+            let ln = format_bounds_outcome_note(lo, left_rect.w, left_rect.h);
+            if !ln.is_empty() {
+                notes.push(format!("'{left_app}'{ln}"));
+            }
             let _ = self.launch_app(right_app);
             thread::sleep(Duration::from_millis(320));
-            self.set_windows_window_bounds(Some(right_app), &right_rect)?;
+            let ro = self.set_windows_window_bounds(Some(right_app), &right_rect, right_pos_only)?;
+            let rn = format_bounds_outcome_note(ro, right_rect.w, right_rect.h);
+            if !rn.is_empty() {
+                notes.push(format!("'{right_app}'{rn}"));
+            }
+            let suffix = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", notes.join(" ; "))
+            };
             return Ok(format!(
-                "Disposition côte à côte appliquée sur Écran {} : '{left_app}' à gauche, '{right_app}' à droite.",
+                "Disposition côte à côte appliquée sur Écran {} : '{left_app}' à gauche, '{right_app}' à droite{suffix}.",
                 mon.index
             ));
         }
@@ -2125,10 +2559,24 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
             let _ = self.launch_app(target);
             thread::sleep(Duration::from_millis(240));
         }
-        self.set_windows_window_bounds(app_name, &rect)?;
+        let policy = app_name
+            .map(classify_app_window_placement)
+            .unwrap_or(WindowPlacementPolicy::Tileable);
+        let pos_only = policy == WindowPlacementPolicy::FixedUtility && is_resize_window_layout(layout_key);
+        let should_upgrade_large = policy == WindowPlacementPolicy::PreferLarge
+            && is_quarter_window_layout(layout_key)
+            && (rect.w < 780.0 * scale || rect.h < 500.0 * scale);
+        let effective_rect = if should_upgrade_large {
+            compute_window_layout_rect(px_x, px_y, px_w, px_h, "maximize", 0.0, 48.0 * scale)
+                .unwrap_or(rect)
+        } else {
+            rect
+        };
+        let outcome = self.set_windows_window_bounds(app_name, &effective_rect, pos_only)?;
+        let note = format_bounds_outcome_note(outcome, effective_rect.w, effective_rect.h);
         Ok(format!(
-            "Fenêtre placée ({action}) sur Écran {} ({:.0}×{:.0} px).",
-            mon.index, rect.w, rect.h
+            "Fenêtre placée ({action}) sur Écran {} ({:.0}×{:.0} px){note}.",
+            mon.index, effective_rect.w, effective_rect.h
         ))
     }
 
@@ -5190,6 +5638,41 @@ mod common_tests {
         let center = super::compute_window_layout_rect(0.0, 0.0, 1920.0, 1080.0, "center", 0.0, 48.0).unwrap();
         assert!(center.x > 100.0 && center.w < 1920.0 && center.h < 1032.0);
         assert!(super::compute_window_layout_rect(0.0, 0.0, 1920.0, 1080.0, "invalid_xyz", 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn window_placement_policy_classifies_apps_accurately() {
+        use super::{
+            classify_app_window_placement, compute_natural_anchor_position,
+            format_bounds_outcome_note, is_quarter_window_layout, is_resize_window_layout,
+            WindowBoundsOutcome, WindowPlacementPolicy,
+        };
+
+        assert_eq!(classify_app_window_placement("Calculator"), WindowPlacementPolicy::FixedUtility);
+        assert_eq!(classify_app_window_placement("Calculatrice"), WindowPlacementPolicy::FixedUtility);
+        assert_eq!(classify_app_window_placement("Spotlight"), WindowPlacementPolicy::FixedUtility);
+
+        assert_eq!(classify_app_window_placement("FL Studio"), WindowPlacementPolicy::PreferLarge);
+        assert_eq!(classify_app_window_placement("Blender"), WindowPlacementPolicy::PreferLarge);
+        assert_eq!(classify_app_window_placement("Adobe Photoshop"), WindowPlacementPolicy::PreferLarge);
+        assert_eq!(classify_app_window_placement("Xcode"), WindowPlacementPolicy::PreferLarge);
+
+        assert_eq!(classify_app_window_placement("Google Chrome"), WindowPlacementPolicy::Tileable);
+        assert_eq!(classify_app_window_placement("Microsoft Word"), WindowPlacementPolicy::Tileable);
+        assert_eq!(classify_app_window_placement("Discord"), WindowPlacementPolicy::Tileable);
+
+        assert!(is_quarter_window_layout("bottom_right"));
+        assert!(!is_quarter_window_layout("left"));
+        assert!(is_resize_window_layout("maximize"));
+        assert!(!is_resize_window_layout("focus"));
+
+        let retina = super::UiRect { x: -1470.0, y: -100.0, w: 1470.0, h: 956.0 };
+        let (px, py) = compute_natural_anchor_position(&retina, (320.0, 480.0), "right", 28.0, 0.0);
+        assert!(px < 0.0 && px > -400.0 && py > -100.0);
+
+        assert!(format_bounds_outcome_note(WindowBoundsOutcome::Resized, 960.0, 1046.0).is_empty());
+        assert!(format_bounds_outcome_note(WindowBoundsOutcome::PositionOnly, 960.0, 1046.0).contains("non redimensionnable"));
+        assert!(format_bounds_outcome_note(WindowBoundsOutcome::Clamped { actual_w: 940, actual_h: 600 }, 735.0, 464.0).contains("940×600"));
     }
 
     #[test]

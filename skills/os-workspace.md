@@ -21,3 +21,17 @@ keywords: bureau, espace, space, spaces, fenêtre, fenetre, window, split, côte
    - Révéler le bureau : `manage_desktop(action="show_desktop")`.
    - Changer de bureau : `manage_desktop(action="switch", desktop_id="next"|"prev")`.
    - Ne laisse jamais l'utilisateur bloqué dans Mission Control après une création d'espace.
+
+## Quand disposer automatiquement (et quand s'abstenir)
+- **Disposer automatiquement (proactif)** uniquement quand c'est utile :
+  - Comparer/synthétiser entre 2 apps (ex. Chrome + Word/Notes) → `side_by_side`.
+  - Glisser-déposer entre 2 fenêtres (ex. Finder/Téléchargements ↔ Discord/app).
+  - Suivre un tutoriel tout en codant ou créant (ou workflow sur 2 écrans).
+  - Demande explicite de placement, grille ou Space dédié.
+- **S'abstenir (ne pas déranger l'utilisateur)** :
+  - Tâche simple dans 1 seule app (lancer une musique, recherche rapide, ouvrir 1 URL, lire un fichier, envoyer un message).
+- **Respecter la faisabilité selon l'app** :
+  - **Utilitaires à taille fixe** (`Calculatrice`, `Spotlight`, popups/dialogues système) : garder leur taille naturelle (positionnement seul ou focus, jamais d'étirement).
+  - **Apps lourdes / créatives** (`FL Studio`, `Ableton`, `Logic Pro`, `Blender`, `Photoshop`, `Premiere`, `DaVinci`, `Figma`, `Xcode`) : éviter les petits quarts d'écran — préférer `maximize`, un 2e écran (`move_to_screen`) ou un Space dédié (`move_to_desktop`).
+  - **Apps standard redimensionnables** (navigateurs, Word/Docs/Notes, Discord/Slack, VS Code, Terminal, Finder) : `side_by_side`, moitiés et grille 2×2 sans souci.
+  - Si macOS/Windows signale une taille minimale atteinte ou une fenêtre non redimensionnable, accepter la disposition sans réessayer en boucle.
