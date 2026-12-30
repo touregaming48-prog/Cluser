@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Cluser Browser Bridge</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        width: 312px;
+        background: #0a0b10;
+        color: #f3f4f6;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, sans-serif;
+        padding: 14px;
+        -webkit-font-smoothing: antialiased;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .logo {
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+        border: 1px solid rgba(190, 205, 255, 0.22);
+      }
+      .title {
+        font-size: 13.5px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+      }
+      .sub {
+        font-size: 10.5px;
+        color: #9ca3af;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 10.5px;
+        font-weight: 500;
+        padding: 3px 8px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.04);
+        color: #9ca3af;
+      }
+      .pill.ok {
+        color: #4ade80;
+        border-color: rgba(74, 222, 128, 0.3);
+        background: rgba(74, 222, 128, 0.08);
+      }
+      .pill.paused {
+        color: #fbbf24;
+        border-color: rgba(251, 191, 36, 0.32);
+        background: rgba(251, 191, 36, 0.08);
+      }
+      .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .card {
+        background: #12141c;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 11px;
+        padding: 10px 11px;
+        margin-bottom: 10px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .label {
+        font-size: 11px;
+        color: #9ca3af;
+      }
+      .val {
+        font-size: 12px;
+        color: #f3f4f6;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 240px;
+        margin-top: 3px;
+      }
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      button {
+        height: 32px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #171a24;
+        color: #f3f4f6;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.14s ease, border-color 0.14s ease;
+      }
+      button:hover {
+        background: #1f2331;
+        border-color: rgba(255, 255, 255, 0.22);
+      }
+      button.primary {
+        background: #f3f4f6;
+        color: #0a0b10;
+        border-color: transparent;
+      }
+      button.primary:hover {
+        background: #ffffff;
+      }
+      .full-btn {
+        width: 100%;
+        margin-bottom: 10px;
+      }
+      .test-out {
+        font-size: 11.5px;
+        color: #a5b4fc;
+        margin-top: 6px;
+        line-height: 1.4;
+        display: none;
+      }
+      .test-out.show {
+        display: block;
+      }
+      .test-out.err {
+        color: #f87171;
+      }
+      .foot {
+        font-size: 10.5px;
+        color: #6b7280;
+        text-align: center;
+        padding-top: 6px;
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="head">
+      <div class="brand">
+        <img class="logo" src="icons/icon48.png" alt="Cluser" />
+        <div>
+          <div class="title">Cluser Bridge</div>
+          <div class="sub">DOM 5 ms · v0.3</div>
+        </div>
+      </div>
+      <span id="status-pill" class="pill"><span class="dot"></span><span id="status-txt">...</span></span>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <span class="label">Active tab</span>
+        <span id="cmd-count" class="label">0 actions</span>
+      </div>
+      <div id="tab-title" class="val">—</div>
+      <div id="test-out" class="test-out"></div>
+    </div>
+
+    <button id="btn-test-dom" class="primary full-btn">Test DOM Read (5 ms)</button>
+
+    <div class="actions">
+      <button id="btn-pause">Pause</button>
+      <button id="btn-reconnect">Reconnect</button>
+    </div>
+
+    <div class="foot">100% local (127.0.0.1:47891) · Payments &amp; passwords blocked</div>
+    <script src="popup.js"></script>
+  </body>
+</html>
