@@ -7,7 +7,7 @@ mod macos_exec;
 mod permissions;
 mod skills;
 
-use ai::{call_provider, transcribe_audio, AiPromptRequest, AiPromptResponse, AudioTranscribeRequest};
+use ai::{call_provider, transcribe_audio, AiPromptRequest, AiPromptResponse, AudioTranscribeRequest, ReplayStep};
 use browser_bridge::{BrowserBridge, BROWSER_BRIDGE_ADDR};
 use ipc::{IpcBridge, IPC_ADDR};
 use permissions::PermissionGate;
@@ -496,6 +496,89 @@ async fn transcribe_voice_audio(request: AudioTranscribeRequest) -> Result<Strin
     tauri::async_runtime::spawn_blocking(move || transcribe_audio(request))
         .await
         .map_err(|e| format!("Transcription task error: {e}"))?
+}
+
+#[derive(Deserialize)]
+struct ReplayMacroRequest {
+    steps: Vec<ReplayStep>,
+    #[serde(default = "default_replay_mode")]
+    control_mode: String,
+    #[serde(default)]
+    policies: permissions::PermissionPolicies,
+    #[serde(default)]
+    allowed_monitors: Vec<usize>,
+    #[serde(default = "default_replay_true")]
+    show_active_border: bool,
+}
+
+fn default_replay_mode() -> String {
+    "supervised".to_string()
+}
+
+fn default_replay_true() -> bool {
+    true
+}
+
+/// Deterministic 0-token action replay engine (inspired by zavora-ai/computer-use-mcp & Stagehand):
+/// executes a saved sequence of tool steps directly in Rust with ZERO LLM API calls while keeping
+/// full Permission Gate, Focus Guard, auto-foreground visibility, and emergency stop protection.
+#[tauri::command]
+async fn replay_macro(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    request: ReplayMacroRequest,
+) -> Result<Vec<String>, String> {
+    if request.steps.is_empty() {
+        return Err("Empty macro: no replayable steps.".into());
+    }
+    state.stop_flag.store(false, Ordering::SeqCst);
+    position_and_show_hud(&app, "Replay macro (0 token)...");
+    let stop_flag = Arc::clone(&state.stop_flag);
+    let browser = state.browser.clone();
+    let perm_gate = state.perm_gate.clone();
+    let app_bg = app.clone();
+
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let mut exec = macos_exec::DesktopExecutor::new(
+            app_bg.clone(),
+            stop_flag,
+            browser,
+            perm_gate,
+            request.control_mode,
+            request.policies,
+        )
+        .with_display_prefs(request.allowed_monitors, request.show_active_border, 1.0);
+
+        let total = request.steps.len();
+        let mut log = Vec::with_capacity(total);
+        for (idx, step) in request.steps.iter().enumerate() {
+            if exec.is_stopped() {
+                return Err("Replay stopped by emergency stop.".into());
+            }
+            let status = format!("Macro {}/{} · {}", idx + 1, total, step.tool);
+            let _ = app_bg.emit_to("hud", "hud-status", &status);
+            let _ = app_bg.emit_to("main", "agent-status", &status);
+            let out = exec.execute_tool(&step.tool, &step.args)?;
+            let summary: String = out.lines().next().unwrap_or("").chars().take(120).collect();
+            let _ = app_bg.emit_to(
+                "main",
+                "agent-tool-executed",
+                json!({ "tool": step.tool, "summary": format!("{} → {summary}", step.tool), "tokens": 0, "ok": true }),
+            );
+            log.push(format!("{}. {} → {summary}", idx + 1, step.tool));
+        }
+        Ok(log)
+    })
+    .await
+    .map_err(|e| format!("Macro replay error: {e}"))?;
+
+    hide_hud(&app);
+    let app_hide = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(650));
+        let _ = app_hide.emit_to("overlay", "ai-cursor-hide", ());
+    });
+    res
 }
 
 #[tauri::command]
@@ -1877,6 +1960,7 @@ pub fn run() {
             list_ollama_models,
             list_monitors,
             transcribe_voice_audio,
+            replay_macro,
             start_native_mic_record,
             peek_native_mic_audio,
             stop_native_mic_record
