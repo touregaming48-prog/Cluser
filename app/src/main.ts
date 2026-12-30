@@ -730,6 +730,8 @@ let handsFreeVoiceMode = localStorage.getItem("cluser_handsfree_voice") === "1";
 let ttsSpeaking = false;
 let voiceSilenceTicks = 0;
 let voiceHeardSpeech = false;
+let voicePrevLiveSnapshot = "";
+let voiceLiveApiTicks = 0;
 let pendingAttachments: ChatAttachmentItem[] = [];
 let pendingTakeover: PendingTakeover | null = null;
 let keychainVaultLabel = "";
@@ -1067,6 +1069,8 @@ function tryStartBrowserSpeechRecognition(): void {
 
 async function runLiveRollingTranscriptionTick(): Promise<void> {
   if (voiceState !== "recording" || voiceLiveInFlight || voiceSpeechRecWorking) return;
+  // Cap cloud live-preview calls to 6 per recording so Gemini Free Tier never hits 429 mid-sentence
+  if (voiceLiveApiTicks >= 6) return;
   // Need at least one configured fast STT backend (Gemini, OpenAI, or macOS Speech)
   const hasCloudStt = Boolean(apiKeys.gemini.trim() || apiKeys.openai.trim());
   if (!hasCloudStt && runtimeInfo.platform !== "macos") return;
@@ -1110,6 +1114,7 @@ async function runLiveRollingTranscriptionTick(): Promise<void> {
   }
 
   voiceLiveInFlight = true;
+  voiceLiveApiTicks += 1;
   try {
     const activeModel = getSelectedModel();
     const geminiModel =
@@ -1252,31 +1257,43 @@ async function startVoiceRecording(): Promise<void> {
   voiceState = "recording";
   voiceSilenceTicks = 0;
   voiceHeardSpeech = false;
+  voicePrevLiveSnapshot = "";
+  voiceLiveApiTicks = 0;
   render();
 
-  // Start instant browser SpeechRecognition if available, plus rolling WAV live fallback every 1.4s
+  // Start instant browser SpeechRecognition if available, plus rate-limit-safe rolling WAV every 2.4s
   tryStartBrowserSpeechRecognition();
   voiceLiveIntervalId = window.setInterval(() => {
     void runLiveRollingTranscriptionTick();
-    // Hands-Free Voice Mode: auto-send after ~2.4s of silence once speech was detected!
+    // Hands-Free Voice Mode: auto-send after ~2.4s–4.8s of silence once speech was detected!
     if (handsFreeVoiceMode && voiceState === "recording") {
-      const recentRms =
-        voiceBackendMode === "web"
-          ? computeChunksRms(voicePcmChunks, Math.max(0, voicePcmChunks.length - 8))
-          : 0;
-      if (recentRms > 0.012 || voiceLastLiveText.trim().length > 0) {
+      const liveNow = voiceLastLiveText.trim();
+      if (voiceBackendMode === "web") {
+        const recentRms = computeChunksRms(voicePcmChunks, Math.max(0, voicePcmChunks.length - 10));
         if (recentRms > 0.012) {
           voiceHeardSpeech = true;
           voiceSilenceTicks = 0;
-        } else if (voiceHeardSpeech || voiceLastLiveText.trim().length >= 3) {
+        } else if (voiceHeardSpeech || liveNow.length >= 3) {
           voiceSilenceTicks += 1;
-          if (voiceSilenceTicks >= 2 && voiceElapsedSec >= 2) {
+          if (voiceSilenceTicks >= 1 && voiceElapsedSec >= 3) {
+            void stopAndTranscribeVoice(true);
+          }
+        }
+      } else {
+        // Native macOS fallback: detect end-of-speech when live transcript stops growing
+        if (liveNow.length >= 3 && liveNow !== voicePrevLiveSnapshot) {
+          voicePrevLiveSnapshot = liveNow;
+          voiceHeardSpeech = true;
+          voiceSilenceTicks = 0;
+        } else if (voiceHeardSpeech) {
+          voiceSilenceTicks += 1;
+          if (voiceSilenceTicks >= 2 && voiceElapsedSec >= 4) {
             void stopAndTranscribeVoice(true);
           }
         }
       }
     }
-  }, 1200);
+  }, 2400);
 
   voiceTimerId = window.setInterval(() => {
     voiceElapsedSec += 1;
