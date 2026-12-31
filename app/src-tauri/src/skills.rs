@@ -260,6 +260,15 @@ pub fn list_all_extensions() -> Vec<AppExtension> {
     all
 }
 
+fn sanitize_frontmatter_value(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Crée et sauvegarde une nouvelle extension personnalisée en `.md` dans `~/.nonameproject/skills/`.
 pub fn create_user_extension(
     name: &str,
@@ -267,7 +276,7 @@ pub fn create_user_extension(
     keywords_csv: &str,
     instructions: &str,
 ) -> Result<AppExtension, String> {
-    let clean_name = name.trim();
+    let clean_name = sanitize_frontmatter_value(name);
     let clean_instr = instructions.trim();
     if clean_name.is_empty() || clean_instr.is_empty() {
         return Err("Le nom et les instructions sont obligatoires.".into());
@@ -281,7 +290,11 @@ pub fn create_user_extension(
         .trim_matches('-')
         .to_string();
     let id = if slug.is_empty() {
-        format!("ext-{}", std::time::SystemTime::now().elapsed().map(|d| d.as_secs()).unwrap_or(1))
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(1);
+        format!("ext-{secs}")
     } else {
         slug
     };
@@ -290,15 +303,17 @@ pub fn create_user_extension(
     fs::create_dir_all(&dir).map_err(|e| format!("Impossible de créer le dossier skills : {e}"))?;
     let file_path = dir.join(format!("{id}.md"));
 
-    let clean_cat = if category.trim().is_empty() {
-        "Personnalisée"
+    let clean_cat = sanitize_frontmatter_value(category);
+    let clean_cat = if clean_cat.is_empty() {
+        "Personnalisée".to_string()
     } else {
-        category.trim()
+        clean_cat
     };
-    let clean_kw = if keywords_csv.trim().is_empty() {
+    let clean_kw = sanitize_frontmatter_value(keywords_csv);
+    let clean_kw = if clean_kw.is_empty() {
         clean_name.to_lowercase()
     } else {
-        keywords_csv.trim().to_string()
+        clean_kw
     };
 
     let md = format!(
@@ -382,5 +397,14 @@ mod tests {
         assert_eq!(ext.name, "Spotify");
         assert_eq!(ext.keywords, vec!["spotify", "musique"]);
         assert!(ext.recipe.contains("[EXT SPOTIFY]"));
+    }
+
+    #[test]
+    fn sanitize_frontmatter_value_strips_newlines_and_collapses_whitespace() {
+        assert_eq!(
+            sanitize_frontmatter_value("  My App\r\n---\nid: evil  "),
+            "My App --- id: evil"
+        );
+        assert_eq!(sanitize_frontmatter_value("\n\t  \r\n"), "");
     }
 }
