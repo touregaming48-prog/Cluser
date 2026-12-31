@@ -2961,9 +2961,7 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
     }
 
     fn open_url(&mut self, url: &str, browser: Option<&str>) -> Result<String, String> {
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err("URL invalide : doit commencer par http:// ou https://".into());
-        }
+        let safe_url = validate_navigable_http_url(url)?;
 
         let target_label = browser.unwrap_or("Navigateur");
         self.show_cursor(480.0, 180.0, &format!("URL · {target_label}"), None);
@@ -2972,7 +2970,7 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
         // différent n'est forcé, on navigue dans le MÊME onglet actif (0 onglet dupliqué).
         self.set_target_app(None);
         if self.browser.is_connected() && browser.is_none() {
-            if let Ok(res) = self.browser.call("navigate", json!({ "url": url })) {
+            if let Ok(res) = self.browser.call("navigate", json!({ "url": safe_url })) {
                 self.bring_browser_to_front();
                 thread::sleep(Duration::from_millis(1150));
                 let msg = res
@@ -2983,7 +2981,7 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
             }
         }
 
-        self.open_url_native(url, browser, target_label)
+        self.open_url_native(safe_url, browser, target_label)
     }
 
     #[cfg(target_os = "macos")]
@@ -3029,7 +3027,6 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
         target_label: &str,
     ) -> Result<String, String> {
         use noname_os_adapter::OsAdapter;
-        use std::process::Command;
 
         if let Some(b) = browser.filter(|s| !s.trim().is_empty()) {
             let exe = match b.trim().to_lowercase().as_str() {
@@ -3041,7 +3038,7 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
             };
             self.win_adapter.launch_app(exe, &[url.to_string()])?;
         } else {
-            let status = Command::new("rundll32")
+            let status = silent_windows_command("rundll32")
                 .args(["url.dll,FileProtocolHandler", url])
                 .status()
                 .map_err(|e| format!("Impossible d'ouvrir l'URL sur Windows : {e}"))?;
@@ -4596,19 +4593,18 @@ fn fetch_image_bytes(src: &str) -> Result<Vec<u8>, String> {
         return Ok(bytes);
     }
 
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("Image URL must start with https://, http://, or data:image/".into());
-    }
+    let safe_url = validate_remote_image_url(trimmed)?;
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(6))
         .timeout_read(Duration::from_secs(12))
         .build();
     let resp = agent
-        .get(trimmed)
+        .get(safe_url)
         .set("User-Agent", "Mozilla/5.0 Cluser/2.0")
         .call()
         .map_err(|e| format!("Failed to download image: {e}"))?;
+    validate_remote_image_url(resp.get_url())?;
     let mut bytes = Vec::new();
     resp.into_reader()
         .take((MAX_IMG_BYTES + 1) as u64)
@@ -5696,6 +5692,80 @@ mod win32_3d {
     }
 }
 
+fn validate_navigable_http_url(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL invalide : vide.".into());
+    }
+    if trimmed.len() > 2048 {
+        return Err("URL invalide : dépasse 2048 caractères.".into());
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("URL invalide : doit commencer par http:// ou https://".into());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '`')
+    {
+        return Err("URL invalide : contient des caractères interdits.".into());
+    }
+    Ok(trimmed)
+}
+
+fn validate_remote_image_url(raw: &str) -> Result<&str, String> {
+    let url = validate_navigable_http_url(raw)?;
+    let without_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or("");
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host_raw = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let host = host_raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host == "0.0.0.0"
+    {
+        return Err("Blocked internal/local image host (SSRF protection).".into());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let blocked = match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                    || v4.is_broadcast()
+                    || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (seg0 & 0xfe00) == 0xfc00
+                    || (seg0 & 0xffc0) == 0xfe80
+            }
+        };
+        if blocked {
+            return Err("Blocked private/loopback IP address for image fetch (SSRF protection).".into());
+        }
+    }
+    Ok(url)
+}
+
 #[cfg(any(target_os = "windows", test))]
 fn resolve_windows_close_exe(app_name: &str) -> Result<String, String> {
     let trimmed = app_name.trim();
@@ -6065,6 +6135,36 @@ mod common_tests {
         assert!(super::resolve_windows_close_exe("lsass").is_err());
         assert!(super::resolve_windows_close_exe("notepad && calc").is_err());
         assert!(super::resolve_windows_close_exe("   ").is_err());
+    }
+
+    #[test]
+    fn navigable_http_url_rejects_control_chars_and_non_http() {
+        assert_eq!(
+            super::validate_navigable_http_url("  https://github.com/touregaming48-prog/Cluser  ").unwrap(),
+            "https://github.com/touregaming48-prog/Cluser"
+        );
+        assert!(super::validate_navigable_http_url("file:///C:/Windows/System32").is_err());
+        assert!(super::validate_navigable_http_url("javascript:alert(1)").is_err());
+        assert!(super::validate_navigable_http_url("https://example.com/a b").is_err());
+        assert!(super::validate_navigable_http_url("https://example.com/\"bad").is_err());
+        assert!(super::validate_navigable_http_url("https://example.com/\nbad").is_err());
+        assert!(super::validate_navigable_http_url(&format!("https://a.com/{}", "x".repeat(2050))).is_err());
+    }
+
+    #[test]
+    fn remote_image_url_blocks_loopback_and_private_ssrf_targets() {
+        assert!(super::validate_remote_image_url("https://upload.wikimedia.org/wikipedia/a.png").is_ok());
+        assert!(super::validate_remote_image_url("https://8.8.8.8/img.png").is_ok());
+        assert!(super::validate_remote_image_url("http://127.0.0.1:47890/secret").is_err());
+        assert!(super::validate_remote_image_url("http://localhost:11434/api/tags").is_err());
+        assert!(super::validate_remote_image_url("http://169.254.169.254/latest/meta-data").is_err());
+        assert!(super::validate_remote_image_url("http://10.0.0.1/internal.png").is_err());
+        assert!(super::validate_remote_image_url("http://192.168.1.10/router.png").is_err());
+        assert!(super::validate_remote_image_url("http://100.64.0.1/cgnat.png").is_err());
+        assert!(super::validate_remote_image_url("http://[::1]:8080/x.png").is_err());
+        assert!(super::validate_remote_image_url("http://[fe80::1]/x.png").is_err());
+        assert!(super::validate_remote_image_url("http://printer.local/logo.png").is_err());
+        assert!(super::validate_remote_image_url("https://user@127.0.0.1/a.png").is_err());
     }
 }
 
