@@ -1963,8 +1963,13 @@ body,
   cursor: pointer;
 }
 
-.cmdk-item:hover {
+.cmdk-item:hover,
+.cmdk-item.is-selected {
   background: var(--bg-elevated);
+}
+
+.cmdk-item.is-selected {
+  outline: 1px solid var(--border-strong);
 }
 
 .cmdk-item-left {
