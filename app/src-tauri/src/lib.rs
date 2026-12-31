@@ -1159,6 +1159,95 @@ async fn download_and_launch_update(url: String) -> Result<String, String> {
     .map_err(|e| format!("Update download task failed: {e}"))?
 }
 
+const MAX_TEXT_EXPORT_BYTES: usize = 10 * 1024 * 1024;
+
+fn sanitize_export_filename(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Export filename cannot be empty.".to_string());
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+        return Err("Export filename must not contain path separators or '..'.".to_string());
+    }
+
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_start_matches('.');
+    let lower = cleaned.to_ascii_lowercase();
+    let ext_len = if lower.ends_with(".md") {
+        3
+    } else if lower.ends_with(".json") {
+        5
+    } else {
+        return Err("Only .md and .json export filenames are allowed.".to_string());
+    };
+
+    if cleaned.len() <= ext_len {
+        return Err("Export filename stem cannot be empty.".to_string());
+    }
+    if cleaned.len() > 120 {
+        return Err("Export filename exceeds 120 characters.".to_string());
+    }
+    Ok(cleaned.to_string())
+}
+
+fn write_text_export_to_dir(
+    dir: &std::path::Path,
+    filename: &str,
+    content: &str,
+) -> Result<std::path::PathBuf, String> {
+    if content.len() > MAX_TEXT_EXPORT_BYTES {
+        return Err("Export content exceeds 10 MB safety limit.".to_string());
+    }
+    let safe_name = sanitize_export_filename(filename)?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create export directory: {e}"))?;
+    let dest_path = dir.join(safe_name);
+    let tmp_path = dest_path.with_extension(format!(
+        "{}.tmp",
+        dest_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("txt")
+    ));
+    std::fs::write(&tmp_path, content.as_bytes())
+        .map_err(|e| format!("Failed to write temporary export file: {e}"))?;
+    if let Err(err) = std::fs::rename(&tmp_path, &dest_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to finalize export file: {err}"));
+    }
+    Ok(dest_path)
+}
+
+fn resolve_downloads_dir() -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    let home = std::env::var_os("USERPROFILE");
+    #[cfg(not(target_os = "windows"))]
+    let home = std::env::var_os("HOME");
+
+    if let Some(base) = home {
+        let candidate = std::path::PathBuf::from(base).join("Downloads");
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    std::env::temp_dir().join("cluser-exports")
+}
+
+#[tauri::command]
+fn save_text_export(filename: String, content: String) -> Result<String, String> {
+    let saved = write_text_export_to_dir(&resolve_downloads_dir(), &filename, &content)?;
+    Ok(saved.display().to_string())
+}
+
 #[tauri::command]
 fn trigger_emergency_stop(
     app: AppHandle,
@@ -1933,6 +2022,7 @@ pub fn run() {
             check_for_updates,
             open_external_url,
             download_and_launch_update,
+            save_text_export,
             trigger_emergency_stop,
             send_permission_decision,
             resolve_user_takeover,
@@ -2132,5 +2222,52 @@ mod update_checker_tests {
             sanitize_installer_filename("https://github.com/a/notes.txt", "macos"),
             "Cluser-update.dmg"
         );
+    }
+}
+
+#[cfg(test)]
+mod text_export_tests {
+    use super::{sanitize_export_filename, write_text_export_to_dir};
+
+    #[test]
+    fn sanitize_export_filename_allows_md_and_json_only() {
+        assert_eq!(
+            sanitize_export_filename("cluser-session-123.md").unwrap(),
+            "cluser-session-123.md"
+        );
+        assert_eq!(
+            sanitize_export_filename("cluser settings (v1).JSON").unwrap(),
+            "cluser_settings__v1_.JSON"
+        );
+        assert!(sanitize_export_filename("script.exe").is_err());
+        assert!(sanitize_export_filename("payload.ps1").is_err());
+        assert!(sanitize_export_filename(".md").is_err());
+    }
+
+    #[test]
+    fn sanitize_export_filename_blocks_traversal_and_executables() {
+        assert!(sanitize_export_filename("../secret.md").is_err());
+        assert!(sanitize_export_filename("sub/file.md").is_err());
+        assert!(sanitize_export_filename("sub\\file.json").is_err());
+        assert!(sanitize_export_filename("a..b.md").is_err());
+        assert!(sanitize_export_filename("   ").is_err());
+        assert!(sanitize_export_filename(&format!("{}.md", "a".repeat(120))).is_err());
+    }
+
+    #[test]
+    fn write_text_export_to_dir_persists_utf8_content() {
+        let dir = std::env::temp_dir().join(format!(
+            "cluser_text_export_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let content = "# Cluser Session\n\nRésumé été 🚀 — accents éàç\n";
+        let path = write_text_export_to_dir(&dir, "cluser-session-utf8.md", content).unwrap();
+        let read_back = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(read_back, content);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

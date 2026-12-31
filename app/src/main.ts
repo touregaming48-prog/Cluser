@@ -873,7 +873,30 @@ async function runSavedMacro(macro: SavedMacro): Promise<void> {
   }
 }
 
-function exportConversationMarkdown(): void {
+async function saveExportFile(
+  filename: string,
+  content: string,
+  mimeType: string
+): Promise<string | null> {
+  try {
+    return await invoke<string>("save_text_export", { filename, content });
+  } catch {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    window.setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 5000);
+    return null;
+  }
+}
+
+async function exportConversationMarkdown(): Promise<void> {
   if (messages.length === 0) {
     showToast(L("Aucune conversation à exporter.", "No conversation to export."));
     return;
@@ -906,14 +929,18 @@ function exportConversationMarkdown(): void {
     lines.push("---");
     lines.push("");
   }
-  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `cluser-session-${Date.now()}.md`;
-  a.click();
-  URL.revokeObjectURL(url);
-  showToast(L("Conversation exportée en Markdown (.md) !", "Conversation exported as Markdown (.md)!"));
+  const filename = `cluser-session-${Date.now()}.md`;
+  const savedPath = await saveExportFile(filename, lines.join("\n"), "text/markdown;charset=utf-8");
+  if (savedPath) {
+    showToast(
+      L(
+        `Conversation exportée : Downloads/${filename}`,
+        `Conversation exported: Downloads/${filename}`
+      )
+    );
+  } else {
+    showToast(L("Conversation exportée en Markdown (.md) !", "Conversation exported as Markdown (.md)!"));
+  }
 }
 
 function startRoutineScheduler(): void {
@@ -2147,12 +2174,15 @@ function cliSnippets(): Array<{ key: string; title: string; code: string }> {
   ];
 }
 
-function exportSettingsAsJson(): void {
+async function exportSettingsAsJson(): Promise<void> {
   const payload = JSON.stringify(
     {
-      version: "0.2.0",
+      version: runtimeInfo.app_version || "1.0.0",
       exported_at: new Date().toISOString(),
-      note: "Clés API volontairement exclues pour votre sécurité.",
+      note: L(
+        "Clés API volontairement exclues pour votre sécurité.",
+        "API keys are intentionally excluded for your security."
+      ),
       locale,
       controlMode,
       visualTheme,
@@ -2162,14 +2192,20 @@ function exportSettingsAsJson(): void {
     null,
     2
   );
-  const blob = new Blob([payload], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `noname-settings-${Date.now()}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
-  showToast("Réglages exportés (sans clés API).");
+  const filename = `cluser-settings-${Date.now()}.json`;
+  const savedPath = await saveExportFile(filename, payload, "application/json");
+  if (savedPath) {
+    showToast(
+      L(
+        `Réglages exportés : Downloads/${filename} (sans clés API).`,
+        `Settings exported: Downloads/${filename} (no API keys).`
+      )
+    );
+  } else {
+    showToast(
+      L("Réglages exportés (sans clés API).", "Settings exported (without API keys).")
+    );
+  }
 }
 
 async function refreshOpenWindows(): Promise<void> {
@@ -2181,7 +2217,7 @@ async function refreshOpenWindows(): Promise<void> {
   render();
 }
 
-function exportLogsAsJson(): void {
+async function exportLogsAsJson(): Promise<void> {
   const payload = JSON.stringify(
     {
       exported_at: new Date().toISOString(),
@@ -2193,13 +2229,15 @@ function exportLogsAsJson(): void {
     null,
     2
   );
-  const blob = new Blob([payload], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `noname-session-${Date.now()}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const filename = `cluser-logs-${Date.now()}.json`;
+  const savedPath = await saveExportFile(filename, payload, "application/json");
+  if (savedPath) {
+    showToast(
+      L(`Journaux exportés : Downloads/${filename}`, `Logs exported: Downloads/${filename}`)
+    );
+  } else {
+    showToast(L("Journaux exportés en JSON.", "Logs exported as JSON."));
+  }
 }
 
 function renderModelPopover(): string {
@@ -4409,7 +4447,7 @@ function getPaletteItems(): PaletteItem[] {
       group: L("Actions", "Actions"),
       label: L("Exporter la conversation (.md)", "Export conversation (.md)"),
       hint: "Markdown",
-      run: exportConversationMarkdown,
+      run: () => { void exportConversationMarkdown(); },
     },
     {
       id: "toggle-theme",
@@ -5564,7 +5602,7 @@ function bindEvents(): void {
   });
 
   document.querySelector("#btn-export-settings")?.addEventListener("click", () => {
-    exportSettingsAsJson();
+    void exportSettingsAsJson();
   });
 
   const importInput = document.querySelector<HTMLInputElement>("#input-import-settings");
@@ -5601,10 +5639,10 @@ function bindEvents(): void {
         promptTemplates = parsed.templates;
         saveTemplates();
       }
-      showToast("Réglages importés avec succès.");
+      showToast(L("Réglages importés avec succès.", "Settings imported successfully."));
       render();
     } catch {
-      showToast("Fichier JSON de réglages invalide.");
+      showToast(L("Fichier JSON de réglages invalide.", "Invalid settings JSON file."));
     }
   });
 
@@ -5613,13 +5651,13 @@ function bindEvents(): void {
       const promptText = (btn.dataset.pinPrompt ?? "").trim();
       if (!promptText) return;
       if (promptTemplates.some((tpl) => tpl.prompt === promptText)) {
-        showToast("Ce prompt est déjà dans tes modèles.");
+        showToast(L("Ce prompt est déjà dans tes modèles.", "This prompt is already in your templates."));
         return;
       }
       const title = promptText.length > 24 ? `${promptText.slice(0, 23)}…` : promptText;
       promptTemplates = [{ id: `tpl-${Date.now()}`, title, prompt: promptText }, ...promptTemplates].slice(0, 12);
       saveTemplates();
-      showToast("Enregistré dans tes modèles 1-clic !");
+      showToast(L("Enregistré dans tes modèles 1-clic !", "Saved to your 1-click templates!"));
       render();
     });
   });
@@ -5688,7 +5726,9 @@ function bindEvents(): void {
     showToast(t().permissions.stopToast);
   });
 
-  document.querySelector("#btn-export-logs")?.addEventListener("click", exportLogsAsJson);
+  document.querySelector("#btn-export-logs")?.addEventListener("click", () => {
+    void exportLogsAsJson();
+  });
 
   document.querySelector("#btn-clear")?.addEventListener("click", () => {
     logs = [];
@@ -5839,7 +5879,9 @@ function bindEvents(): void {
     render();
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>("#cmdk-input")?.focus());
   });
-  document.querySelector("#btn-export-md")?.addEventListener("click", exportConversationMarkdown);
+  document.querySelector("#btn-export-md")?.addEventListener("click", () => {
+    void exportConversationMarkdown();
+  });
   document.querySelectorAll<HTMLButtonElement>("[data-save-macro]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = Number(btn.dataset.saveMacro);
