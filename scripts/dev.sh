@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
-echo "=== NoNameProject — Démarrage rapide (macOS) ==="
+echo "=== Cluser — Démarrage rapide (macOS) ==="
 
 if ! command -v cargo >/dev/null 2>&1; then
   echo "[ERREUR] Rust (cargo) introuvable. Installe-le : https://rustup.rs"
@@ -29,7 +29,7 @@ if [ ! -d node_modules ]; then
 fi
 
 echo ""
-echo "[4/4] Lancement de l'app NoNameProject..."
+echo "[4/4] Lancement de l'app Cluser..."
 echo "Astuce extension navigateur (DOM 5 ms) : clique 'Ouvrir le dossier' dans l'onglet Bureau IA"
 echo "  Dossier : $ROOT_DIR/extensions/browser-bridge"
 echo ""
