@@ -59,6 +59,42 @@ pub struct PermissionDecision {
     pub remember_for_session: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PolicyFastPath {
+    Allow,
+    Deny(String),
+    Ask(&'static str),
+}
+
+fn evaluate_policy_fast_path(
+    control_mode: &str,
+    policies: &PermissionPolicies,
+    session_grants: &HashSet<String>,
+    tool_name: &str,
+) -> PolicyFastPath {
+    let scope = PermissionGate::scope_for_tool(tool_name);
+    let policy = policies.policy_for(scope);
+
+    // Une politique "deny" bloque TOUJOURS, même en mode Autonome ou sur read_ui_tree.
+    if policy == "deny" {
+        return PolicyFastPath::Deny(format!(
+            "Action '{tool_name}' bloquée par ta politique de sécurité ({scope} = Bloquer)."
+        ));
+    }
+
+    // Les lectures non-destructives ou le mode Autonome passent sans popup.
+    if scope == "read_ui_tree" || control_mode.eq_ignore_ascii_case("autonomous") {
+        return PolicyFastPath::Allow;
+    }
+
+    // En mode Supervisé : politique "session" ou accord déjà donné pour cette session.
+    if policy == "session" || session_grants.contains(scope) {
+        return PolicyFastPath::Allow;
+    }
+
+    PolicyFastPath::Ask(scope)
+}
+
 /// Gardien de permissions bloquant pour le Prompt intégré (B8).
 /// Permet d'attendre la décision de la modale UI (`Autoriser 1× / Session / Refuser`)
 /// et de débloquer instantanément (< 50 ms) lors d'un arrêt d'urgence `Ctrl+Alt+Esc`.
@@ -147,30 +183,16 @@ impl PermissionGate {
             return Err("Exécution interrompue par arrêt d'urgence".into());
         }
 
-        let scope = Self::scope_for_tool(tool_name);
-        let policy = policies.policy_for(scope);
-
-        // Une politique "deny" bloque TOUJOURS, même en mode Autonome.
-        if policy == "deny" {
-            return Err(format!(
-                "Action '{tool_name}' bloquée par ta politique de sécurité ({scope} = Bloquer)."
-            ));
-        }
-
-        // Les lectures non-destructives ou le mode Autonome passent sans popup.
-        if scope == "read_ui_tree" || control_mode.eq_ignore_ascii_case("autonomous") {
-            return Ok(());
-        }
-
-        // En mode Supervisé : politique "session" ou accord déjà donné pour cette session.
-        if policy == "session" {
-            return Ok(());
-        }
-        if let Ok(grants) = self.session_grants.lock() {
-            if grants.contains(scope) {
-                return Ok(());
+        let scope = {
+            let grants = self.session_grants.lock().ok();
+            let empty = HashSet::new();
+            let grants_ref = grants.as_deref().unwrap_or(&empty);
+            match evaluate_policy_fast_path(control_mode, policies, grants_ref, tool_name) {
+                PolicyFastPath::Allow => return Ok(()),
+                PolicyFastPath::Deny(msg) => return Err(msg),
+                PolicyFastPath::Ask(s) => s,
             }
-        }
+        };
 
         // Sinon ("ask") : ouvrir la modale de consentement et attendre la réponse.
         let id = format!("prompt-perm-{}", self.seq.fetch_add(1, Ordering::SeqCst) + 1);
@@ -277,7 +299,10 @@ impl PermissionGate {
                 if let Ok(mut map) = self.pending.lock() {
                     map.remove(request_id);
                 }
-                return Err("Délai dépassé : aucune réponse à la demande de permission (60 s).".into());
+                return Err(format!(
+                    "Délai dépassé : aucune réponse à la demande de permission ({} s).",
+                    timeout.as_secs()
+                ));
             }
 
             let wait = (timeout - elapsed).min(poll);
@@ -348,5 +373,56 @@ mod tests {
             .expect("decision");
         assert!(decision.granted);
         assert!(decision.remember_for_session);
+    }
+
+    #[test]
+    fn policy_evaluator_enforces_deny_even_in_autonomous_mode() {
+        let mut policies = PermissionPolicies::default();
+        let mut grants = HashSet::new();
+
+        // Supervised default asks for mouse_keyboard
+        assert_eq!(
+            evaluate_policy_fast_path("supervised", &policies, &grants, "click_element"),
+            PolicyFastPath::Ask("mouse_keyboard")
+        );
+        // Session grant allows in supervised
+        grants.insert("mouse_keyboard".to_string());
+        assert_eq!(
+            evaluate_policy_fast_path("supervised", &policies, &grants, "click_element"),
+            PolicyFastPath::Allow
+        );
+        // Session policy allows launch_app in supervised
+        policies.launch_app = "session".to_string();
+        assert_eq!(
+            evaluate_policy_fast_path("supervised", &policies, &grants, "launch_app"),
+            PolicyFastPath::Allow
+        );
+        // Autonomous allows ask policy
+        assert_eq!(
+            evaluate_policy_fast_path("autonomous", &policies, &grants, "organize_files"),
+            PolicyFastPath::Allow
+        );
+        // Deny overrides autonomous AND read_ui_tree
+        policies.filesystem = "deny".to_string();
+        assert!(matches!(
+            evaluate_policy_fast_path("autonomous", &policies, &grants, "organize_files"),
+            PolicyFastPath::Deny(_)
+        ));
+        policies.read_ui_tree = "deny".to_string();
+        assert!(matches!(
+            evaluate_policy_fast_path("autonomous", &policies, &grants, "get_ui_tree"),
+            PolicyFastPath::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn wait_for_decision_reports_dynamic_timeout_seconds() {
+        let gate = PermissionGate::new();
+        let stop_flag = AtomicBool::new(false);
+        let (_tx, rx) = mpsc::channel();
+        let err = gate
+            .wait_for_decision("req-timeout", rx, &stop_flag, Duration::from_secs(0))
+            .expect_err("zero timeout must fail");
+        assert!(err.contains("(0 s)"), "got: {err}");
     }
 }
