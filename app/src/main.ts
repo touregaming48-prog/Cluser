@@ -392,6 +392,56 @@ function looksLikeWebPrompt(text: string): boolean {
 let setupCardDismissed = localStorage.getItem("noname_setup_card_dismissed") === "1";
 let accessibilityGranted = true;
 let detectedOllamaModels: string[] = [];
+let ollamaDetecting = false;
+
+async function refreshOllamaModels(manual = false): Promise<void> {
+  if (ollamaDetecting) return;
+  ollamaDetecting = true;
+  if (manual) render();
+  try {
+    const models = await invoke<string[]>("list_ollama_models", { baseUrl: apiKeys.ollama });
+    detectedOllamaModels = models;
+    if (detectedOllamaModels.length > 0) {
+      const ollamaEntry = MODELS.find((m) => m.provider === "ollama");
+      if (ollamaEntry && !detectedOllamaModels.some((m) => m === ollamaEntry.apiModel)) {
+        ollamaEntry.apiModel = detectedOllamaModels[0];
+        ollamaEntry.name = `${detectedOllamaModels[0]} (Local)`;
+      }
+      if (manual) {
+        showToast(
+          L(
+            `${detectedOllamaModels.length} modèle(s) Ollama détecté(s) !`,
+            `Detected ${detectedOllamaModels.length} local Ollama model(s)!`
+          )
+        );
+      }
+    } else if (manual) {
+      showToast(
+        L(
+          "Aucun modèle Ollama détecté (lance `ollama serve` puis réessaie).",
+          "No Ollama models detected (start `ollama serve` and retry)."
+        )
+      );
+    }
+  } catch {
+    detectedOllamaModels = [];
+    if (manual) {
+      showToast(L("Ollama inaccessible sur cette URL.", "Ollama unreachable at this URL."));
+    }
+  } finally {
+    ollamaDetecting = false;
+    render();
+  }
+}
+
+function clearAllConversations(): void {
+  conversations = [];
+  messages = [];
+  activeConversationId = null;
+  saveConversations();
+  showToast(L("Historique effacé.", "Conversation history cleared."));
+  render();
+}
 let pendingWebExtOffer: { promptText: string; proceed: () => void } | null = null;
 let copiedKey: string | null = null;
 
@@ -3640,6 +3690,14 @@ function renderSettingsGeneralTab(): string {
           <input id="input-import-settings" type="file" accept="application/json" style="display:none;" />
         </div>
       </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">${L("Historique des conversations", "Conversation history")} (${conversations.length})</div>
+          <div class="toggle-desc">${L("Supprime définitivement toutes les conversations sauvegardées localement sur cet appareil.", "Permanently deletes all locally saved conversations on this device.")}</div>
+        </div>
+        <button id="btn-clear-history" class="btn btn-danger" type="button" ${conversations.length === 0 ? "disabled" : ""}>${L("Effacer l'historique", "Clear history")}</button>
+      </div>
     </section>
 
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
@@ -3847,7 +3905,9 @@ function renderSettingsModelsTab(): string {
               ${
                 !p.isUrl
                   ? `<button class="btn" data-toggle-key-vis="${p.id}">${shown ? dict.settings.apiHide : dict.settings.apiShow}</button>`
-                  : ""
+                  : `<button id="btn-detect-ollama" class="btn" type="button" ${ollamaDetecting ? "disabled" : ""}>${
+                      ollamaDetecting ? L("Détection…", "Scanning…") : L("Détecter modèles", "Detect models")
+                    }</button>`
               }
               ${
                 val && !p.isUrl
@@ -3855,6 +3915,19 @@ function renderSettingsModelsTab(): string {
                   : ""
               }
             </div>
+            ${
+              p.isUrl && detectedOllamaModels.length > 0
+                ? `<div class="suggestions" style="justify-content: flex-start; margin-top: 8px; max-width: 100%;">
+                    ${detectedOllamaModels
+                      .map((mName) => {
+                        const ollamaEntry = MODELS.find((m) => m.provider === "ollama");
+                        const active = ollamaEntry?.apiModel === mName;
+                        return `<button type="button" class="suggestion-chip ${active ? "btn-primary" : ""}" data-pick-ollama-model="${escapeHtml(mName)}">${active ? "✓ " : ""}${escapeHtml(mName)}</button>`;
+                      })
+                      .join("")}
+                  </div>`
+                : ""
+            }
           </div>`;
       }).join("")}
     </section>
@@ -4572,6 +4645,13 @@ function getPaletteItems(): PaletteItem[] {
       run: () => { void exportSettingsAsJson(); },
     },
     {
+      id: "clear-history",
+      group: L("Actions", "Actions"),
+      label: L("Effacer tout l'historique", "Clear all conversation history"),
+      hint: "History",
+      run: () => clearAllConversations(),
+    },
+    {
       id: "check-updates",
       group: L("Actions", "Actions"),
       label: L("Vérifier les mises à jour", "Check for updates"),
@@ -5122,6 +5202,29 @@ function bindEvents(): void {
       saveApiKeys();
       render();
     });
+  });
+
+  document.querySelector("#btn-detect-ollama")?.addEventListener("click", () => {
+    void refreshOllamaModels(true);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-pick-ollama-model]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mName = btn.dataset.pickOllamaModel?.trim();
+      if (!mName) return;
+      const ollamaEntry = MODELS.find((m) => m.provider === "ollama");
+      if (ollamaEntry) {
+        ollamaEntry.apiModel = mName;
+        ollamaEntry.name = `${mName} (Local)`;
+        selectedModelId = ollamaEntry.id;
+        showToast(L(`Modèle Ollama sélectionné : ${mName}`, `Ollama model selected: ${mName}`));
+        render();
+      }
+    });
+  });
+
+  document.querySelector("#btn-clear-history")?.addEventListener("click", () => {
+    clearAllConversations();
   });
 
   // Usage & Limits controls
@@ -6759,16 +6862,7 @@ async function bootstrap(): Promise<void> {
     invoke<boolean>("check_accessibility_permission").then((granted) => {
       accessibilityGranted = granted;
     }),
-    invoke<string[]>("list_ollama_models", { baseUrl: apiKeys.ollama }).then((models) => {
-      detectedOllamaModels = models;
-      if (detectedOllamaModels.length > 0) {
-        const ollamaEntry = MODELS.find((m) => m.provider === "ollama");
-        if (ollamaEntry && !detectedOllamaModels.some((m) => m === ollamaEntry.apiModel)) {
-          ollamaEntry.apiModel = detectedOllamaModels[0];
-          ollamaEntry.name = `${detectedOllamaModels[0]} (Local)`;
-        }
-      }
-    }),
+    refreshOllamaModels(false),
     invoke<OpenWindowDto[]>("list_open_windows").then((wins) => {
       openWindows = wins;
     }),
