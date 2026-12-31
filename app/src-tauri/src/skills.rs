@@ -407,4 +407,41 @@ mod tests {
         );
         assert_eq!(sanitize_frontmatter_value("\n\t  \r\n"), "");
     }
+
+    #[test]
+    fn all_bundled_repo_skills_parse_cleanly() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let mut count = 0usize;
+        for entry in fs::read_dir(&dir).expect("read skills dir").flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if stem.eq_ignore_ascii_case("README") {
+                continue;
+            }
+            let raw = fs::read_to_string(&path).expect("read skill markdown");
+            let ext = parse_extension_markdown(&raw, stem, "official", None)
+                .unwrap_or_else(|| panic!("skill '{}' failed to parse", path.display()));
+            assert!(!ext.id.trim().is_empty(), "empty id in {}", path.display());
+            assert!(
+                !ext.name.trim().is_empty(),
+                "empty name in {}",
+                path.display()
+            );
+            assert!(
+                !ext.keywords.is_empty(),
+                "empty keywords in {}",
+                path.display()
+            );
+            assert!(
+                !ext.recipe.trim().is_empty(),
+                "empty recipe in {}",
+                path.display()
+            );
+            count += 1;
+        }
+        assert!(count >= 12, "expected at least 12 bundled skills, found {count}");
+    }
 }

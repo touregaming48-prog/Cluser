@@ -1,7 +1,7 @@
 ﻿$ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 
-Write-Host "=== NoNameProject — Demarrage rapide (Windows) ===" -ForegroundColor Cyan
+Write-Host "=== Cluser — Demarrage rapide (Windows) ===" -ForegroundColor Cyan
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     Write-Host "[ERREUR] Rust (cargo) introuvable. Installe-le : https://rustup.rs" -ForegroundColor Red
@@ -26,7 +26,7 @@ if (-not (Test-Path "node_modules")) {
 }
 
 Write-Host ""
-Write-Host "[4/4] Lancement de l'app NoNameProject..." -ForegroundColor Green
+Write-Host "[4/4] Lancement de l'app Cluser..." -ForegroundColor Green
 Write-Host "Astuce extension navigateur (DOM 5 ms) : clique 'Ouvrir le dossier' dans l'onglet Bureau IA"
 Write-Host "  Dossier : $RootDir\extensions\browser-bridge"
 Write-Host ""
