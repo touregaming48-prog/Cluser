@@ -1,8 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "NoNameProject MCP Tools Contract",
+  "title": "Cluser MCP Tools Contract",
   "version": "0.1.0",
   "tools": [
+    {
+      "name": "list_windows",
+      "description": "Liste les fenêtres visibles (id, titre, position/dimensions et fenêtre active) afin de cibler une fenêtre précise via get_ui_tree(window_id=...).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
     {
       "name": "get_ui_tree",
       "description": "Retourne une vue texte ultra-compacte des éléments interactifs visibles (sans screenshot). Utiliser diff_only=true après la première lecture pour minimiser les tokens.",
