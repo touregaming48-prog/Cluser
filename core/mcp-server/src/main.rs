@@ -481,38 +481,44 @@ impl ServerState {
                 Ok(format!("{rendered}\n[tokens≈{est}, saved≈{saved}]"))
             }
             "get_region_screenshot" => {
-                let region =
-                    if let Some(id) = args.get("id").and_then(Value::as_u64) {
-                        let id = id as u32;
-                        let snap = match &self.last_snapshot {
-                            Some(s) => s.clone(),
-                            None => self.adapter.snapshot_active_window(8)?,
-                        };
-                        let node = snap.nodes.iter().find(|n| n.id == id).ok_or_else(|| {
+                let region = if let Some(id) = args.get("id").and_then(Value::as_u64) {
+                    let id = id as u32;
+                    let snap = match &self.last_snapshot {
+                        Some(s) => s.clone(),
+                        None => self.adapter.snapshot_active_window(8)?,
+                    };
+                    let node =
+                        snap.nodes.iter().find(|n| n.id == id).ok_or_else(|| {
                             format!("Element id={id} not found in current UI tree")
                         })?;
-                        node.bounds
-                    } else {
-                        let x = args.get("x").and_then(Value::as_i64).ok_or_else(|| {
+                    node.bounds
+                } else {
+                    let x =
+                        args.get("x").and_then(Value::as_i64).ok_or_else(|| {
                             "Missing required field: id or (x, y, w, h)".to_string()
                         })? as i32;
-                        let y = args
-                            .get("y")
-                            .and_then(Value::as_i64)
-                            .ok_or_else(|| "Missing required integer field: y".to_string())?
-                            as i32;
-                        let w = args
-                            .get("w")
-                            .and_then(Value::as_u64)
-                            .ok_or_else(|| "Missing required integer field: w".to_string())?
-                            as u32;
-                        let h = args
-                            .get("h")
-                            .and_then(Value::as_u64)
-                            .ok_or_else(|| "Missing required integer field: h".to_string())?
-                            as u32;
-                        Rect { x, y, w, h }
-                    };
+                    let y = args
+                        .get("y")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| "Missing required integer field: y".to_string())?
+                        as i32;
+                    let w = args
+                        .get("w")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "Missing required integer field: w".to_string())?
+                        as u32;
+                    let h = args
+                        .get("h")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "Missing required integer field: h".to_string())?
+                        as u32;
+                    if w == 0 || h == 0 || w > 7680 || h > 4320 {
+                        return Err(format!(
+                                "Invalid screenshot region dimensions {w}x{h} (expected 1..=7680 x 1..=4320)"
+                            ));
+                    }
+                    Rect { x, y, w, h }
+                };
                 let cap = self.adapter.capture_region(region)?;
                 let summary = format!(
                     "Capture zone {}x{} ({},{})",
@@ -627,9 +633,12 @@ impl ServerState {
                     .and_then(Value::as_array)
                     .ok_or_else(|| "Missing required array field: keys".to_string())?
                     .iter()
-                    .filter_map(Value::as_str)
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
                     .map(String::from)
                     .collect();
+                if keys.is_empty() {
+                    return Err("press_hotkey requires at least one non-empty key".to_string());
+                }
                 let joined = keys.join("+");
                 let desc = format!("Exécuter le raccourci {joined}");
                 self.ipc.request_permission(
@@ -667,6 +676,10 @@ impl ServerState {
                     match tool {
                         "click_element" => {
                             needs_input_perm = true;
+                            if self.last_snapshot.is_none() {
+                                let snap = self.adapter.snapshot_active_window(8)?;
+                                self.cache_snapshot(snap);
+                            }
                             if let Some(id) = sub_args.get("id").and_then(Value::as_u64) {
                                 let id = id as u32;
                                 simulated_focus_id = Some(id);
@@ -690,7 +703,23 @@ impl ServerState {
                                 .or(simulated_focus_id);
                             self.ensure_not_sensitive_target(target_id)?;
                         }
-                        "press_hotkey" | "scroll_element" => {
+                        "press_hotkey" => {
+                            needs_input_perm = true;
+                            let keys: Vec<String> = sub_args
+                                .get("keys")
+                                .and_then(Value::as_array)
+                                .ok_or_else(|| "Missing required array field: keys".to_string())?
+                                .iter()
+                                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                                .map(String::from)
+                                .collect();
+                            if keys.is_empty() {
+                                return Err(
+                                    "press_hotkey requires at least one non-empty key".to_string()
+                                );
+                            }
+                        }
+                        "scroll_element" => {
                             needs_input_perm = true;
                         }
                         "wait_ms" => {}
@@ -768,9 +797,14 @@ impl ServerState {
                                 .and_then(Value::as_array)
                                 .ok_or_else(|| "Missing required array field: keys".to_string())?
                                 .iter()
-                                .filter_map(Value::as_str)
+                                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
                                 .map(String::from)
                                 .collect();
+                            if keys.is_empty() {
+                                return Err(
+                                    "press_hotkey requires at least one non-empty key".to_string()
+                                );
+                            }
                             self.execute_hotkey(&keys)?
                         }
                         "wait_ms" => {
@@ -982,6 +1016,81 @@ Options:\n\
     )
 }
 
+fn handle_jsonrpc_line(state: &mut ServerState, raw: &str) -> Option<Value> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+
+    let req = match serde_json::from_str::<Value>(raw) {
+        Ok(v) => v,
+        Err(_) => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": "Parse error: invalid JSON" }
+            }));
+        }
+    };
+
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    // Notifications JSON-RPC (pas d'id) : aucune réponse attendue
+    let req_id = id?;
+
+    let response = match method {
+        "initialize" => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": {
+                    "name": "noname-mcp-server",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }
+        }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "tools": tools_list_value() }
+        }),
+        "tools/call" => {
+            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let tool_args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            match state.handle_tool_call(tool_name, &tool_args) {
+                Ok(text) => json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{ "type": "text", "text": text }]
+                    }
+                }),
+                Err(err) => json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "isError": true,
+                        "content": [{ "type": "text", "text": err }]
+                    }
+                }),
+            }
+        }
+        _ => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": { "code": -32601, "message": format!("Method not found: {method}") }
+        }),
+    };
+
+    Some(response)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let use_mock = args.iter().any(|a| a == "--mock");
@@ -1017,74 +1126,10 @@ fn main() {
 
     for line in stdin.lock().lines() {
         let Ok(raw) = line else { break };
-        if raw.trim().is_empty() {
-            continue;
+        if let Some(response) = handle_jsonrpc_line(&mut state, &raw) {
+            let _ = writeln!(stdout, "{}", response);
+            let _ = stdout.flush();
         }
-
-        let Ok(req) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-
-        let id = req.get("id").cloned();
-        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-
-        // Notifications JSON-RPC (pas d'id) : aucune réponse attendue
-        let Some(req_id) = id else {
-            continue;
-        };
-
-        let response = match method {
-            "initialize" => json!({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": { "tools": {} },
-                    "serverInfo": {
-                        "name": "noname-mcp-server",
-                        "version": env!("CARGO_PKG_VERSION")
-                    }
-                }
-            }),
-            "tools/list" => json!({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": { "tools": tools_list_value() }
-            }),
-            "tools/call" => {
-                let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let tool_args = params
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                match state.handle_tool_call(tool_name, &tool_args) {
-                    Ok(text) => json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "content": [{ "type": "text", "text": text }]
-                        }
-                    }),
-                    Err(err) => json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "isError": true,
-                            "content": [{ "type": "text", "text": err }]
-                        }
-                    }),
-                }
-            }
-            _ => json!({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": { "code": -32601, "message": format!("Method not found: {method}") }
-            }),
-        };
-
-        let _ = writeln!(stdout, "{}", response);
-        let _ = stdout.flush();
     }
 }
 
@@ -2360,5 +2405,126 @@ mod tests {
             parse_cli_mode(&s(&["bin", "--doctor", "--json"])),
             CliMode::RunDoctor { json: true }
         );
+    }
+
+    #[test]
+    fn invalid_jsonrpc_line_returns_standard_parse_error() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+
+        assert!(handle_jsonrpc_line(&mut state, "   ").is_none());
+        assert!(handle_jsonrpc_line(
+            &mut state,
+            r#"{"jsonrpc":"2.0","method":"notifications/init"}"#
+        )
+        .is_none());
+
+        let parse_err =
+            handle_jsonrpc_line(&mut state, "{not valid json").expect("must return -32700");
+        assert_eq!(parse_err["id"], Value::Null);
+        assert_eq!(parse_err["error"]["code"], -32700);
+
+        let init = handle_jsonrpc_line(
+            &mut state,
+            r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{}}"#,
+        )
+        .expect("initialize response");
+        assert_eq!(init["id"], 7);
+        assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
+
+        let unknown = handle_jsonrpc_line(
+            &mut state,
+            r#"{"jsonrpc":"2.0","id":9,"method":"foo/bar","params":{}}"#,
+        )
+        .expect("method not found response");
+        assert_eq!(unknown["id"], 9);
+        assert_eq!(unknown["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn press_hotkey_rejects_empty_keys_and_region_rejects_zero_dimensions() {
+        let mut state = ServerState::new(true, IpcClient::disabled());
+
+        let err_empty = state
+            .handle_tool_call("press_hotkey", &json!({ "keys": [] }))
+            .expect_err("empty keys rejected");
+        assert!(err_empty.contains("non-empty key"), "got: {err_empty}");
+
+        let err_blank = state
+            .handle_tool_call("press_hotkey", &json!({ "keys": ["  ", ""] }))
+            .expect_err("blank keys rejected");
+        assert!(err_blank.contains("non-empty key"), "got: {err_blank}");
+
+        let err_batch = state
+            .handle_tool_call(
+                "batch_actions",
+                &json!({ "actions": [{ "tool": "press_hotkey", "args": { "keys": [""] } }] }),
+            )
+            .expect_err("batch empty keys rejected");
+        assert!(err_batch.contains("non-empty key"), "got: {err_batch}");
+
+        let err_zero = state
+            .handle_tool_call(
+                "get_region_screenshot",
+                &json!({ "x": 0, "y": 0, "w": 0, "h": 100 }),
+            )
+            .expect_err("zero width rejected");
+        assert!(err_zero.contains("dimensions"), "got: {err_zero}");
+
+        let err_huge = state
+            .handle_tool_call(
+                "get_region_screenshot",
+                &json!({ "x": 0, "y": 0, "w": 9999, "h": 100 }),
+            )
+            .expect_err("oversized width rejected");
+        assert!(err_huge.contains("dimensions"), "got: {err_huge}");
+    }
+
+    #[test]
+    fn batch_actions_blocks_critical_click_even_without_prior_snapshot() {
+        let clicked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let typed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snap = UiSnapshot {
+            window_id: "checkout".into(),
+            window_title: "Checkout".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![shifting_node(
+                1,
+                noname_protocol::UiRole::Btn,
+                "Payer maintenant",
+                Rect {
+                    x: 100,
+                    y: 40,
+                    w: 160,
+                    h: 40,
+                },
+            )],
+        };
+        let mut state = ServerState {
+            adapter: Box::new(ShiftingAdapter {
+                snapshots: vec![snap],
+                snap_idx: 0,
+                fail_first_click_at: None,
+                clicked_points: clicked.clone(),
+                typed_texts: typed,
+            }),
+            last_snapshot: None,
+            anchors: AnchorHistory::default(),
+            ipc: IpcClient::disabled(),
+            loop_breaker: LoopBreaker::default(),
+        };
+
+        let err = state
+            .handle_tool_call(
+                "batch_actions",
+                &json!({ "actions": [{ "tool": "click_element", "args": { "id": 1 } }] }),
+            )
+            .expect_err("critical click in batch must be blocked without prior snapshot");
+        assert!(err.contains("Action critique"), "got: {err}");
+        assert!(clicked.lock().unwrap().is_empty());
     }
 }
