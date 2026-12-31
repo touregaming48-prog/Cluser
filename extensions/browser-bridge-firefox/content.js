@@ -22,9 +22,17 @@
     /supprimer.*compte/i,
     /delete.*account/i,
     /close.*account/i,
+    /effectuer.*virement/i,
+    /wire\s+transfer/i,
+    /send\s+money/i,
+    /envoyer.*argent/i,
+    /supprimer\s+d[ée]finitivement/i,
+    /delete\s+permanently/i,
+    /factory\s+reset/i,
+    /\brevoke\b/i,
   ];
 
-  const SENSITIVE_INPUT_PATTERN = /(password|passwd|mot de passe|cc-number|cc-csc|cvv|cvc|cardnumber|iban|one-time-code|otp|2fa|totp)/i;
+  const SENSITIVE_INPUT_PATTERN = /(password|passwd|mot de passe|passcode|pin[- ]?code|api[- ]?key|secret[- ]?key|cc-number|cc-csc|cc-exp|card[- ]?exp|credit[- ]?card|debit[- ]?card|carte bancaire|security[- ]?code|cryptogramme|cvv|cvc|cardnumber|iban|bic|rib|one-time-code|otp|2fa|totp)/i;
 
   let nodeMap = new Map();
 
@@ -596,19 +604,45 @@
     el.scrollIntoView({ behavior: "instant", block: "center" });
     const bounds = toScreenBounds(el.getBoundingClientRect());
     el.focus();
-    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-    if (setter) setter.call(el, text);
-    else el.value = text;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
+    if (el.isContentEditable) {
+      try {
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        const inserted = document.execCommand && document.execCommand("insertText", false, text);
+        if (!inserted) {
+          el.textContent = text;
+        }
+      } catch {
+        el.textContent = text;
+      }
+      try {
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+      } catch {
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } else {
+      const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) setter.call(el, text);
+      else el.value = text;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }
 
     if (submit) {
       const form = el.closest("form");
       if (form) {
         form.requestSubmit ? form.requestSubmit() : form.submit();
       } else {
-        el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+        const evInit = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+        el.dispatchEvent(new KeyboardEvent("keydown", evInit));
+        el.dispatchEvent(new KeyboardEvent("keypress", evInit));
+        el.dispatchEvent(new KeyboardEvent("keyup", evInit));
       }
     }
     return { typed: text, submit: Boolean(submit), bounds };
