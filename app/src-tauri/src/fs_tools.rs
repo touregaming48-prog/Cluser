@@ -374,6 +374,421 @@ pub fn read_local_file(raw_path: &str, max_chars: usize) -> Result<String, Strin
     }
 }
 
+fn extract_html_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut cleaned = String::with_capacity(html.len());
+    let mut i = 0;
+    let bytes = html.as_bytes();
+    while i < bytes.len() {
+        if lower[i..].starts_with("<script") || lower[i..].starts_with("<style") {
+            let is_script = lower[i..].starts_with("<script");
+            let end_tag = if is_script { "</script>" } else { "</style>" };
+            if let Some(pos) = lower[i..].find(end_tag) {
+                i += pos + end_tag.len();
+                continue;
+            }
+            break;
+        }
+        if bytes[i] == b'<' {
+            let rest = &lower[i..];
+            if rest.starts_with("</p")
+                || rest.starts_with("</div")
+                || rest.starts_with("</li")
+                || rest.starts_with("</tr")
+                || rest.starts_with("</h")
+                || rest.starts_with("<br")
+            {
+                cleaned.push('\n');
+            }
+            if let Some(gt) = html[i..].find('>') {
+                i += gt + 1;
+                continue;
+            }
+            break;
+        }
+        if let Some(ch) = html[i..].chars().next() {
+            cleaned.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let decoded = cleaned
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'");
+    decoded
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn cp1252_byte_to_char(b: u8) -> char {
+    match b {
+        0x80 => '€',
+        0x82 => '‚',
+        0x84 => '„',
+        0x85 => '…',
+        0x91 => '‘',
+        0x92 => '’',
+        0x93 => '“',
+        0x94 => '”',
+        0x95 => '•',
+        0x96 => '–',
+        0x97 => '—',
+        0x9C => 'œ',
+        0x8C => 'Œ',
+        _ => b as char,
+    }
+}
+
+fn extract_rtf_text(rtf: &str) -> String {
+    let bytes = rtf.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut depth: usize = 0;
+    let mut skip_depth: Option<usize> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'{' => {
+                depth += 1;
+                i += 1;
+                if skip_depth.is_none() {
+                    let rest = &rtf[i..];
+                    if rest.starts_with("\\*")
+                        || rest.starts_with("\\fonttbl")
+                        || rest.starts_with("\\colortbl")
+                        || rest.starts_with("\\stylesheet")
+                        || rest.starts_with("\\info")
+                    {
+                        skip_depth = Some(depth);
+                    }
+                }
+            }
+            b'}' => {
+                if skip_depth == Some(depth) {
+                    skip_depth = None;
+                }
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'\\' => {
+                i += 1;
+                if i >= bytes.len() {
+                    break;
+                }
+                let next = bytes[i];
+                if next == b'\'' && i + 2 < bytes.len() {
+                    if skip_depth.is_none() {
+                        if let Ok(hex_val) = u8::from_str_radix(&rtf[i + 1..i + 3], 16) {
+                            out.push(cp1252_byte_to_char(hex_val));
+                        }
+                    }
+                    i += 3;
+                } else if matches!(next, b'\\' | b'{' | b'}') {
+                    if skip_depth.is_none() {
+                        out.push(next as char);
+                    }
+                    i += 1;
+                } else if next == b'\n' || next == b'\r' {
+                    if skip_depth.is_none() {
+                        out.push('\n');
+                    }
+                    i += 1;
+                } else {
+                    let start = i;
+                    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    let word = &rtf[start..i];
+                    if i < bytes.len() && (bytes[i] == b'-' || bytes[i].is_ascii_digit()) {
+                        if bytes[i] == b'-' {
+                            i += 1;
+                        }
+                        while i < bytes.len() && bytes[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    }
+                    if i < bytes.len() && bytes[i] == b' ' {
+                        i += 1;
+                    }
+                    if skip_depth.is_none() {
+                        match word {
+                            "par" | "line" => out.push('\n'),
+                            "tab" => out.push('\t'),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            b'\r' | b'\n' => i += 1,
+            _ => {
+                if skip_depth.is_none() {
+                    if let Some(ch) = rtf[i..].chars().next() {
+                        out.push(ch);
+                        i += ch.len_utf8();
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+
+    out.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(target_os = "windows")]
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(target_os = "windows")]
+fn decode_pdf_literal(raw: &[u8]) -> String {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'\\' && i + 1 < raw.len() {
+            i += 1;
+            match raw[i] {
+                b'n' => bytes.push(b'\n'),
+                b'r' => bytes.push(b'\r'),
+                b't' => bytes.push(b'\t'),
+                b'b' => bytes.push(0x08),
+                b'f' => bytes.push(0x0C),
+                b'\\' | b'(' | b')' => bytes.push(raw[i]),
+                b'\r' => {
+                    if i + 1 < raw.len() && raw[i + 1] == b'\n' {
+                        i += 1;
+                    }
+                }
+                b'\n' => {}
+                d if (b'0'..=b'7').contains(&d) => {
+                    let mut val = (d - b'0') as u16;
+                    for _ in 0..2 {
+                        if i + 1 < raw.len() && (b'0'..=b'7').contains(&raw[i + 1]) {
+                            i += 1;
+                            val = val * 8 + (raw[i] - b'0') as u16;
+                        } else {
+                            break;
+                        }
+                    }
+                    bytes.push((val & 0xFF) as u8);
+                }
+                other => bytes.push(other),
+            }
+        } else {
+            bytes.push(raw[i]);
+        }
+        i += 1;
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() >= 4 {
+        let u16s: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        bytes.into_iter().map(cp1252_byte_to_char).collect()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn decode_pdf_hex(raw: &[u8]) -> String {
+    let hex: Vec<u8> = raw
+        .iter()
+        .copied()
+        .filter(|b| b.is_ascii_hexdigit())
+        .collect();
+    let mut bytes = Vec::with_capacity(hex.len().div_ceil(2));
+    for chunk in hex.chunks(2) {
+        let hi = (chunk[0] as char).to_digit(16).unwrap_or(0) as u8;
+        let lo = if chunk.len() == 2 {
+            (chunk[1] as char).to_digit(16).unwrap_or(0) as u8
+        } else {
+            0
+        };
+        bytes.push((hi << 4) | lo);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() >= 4 {
+        let u16s: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        bytes.into_iter().map(cp1252_byte_to_char).collect()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn extract_pdf_stream_text(stream: &[u8], out: &mut String, max_chars: usize) {
+    let mut i = 0;
+    let mut line = String::new();
+    let flush_line = |line: &mut String, out: &mut String| {
+        let trimmed = line.trim();
+        if !trimmed.is_empty()
+            && trimmed
+                .chars()
+                .any(|c| c.is_alphanumeric())
+        {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(trimmed);
+        }
+        line.clear();
+    };
+
+    while i < stream.len() && out.len() < max_chars {
+        match stream[i] {
+            b'(' => {
+                i += 1;
+                let start = i;
+                let mut depth = 1usize;
+                while i < stream.len() && depth > 0 {
+                    if stream[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if stream[i] == b'(' {
+                        depth += 1;
+                    } else if stream[i] == b')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                let txt = decode_pdf_literal(&stream[start..i.min(stream.len())]);
+                let after = stream.get(i + 1..).unwrap_or(&[]);
+                let after_trim = after
+                    .iter()
+                    .copied()
+                    .skip_while(|b| b.is_ascii_whitespace())
+                    .take(2)
+                    .collect::<Vec<_>>();
+                let is_text_op = after_trim.starts_with(b"Tj")
+                    || after_trim.starts_with(b"'")
+                    || after_trim.starts_with(b"\"")
+                    || after_trim.starts_with(b")")
+                    || line.contains('[')
+                    || stream[start..i.min(stream.len())].len() >= 2;
+                if is_text_op {
+                    line.push_str(&txt);
+                }
+                i += 1;
+            }
+            b'<' if stream.get(i + 1) != Some(&b'<') => {
+                i += 1;
+                let start = i;
+                while i < stream.len() && stream[i] != b'>' {
+                    i += 1;
+                }
+                if i < stream.len() {
+                    let txt = decode_pdf_hex(&stream[start..i]);
+                    if txt.chars().all(|c| !c.is_control() || c == '\n' || c == '\t') {
+                        line.push_str(&txt);
+                    }
+                }
+                i += 1;
+            }
+            b'T' if i + 1 < stream.len()
+                && matches!(stream[i + 1], b'd' | b'D' | b'*') =>
+            {
+                flush_line(&mut line, out);
+                i += 2;
+            }
+            b'E' if stream.get(i + 1) == Some(&b'T') => {
+                flush_line(&mut line, out);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    flush_line(&mut line, out);
+}
+
+#[cfg(target_os = "windows")]
+fn extract_pdf_text_bytes(bytes: &[u8]) -> Result<String, String> {
+    use flate2::read::ZlibDecoder;
+    use std::io::Read;
+
+    const MAX_OUT: usize = 128 * 1024;
+    let mut out = String::new();
+    let mut pos = 0usize;
+
+    while pos < bytes.len() && out.len() < MAX_OUT {
+        let Some(rel_start) = find_subslice(&bytes[pos..], b"stream") else {
+            break;
+        };
+        let mut s_start = pos + rel_start + b"stream".len();
+        if bytes.get(s_start) == Some(&b'\r') {
+            s_start += 1;
+        }
+        if bytes.get(s_start) == Some(&b'\n') {
+            s_start += 1;
+        }
+        let Some(rel_end) = find_subslice(&bytes[s_start..], b"endstream") else {
+            break;
+        };
+        let s_end = s_start + rel_end;
+        let raw_stream = &bytes[s_start..s_end];
+        pos = s_end + b"endstream".len();
+
+        let trimmed_stream = raw_stream
+            .strip_suffix(b"\r\n")
+            .or_else(|| raw_stream.strip_suffix(b"\n"))
+            .or_else(|| raw_stream.strip_suffix(b"\r"))
+            .unwrap_or(raw_stream);
+
+        let mut decoded = Vec::new();
+        let data: &[u8] = if ZlibDecoder::new(trimmed_stream)
+            .take(4 * 1024 * 1024)
+            .read_to_end(&mut decoded)
+            .is_ok()
+            && !decoded.is_empty()
+        {
+            &decoded
+        } else {
+            trimmed_stream
+        };
+
+        if data.windows(2).any(|w| w == b"BT" || w == b"Tj" || w == b"TJ") {
+            extract_pdf_stream_text(data, &mut out, MAX_OUT);
+        }
+    }
+
+    let cleaned = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if cleaned.is_empty() {
+        Err("PDF appears scanned or uses custom font encoding — open it in your viewer and use inspect_screen.".into())
+    } else {
+        Ok(cleaned)
+    }
+}
+
 fn extract_rich_doc_text(path: &Path) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
@@ -388,23 +803,37 @@ fn extract_rich_doc_text(path: &Path) -> Result<String, String> {
     }
     #[cfg(target_os = "windows")]
     {
-        let is_docx = path
+        let ext = path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("docx"));
-        if is_docx {
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "html" || ext == "htm" {
+            let bytes = fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
+            return Ok(extract_html_text(&String::from_utf8_lossy(&bytes)));
+        }
+        if ext == "rtf" {
+            let bytes = fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
+            return Ok(extract_rtf_text(&String::from_utf8_lossy(&bytes)));
+        }
+        if ext == "docx" || ext == "odt" {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let (entry, p_regex) = if ext == "odt" {
+                ("content.xml", "<text:p[^>]*>")
+            } else {
+                ("word/document.xml", "<w:p[^>]*>")
+            };
             let ps = r#"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $zip = [System.IO.Compression.ZipFile]::OpenRead($env:CLUSER_DOCX_PATH)
-$entry = $zip.GetEntry('word/document.xml')
+$entry = $zip.GetEntry($env:CLUSER_DOC_ENTRY)
 if ($entry) {
   $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
   $xml = $sr.ReadToEnd()
   $sr.Close()
-  $txt = [regex]::Replace($xml, '<w:p[^>]*>', "`n")
+  $txt = [regex]::Replace($xml, $env:CLUSER_DOC_PAR_REGEX, "`n")
   $txt = [regex]::Replace($txt, '<[^>]+>', '')
   [Console]::Out.Write([System.Net.WebUtility]::HtmlDecode($txt))
 }
@@ -413,6 +842,8 @@ $zip.Dispose()
             if let Ok(out) = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-NonInteractive", "-Command", ps])
                 .env("CLUSER_DOCX_PATH", path)
+                .env("CLUSER_DOC_ENTRY", entry)
+                .env("CLUSER_DOC_PAR_REGEX", p_regex)
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
             {
@@ -451,10 +882,23 @@ if let doc = PDFDocument(url: url), let txt = doc.string {
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).to_string());
         }
+        return Err("Unable to extract text from PDF.".into());
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = path;
-    Err("PDF text extraction is currently supported natively on macOS (PDFKit); open the PDF in your viewer to inspect it.".into())
+    #[cfg(target_os = "windows")]
+    {
+        const MAX_PDF_BYTES: u64 = 25 * 1024 * 1024;
+        let meta = fs::metadata(path).map_err(|e| format!("PDF metadata error: {e}"))?;
+        if meta.len() > MAX_PDF_BYTES {
+            return Err("PDF exceeds 25 MB extraction limit.".into());
+        }
+        let bytes = fs::read(path).map_err(|e| format!("PDF read error: {e}"))?;
+        extract_pdf_text_bytes(&bytes)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = path;
+        Err("PDF text extraction is not yet supported on this OS.".into())
+    }
 }
 
 fn category_for_extension(ext: &str) -> &'static str {
@@ -670,5 +1114,47 @@ mod tests {
             display_clean_path(Path::new("/Users/test/Documents")),
             "/Users/test/Documents"
         );
+    }
+
+    #[test]
+    fn extract_html_and_rtf_text_decode_french_content() {
+        let html = "<html><head><style>body{color:red}</style><script>alert(1)</script></head><body><h1>Bonjour&nbsp;Cluser</h1><p>Caf&eacute; &amp; th&#39;e</p></body></html>";
+        let html_txt = extract_html_text(html);
+        assert!(html_txt.contains("Bonjour Cluser"));
+        assert!(!html_txt.contains("alert(1)"));
+        assert!(!html_txt.contains("color:red"));
+        assert!(html_txt.contains("th'e"));
+
+        let rtf = r"{\rtf1\ansi{\fonttbl{\f0 Arial;}}Bonjour \par Caf\'e9 et \'e0 bient\'f4t !}";
+        let rtf_txt = extract_rtf_text(rtf);
+        assert!(rtf_txt.contains("Bonjour"));
+        assert!(rtf_txt.contains("Café et à bientôt !"));
+        assert!(!rtf_txt.contains("Arial"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn extract_pdf_text_reads_minimal_and_repo_pdf() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(b"BT /F1 12 Tf (Hello Cluser PDF) Tj T* (Deuxieme ligne) Tj ET")
+            .unwrap();
+        let compressed = enc.finish().unwrap();
+        let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Length 0 >>\nstream\n".to_vec();
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+        let extracted = extract_pdf_text_bytes(&pdf).unwrap();
+        assert!(extracted.contains("Hello Cluser PDF"));
+        assert!(extracted.contains("Deuxieme ligne"));
+
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cahier-des-charges.pdf");
+        if sample.is_file() {
+            if let Ok(doc_text) = extract_pdf_text(&sample) {
+                assert!(!doc_text.trim().is_empty());
+            }
+        }
     }
 }

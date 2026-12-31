@@ -1728,10 +1728,11 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+    let tray_hdr_label = format!("Cluser v{} · Local AI Engine", env!("CARGO_PKG_VERSION"));
     let status_header = MenuItem::with_id(
         app,
         "tray_status_hdr",
-        "Cluser v1.0 · Local AI Engine",
+        &tray_hdr_label,
         false,
         None::<&str>,
     )?;

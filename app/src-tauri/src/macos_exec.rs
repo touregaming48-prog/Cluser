@@ -2921,11 +2921,26 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
                 }
                 #[cfg(target_os = "windows")]
                 {
-                    let opened = silent_windows_command("cmd")
-                        .args(["/C", "start", "", &uri])
-                        .status()
-                        .is_ok_and(|s| s.success());
-                    if opened {
+                    let spotify_installed = std::env::var_os("APPDATA")
+                        .map(|d| std::path::PathBuf::from(d).join(r"Spotify\Spotify.exe").is_file())
+                        .unwrap_or(false)
+                        || std::env::var_os("LOCALAPPDATA")
+                            .map(|d| {
+                                std::path::PathBuf::from(d)
+                                    .join(r"Microsoft\WindowsApps\Spotify.exe")
+                                    .is_file()
+                            })
+                            .unwrap_or(false)
+                        || silent_windows_command("reg")
+                            .args(["query", r"HKCU\Software\Classes\spotify"])
+                            .status()
+                            .is_ok_and(|s| s.success());
+                    if spotify_installed
+                        && silent_windows_command("explorer")
+                            .arg(&uri)
+                            .spawn()
+                            .is_ok()
+                    {
                         thread::sleep(Duration::from_millis(900));
                         self.set_target_app(Some("Spotify".to_string()));
                         return Ok(format!(
