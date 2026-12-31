@@ -519,6 +519,39 @@ fn default_replay_true() -> bool {
     true
 }
 
+const MAX_REPLAY_MACRO_STEPS: usize = 50;
+
+fn validate_replay_steps(steps: &[ReplayStep]) -> Result<(), String> {
+    if steps.is_empty() {
+        return Err("Empty macro: no replayable steps.".into());
+    }
+    if steps.len() > MAX_REPLAY_MACRO_STEPS {
+        return Err(format!(
+            "Macro exceeds maximum limit of {MAX_REPLAY_MACRO_STEPS} steps."
+        ));
+    }
+    for (idx, step) in steps.iter().enumerate() {
+        let tool = step.tool.trim();
+        if tool.is_empty() {
+            return Err(format!("Macro step {} has an empty tool name.", idx + 1));
+        }
+        if matches!(
+            tool,
+            "batch_actions"
+                | "update_plan"
+                | "request_user_takeover"
+                | "inspect_canvas"
+                | "inspect_screen"
+        ) {
+            return Err(format!(
+                "Macro step {} uses non-replayable meta tool '{tool}'.",
+                idx + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Deterministic 0-token action replay engine (inspired by zavora-ai/computer-use-mcp & Stagehand):
 /// executes a saved sequence of tool steps directly in Rust with ZERO LLM API calls while keeping
 /// full Permission Gate, Focus Guard, auto-foreground visibility, and emergency stop protection.
@@ -528,9 +561,7 @@ async fn replay_macro(
     state: State<'_, SharedState>,
     request: ReplayMacroRequest,
 ) -> Result<Vec<String>, String> {
-    if request.steps.is_empty() {
-        return Err("Empty macro: no replayable steps.".into());
-    }
+    validate_replay_steps(&request.steps)?;
     state.stop_flag.store(false, Ordering::SeqCst);
     position_and_show_hud(&app, "Replay macro (0 token)...");
     let stop_flag = Arc::clone(&state.stop_flag);
@@ -2269,5 +2300,53 @@ mod text_export_tests {
         let read_back = std::fs::read_to_string(&path).unwrap();
         assert_eq!(read_back, content);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod replay_macro_tests {
+    use super::{validate_replay_steps, ReplayStep, MAX_REPLAY_MACRO_STEPS};
+    use serde_json::json;
+
+    #[test]
+    fn replay_macro_validator_enforces_bounds_and_blocks_meta_tools() {
+        assert!(validate_replay_steps(&[]).is_err());
+
+        let valid = vec![ReplayStep {
+            tool: "open_search".into(),
+            args: json!({ "site": "wikipedia", "query": "Rust" }),
+        }];
+        assert!(validate_replay_steps(&valid).is_ok());
+
+        let too_many: Vec<ReplayStep> = (0..=MAX_REPLAY_MACRO_STEPS)
+            .map(|_| ReplayStep {
+                tool: "wait_ms".into(),
+                args: json!({ "ms": 10 }),
+            })
+            .collect();
+        assert!(validate_replay_steps(&too_many).is_err());
+
+        let empty_name = vec![ReplayStep {
+            tool: "   ".into(),
+            args: json!({}),
+        }];
+        assert!(validate_replay_steps(&empty_name).is_err());
+
+        for blocked in [
+            "batch_actions",
+            "update_plan",
+            "request_user_takeover",
+            "inspect_canvas",
+            "inspect_screen",
+        ] {
+            let steps = vec![ReplayStep {
+                tool: blocked.into(),
+                args: json!({}),
+            }];
+            assert!(
+                validate_replay_steps(&steps).is_err(),
+                "meta tool '{blocked}' must be blocked in replay_macro"
+            );
+        }
     }
 }
