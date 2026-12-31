@@ -115,7 +115,8 @@ pub fn resolve_user_skills_dir() -> PathBuf {
 
 /// Parse un fichier Markdown d'extension (`skills/*.md`) avec frontmatter léger `--- ... ---`.
 pub fn parse_extension_markdown(content: &str, fallback_id: &str, source: &str, path: Option<String>) -> Option<AppExtension> {
-    let trimmed = content.trim();
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -269,6 +270,23 @@ fn sanitize_frontmatter_value(raw: &str) -> String {
         .join(" ")
 }
 
+fn slugify_extension_id(clean_name: &str) -> String {
+    let mut slug = String::with_capacity(clean_name.len());
+    let mut last_dash = true;
+    for ch in clean_name.to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    let capped: String = trimmed.chars().take(48).collect();
+    capped.trim_end_matches('-').to_string()
+}
+
 /// Crée et sauvegarde une nouvelle extension personnalisée en `.md` dans `~/.nonameproject/skills/`.
 pub fn create_user_extension(
     name: &str,
@@ -282,13 +300,7 @@ pub fn create_user_extension(
         return Err("Le nom et les instructions sont obligatoires.".into());
     }
 
-    let slug: String = clean_name
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string();
+    let slug = slugify_extension_id(&clean_name);
     let id = if slug.is_empty() {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -443,5 +455,27 @@ mod tests {
             count += 1;
         }
         assert!(count >= 12, "expected at least 12 bundled skills, found {count}");
+    }
+
+    #[test]
+    fn parses_crlf_markdown_frontmatter_without_carriage_returns() {
+        let md = "---\r\nid: notion-win\r\nname: Notion Win\r\ncategory: Docs\r\ndescription: Manage notes\r\nkeywords: notion, notes\r\n---\r\nLine one.\r\nLine two.\r\n";
+        let ext = parse_extension_markdown(md, "fallback", "user", None).expect("CRLF parsed");
+        assert_eq!(ext.id, "notion-win");
+        assert_eq!(ext.name, "Notion Win");
+        assert_eq!(ext.keywords, vec!["notion", "notes"]);
+        assert!(!ext.description.contains('\r'));
+        assert!(!ext.recipe.contains('\r'));
+    }
+
+    #[test]
+    fn slugify_extension_id_collapses_hyphens_and_caps_length() {
+        assert_eq!(slugify_extension_id("My  Cool!! App"), "my-cool-app");
+        assert_eq!(slugify_extension_id("!!!"), "");
+        let long_name = "a".repeat(30) + "   " + &"b".repeat(50);
+        let slug = slugify_extension_id(&long_name);
+        assert!(slug.len() <= 48);
+        assert!(!slug.ends_with('-'));
+        assert!(!slug.starts_with('-'));
     }
 }
