@@ -638,16 +638,100 @@ fn decode_pdf_hex(raw: &[u8]) -> String {
 }
 
 #[cfg(target_os = "windows")]
+fn decode_ascii85(input: &[u8]) -> Option<Vec<u8>> {
+    let end = find_subslice(input, b"~>")?;
+    let data = &input[..end];
+    let mut out = Vec::with_capacity(data.len());
+    let mut group = [0u8; 5];
+    let mut count = 0usize;
+
+    for &b in data {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'z' && count == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        if !(b'!'..=b'u').contains(&b) {
+            return None;
+        }
+        group[count] = b - b'!';
+        count += 1;
+        if count == 5 {
+            let mut val: u64 = 0;
+            for &g in &group {
+                val = val * 85 + g as u64;
+            }
+            if val > u32::MAX as u64 {
+                return None;
+            }
+            out.extend_from_slice(&(val as u32).to_be_bytes());
+            count = 0;
+        }
+    }
+    if count > 1 {
+        for slot in &mut group[count..] {
+            *slot = 84;
+        }
+        let mut val: u64 = 0;
+        for &g in &group {
+            val = val * 85 + g as u64;
+        }
+        let bytes = (val as u32).to_be_bytes();
+        out.extend_from_slice(&bytes[..count - 1]);
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "windows")]
+fn is_readable_pdf_line(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let total = trimmed.chars().count();
+    let readable = trimmed
+        .chars()
+        .filter(|c| {
+            c.is_ascii_alphanumeric()
+                || c.is_ascii_punctuation()
+                || c.is_whitespace()
+                || matches!(
+                    *c,
+                    'à'..='ÿ' | 'À'..='Ý' | 'œ' | 'Œ' | '€' | '–' | '—' | '…' | '’' | '‘' | '“' | '”' | '«' | '»' | '•'
+                )
+        })
+        .count();
+    let alnum = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+    alnum > 0 && readable * 10 >= total * 9
+}
+
+#[cfg(target_os = "windows")]
+fn is_ascii_pdf_content_stream(data: &[u8]) -> bool {
+    if data.is_empty() {
+        return false;
+    }
+    let sample = &data[..data.len().min(4096)];
+    let printable = sample
+        .iter()
+        .filter(|&&b| (0x20..=0x7E).contains(&b) || matches!(b, b'\n' | b'\r' | b'\t'))
+        .count();
+    if printable * 10 < sample.len() * 8 {
+        return false;
+    }
+    find_subslice(data, b"BT").is_some()
+        && find_subslice(data, b"ET").is_some()
+        && (find_subslice(data, b"Tj").is_some() || find_subslice(data, b"TJ").is_some())
+}
+
+#[cfg(target_os = "windows")]
 fn extract_pdf_stream_text(stream: &[u8], out: &mut String, max_chars: usize) {
     let mut i = 0;
     let mut line = String::new();
     let flush_line = |line: &mut String, out: &mut String| {
         let trimmed = line.trim();
-        if !trimmed.is_empty()
-            && trimmed
-                .chars()
-                .any(|c| c.is_alphanumeric())
-        {
+        if is_readable_pdf_line(trimmed) {
             if !out.is_empty() {
                 out.push('\n');
             }
@@ -688,9 +772,7 @@ fn extract_pdf_stream_text(stream: &[u8], out: &mut String, max_chars: usize) {
                 let is_text_op = after_trim.starts_with(b"Tj")
                     || after_trim.starts_with(b"'")
                     || after_trim.starts_with(b"\"")
-                    || after_trim.starts_with(b")")
-                    || line.contains('[')
-                    || stream[start..i.min(stream.len())].len() >= 2;
+                    || line.contains('[');
                 if is_text_op {
                     line.push_str(&txt);
                 }
@@ -759,8 +841,20 @@ fn extract_pdf_text_bytes(bytes: &[u8]) -> Result<String, String> {
             .or_else(|| raw_stream.strip_suffix(b"\r"))
             .unwrap_or(raw_stream);
 
+        let un85;
+        let maybe_zlib: &[u8] = if trimmed_stream.ends_with(b"~>") {
+            if let Some(a85) = decode_ascii85(trimmed_stream) {
+                un85 = a85;
+                &un85
+            } else {
+                continue;
+            }
+        } else {
+            trimmed_stream
+        };
+
         let mut decoded = Vec::new();
-        let data: &[u8] = if ZlibDecoder::new(trimmed_stream)
+        let data: &[u8] = if ZlibDecoder::new(maybe_zlib)
             .take(4 * 1024 * 1024)
             .read_to_end(&mut decoded)
             .is_ok()
@@ -768,10 +862,10 @@ fn extract_pdf_text_bytes(bytes: &[u8]) -> Result<String, String> {
         {
             &decoded
         } else {
-            trimmed_stream
+            maybe_zlib
         };
 
-        if data.windows(2).any(|w| w == b"BT" || w == b"Tj" || w == b"TJ") {
+        if is_ascii_pdf_content_stream(data) {
             extract_pdf_stream_text(data, &mut out, MAX_OUT);
         }
     }
@@ -1153,7 +1247,15 @@ mod tests {
         let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cahier-des-charges.pdf");
         if sample.is_file() {
             if let Ok(doc_text) = extract_pdf_text(&sample) {
+                println!("SAMPLE_PDF_LEN={}", doc_text.len());
+                println!("SAMPLE_PDF_HEAD={}", doc_text.chars().take(240).collect::<String>());
                 assert!(!doc_text.trim().is_empty());
+                assert!(!doc_text.contains('\u{FFFD}'));
+                let printable = doc_text
+                    .chars()
+                    .filter(|c| c.is_ascii() || matches!(*c, 'à'..='ÿ' | 'À'..='Ý' | 'œ' | 'Œ' | '€' | '–' | '—' | '…' | '’' | '‘' | '“' | '”' | '«' | '»' | '•'))
+                    .count();
+                assert!(printable * 10 >= doc_text.chars().count() * 9);
             }
         }
     }
