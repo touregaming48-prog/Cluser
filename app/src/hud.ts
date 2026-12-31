@@ -8,8 +8,84 @@ const continueBtn = document.querySelector<HTMLButtonElement>("#hud-continue")!;
 const pauseBtn = document.querySelector<HTMLButtonElement>("#hud-pause")!;
 const stopBtn = document.querySelector<HTMLButtonElement>("#hud-stop")!;
 
+const HUD_COPY = {
+  en: {
+    active: "AI agent active...",
+    pause: "Pause",
+    resume: "Resume",
+    stop: "Stop",
+    cont: "Continue",
+    resuming: "Resuming Cluser...",
+    yourTurn: "Your turn:",
+    pauseTitle: "Pause / Resume",
+    stopTitle: "Emergency Stop (Ctrl+Alt+Esc)",
+    contTitle: "Continue AI execution",
+  },
+  fr: {
+    active: "Agent IA actif…",
+    pause: "Pause",
+    resume: "Reprendre",
+    stop: "Stop",
+    cont: "Continuer",
+    resuming: "Reprise de Cluser…",
+    yourTurn: "À toi la main :",
+    pauseTitle: "Pause / Reprendre",
+    stopTitle: "Arrêt d'urgence (Ctrl+Alt+Esc)",
+    contTitle: "Continuer l'exécution IA",
+  },
+  zh: {
+    active: "AI 代理运行中…",
+    pause: "暂停",
+    resume: "继续",
+    stop: "停止",
+    cont: "继续执行",
+    resuming: "正在恢复 Cluser…",
+    yourTurn: "请手动操作：",
+    pauseTitle: "暂停 / 继续",
+    stopTitle: "紧急停止 (Ctrl+Alt+Esc)",
+    contTitle: "继续 AI 执行",
+  },
+} as const;
+
+type HudLocale = keyof typeof HUD_COPY;
+
+function readHudLocale(): HudLocale {
+  try {
+    const raw = localStorage.getItem("noname_lang");
+    if (raw === "fr" || raw === "en" || raw === "zh") return raw;
+  } catch {
+    // ignore storage access issues
+  }
+  return "en";
+}
+
+let hudLocale: HudLocale = readHudLocale();
 let paused = false;
 let activeTakeoverId: string | null = null;
+let hasLiveStatus = false;
+
+function copy() {
+  return HUD_COPY[hudLocale];
+}
+
+function setStatusText(text: string): void {
+  textEl.textContent = text;
+  textEl.title = text;
+}
+
+function applyHudLocale(): void {
+  hudLocale = readHudLocale();
+  const c = copy();
+  continueBtn.textContent = c.cont;
+  continueBtn.title = c.contTitle;
+  pauseBtn.textContent = paused ? c.resume : c.pause;
+  pauseBtn.title = c.pauseTitle;
+  stopBtn.textContent = c.stop;
+  stopBtn.title = c.stopTitle;
+  if (!hasLiveStatus && !activeTakeoverId) {
+    setStatusText(c.active);
+  }
+}
 
 function clearTakeoverUi(): void {
   activeTakeoverId = null;
@@ -22,13 +98,15 @@ continueBtn.addEventListener("click", () => {
   if (!activeTakeoverId) return;
   const id = activeTakeoverId;
   clearTakeoverUi();
-  textEl.textContent = "Resuming Cluser...";
+  hasLiveStatus = true;
+  setStatusText(copy().resuming);
   void invoke("resolve_user_takeover", { requestId: id, resume: true }).catch(() => {});
 });
 
 pauseBtn.addEventListener("click", () => {
   paused = !paused;
-  pauseBtn.textContent = paused ? "Resume" : "Pause";
+  const c = copy();
+  pauseBtn.textContent = paused ? c.resume : c.pause;
   dotEl.classList.toggle("paused", paused);
   void invoke("send_pause_state", { paused }).catch(() => {});
 });
@@ -42,13 +120,29 @@ stopBtn.addEventListener("click", () => {
   void invoke("trigger_emergency_stop", { reason: "Stopped from floating HUD bar" }).catch(() => {});
 });
 
+window.addEventListener("storage", (e) => {
+  if (e.key === "noname_lang") {
+    applyHudLocale();
+  }
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && activeTakeoverId) {
+    e.preventDefault();
+    continueBtn.click();
+  }
+});
+
 async function initHud(): Promise<void> {
+  applyHudLocale();
+
   await listen<string>("hud-status", (event) => {
     if (activeTakeoverId) return;
     paused = false;
-    pauseBtn.textContent = "Pause";
+    pauseBtn.textContent = copy().pause;
     dotEl.classList.remove("paused");
-    textEl.textContent = event.payload || "AI agent active...";
+    hasLiveStatus = Boolean(event.payload);
+    setStatusText(event.payload || copy().active);
   });
 
   await listen<{ request_id: string; reason: string; instructions: string }>(
@@ -57,7 +151,7 @@ async function initHud(): Promise<void> {
       activeTakeoverId = event.payload.request_id;
       dotEl.classList.remove("paused");
       dotEl.classList.add("takeover");
-      textEl.textContent = `Your turn: ${event.payload.reason}`;
+      setStatusText(`${copy().yourTurn} ${event.payload.reason}`);
       pauseBtn.style.display = "none";
       continueBtn.style.display = "";
     }

@@ -70,6 +70,7 @@ function renderCursorAt(x: number, y: number, tiltDeg = 0): void {
 }
 
 function spawnTrailDot(x: number, y: number): void {
+  if (rippleLayer.childElementCount >= 32) return;
   const dot = document.createElement("div");
   dot.className = "trail-dot";
   dot.style.left = `${x}px`;
@@ -252,6 +253,8 @@ async function initOverlay(): Promise<void> {
   await listen("ai-cursor-hide", () => {
     stopAnim();
     hasPosition = false;
+    rippleLayer.replaceChildren();
+    labelEl.textContent = "";
     cursorEl.classList.add("hidden");
     targetBoxEl.classList.remove("visible");
     targetBoxEl.classList.remove("impact");
