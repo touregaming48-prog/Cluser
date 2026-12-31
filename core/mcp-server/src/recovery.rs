@@ -13,6 +13,42 @@ const MAX_RECOVERY_DELTA_LINES: usize = 25;
 /// Distance de Manhattan maximale (en pixels) pour ré-ancrer un élément sans nom.
 const MAX_UNNAMED_REANCHOR_DISTANCE: i64 = 200;
 
+/// Borne mémoire pour les sessions MCP longues (24/7).
+const MAX_ANCHOR_HISTORY: usize = 1024;
+
+/// Longueur maximale du nom d'ancre affiché dans l'en-tête `RECOVERY_FAILED`.
+const MAX_RECOVERY_ANCHOR_NAME_CHARS: usize = 120;
+
+fn sanitize_header_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut last_space = true;
+    for ch in raw.chars() {
+        let mapped = if ch.is_control() || matches!(ch, '\r' | '\n' | '\t') {
+            ' '
+        } else if ch == '"' {
+            '\''
+        } else {
+            ch
+        };
+        if mapped.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            out.push(mapped);
+            last_space = false;
+        }
+    }
+    let trimmed = out.trim_end();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut clipped: String = trimmed.chars().take(max_chars).collect();
+    clipped.push('…');
+    clipped
+}
+
 /// Empreinte légère d'un nœud UI déjà observé (jamais de valeur texte saisie).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeAnchor {
@@ -29,6 +65,9 @@ pub struct AnchorHistory {
 
 impl AnchorHistory {
     pub fn record_snapshot(&mut self, snap: &UiSnapshot) {
+        if self.anchors.len().saturating_add(snap.nodes.len()) > MAX_ANCHOR_HISTORY {
+            self.anchors.clear();
+        }
         for node in &snap.nodes {
             self.anchors.insert(
                 node.id,
@@ -124,11 +163,13 @@ pub fn format_recovery_error(
     fresh: &UiSnapshot,
 ) -> String {
     let header = match anchor {
-        Some(a) => format!(
-            "RECOVERY_FAILED [action={action}, id={id}, expected={} \"{}\"]: {detail}",
-            a.role.as_short(),
-            a.name
-        ),
+        Some(a) => {
+            let safe_name = sanitize_header_text(&a.name, MAX_RECOVERY_ANCHOR_NAME_CHARS);
+            format!(
+                "RECOVERY_FAILED [action={action}, id={id}, expected={} \"{safe_name}\"]: {detail}",
+                a.role.as_short(),
+            )
+        }
         None => format!("RECOVERY_FAILED [action={action}, id={id}]: {detail}"),
     };
 
@@ -369,5 +410,77 @@ mod tests {
             "RECOVERY_FAILED [action=click_element, id=2, expected=btn \"Enregistrer\"]: Élément disparu"
         ));
         assert!(err.contains("... (tronqué)"));
+    }
+
+    #[test]
+    fn anchor_history_bounds_memory_across_long_sessions() {
+        let mut history = AnchorHistory::default();
+        for batch in 0..10u32 {
+            let nodes = (0..200u32)
+                .map(|i| {
+                    node(
+                        batch * 200 + i,
+                        UiRole::Btn,
+                        &format!("B{batch}-{i}"),
+                        Rect {
+                            x: 0,
+                            y: 0,
+                            w: 40,
+                            h: 20,
+                        },
+                        true,
+                    )
+                })
+                .collect();
+            let snap = UiSnapshot {
+                window_id: "w".into(),
+                window_title: "Long".into(),
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 800,
+                    h: 600,
+                },
+                nodes,
+            };
+            history.record_snapshot(&snap);
+            assert!(
+                history.anchors.len() <= MAX_ANCHOR_HISTORY,
+                "anchors exceeded bound: {}",
+                history.anchors.len()
+            );
+        }
+        assert!(history.get(1999).is_some());
+    }
+
+    #[test]
+    fn format_recovery_error_keeps_header_single_line_for_multiline_anchor_name() {
+        let anchor = NodeAnchor {
+            role: UiRole::Btn,
+            name: "Line1\r\nLine2 \"quoted\"".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 80,
+                h: 30,
+            },
+        };
+        let fresh = UiSnapshot {
+            window_id: "w1".into(),
+            window_title: "Test".into(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            nodes: vec![],
+        };
+        let err = format_recovery_error("click_element", 4, Some(&anchor), "Missing", None, &fresh);
+        let first_line = err.lines().next().unwrap_or("");
+        assert_eq!(
+            first_line,
+            "RECOVERY_FAILED [action=click_element, id=4, expected=btn \"Line1 Line2 'quoted'\"]: Missing"
+        );
     }
 }
