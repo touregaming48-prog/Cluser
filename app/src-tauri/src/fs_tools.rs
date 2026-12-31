@@ -374,6 +374,7 @@ pub fn read_local_file(raw_path: &str, max_chars: usize) -> Result<String, Strin
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn extract_html_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut cleaned = String::with_capacity(html.len());
@@ -429,6 +430,7 @@ fn extract_html_text(html: &str) -> String {
         .join("\n")
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn cp1252_byte_to_char(b: u8) -> char {
     match b {
         0x80 => '€',
@@ -448,6 +450,7 @@ fn cp1252_byte_to_char(b: u8) -> char {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn extract_rtf_text(rtf: &str) -> String {
     let bytes = rtf.as_bytes();
     let mut out = String::new();
@@ -976,7 +979,7 @@ if let doc = PDFDocument(url: url), let txt = doc.string {
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).to_string());
         }
-        return Err("Unable to extract text from PDF.".into());
+        Err("Unable to extract text from PDF.".into())
     }
     #[cfg(target_os = "windows")]
     {
