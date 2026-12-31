@@ -23,6 +23,9 @@
 | **Loss of control during autonomous execution** | Global **`Ctrl+Alt+Esc` emergency stop**: unblocks any pending request in **< 50 ms**, revokes all session grants immediately, aborts `wait_ms` / `batch_actions`, and switches back to the user's primary desktop (`return_to_user_desktop`). | `core/mcp-server/src/ipc.rs`, `core/mcp-server/src/main.rs`, `core/os-adapter/src/windows.rs`, `app/src-tauri/src/lib.rs` |
 | **Infinite loops or full-screen screenshot exfiltration** | `LoopBreaker` halts after **3 identical consecutive tool calls**. Zero full-screen screenshot loops: `get_region_screenshot` is strictly capped at **`640×640` px** (`MAX_REGION_CAPTURE_DIM`), UI trees at `MAX_NODES = 300`, and recovery mini-deltas at 25 lines. | `core/mcp-server/src/security.rs`, `core/os-adapter/src/lib.rs`, `core/mcp-server/src/recovery.rs` |
 | **Shell command injection** | `launch_app` spawns binaries directly via `std::process::Command::new` with explicit arguments — **never** via `cmd /C` or `sh -c`. | `core/os-adapter/src/windows.rs`, `core/os-adapter/src/macos.rs` |
+| **Cross-Site WebSocket Hijacking (CSWSH)** | Both loopback WebSocket servers validate HTTP `Origin` headers via `accept_hdr`: `127.0.0.1:47890` rejects **all** browser origins (native processes only), and `127.0.0.1:47891` allows only native/extension origins (`chrome-extension://`, `moz-extension://`, `safari-web-extension://`, `extension://`) — rejecting arbitrary web origins with **HTTP 403 Forbidden**. | `app/src-tauri/src/ipc.rs`, `app/src-tauri/src/browser_bridge.rs` |
+| **Prompt injection from web pages, files, or clipboard** | Outputs from `browser_extract`, `get_ui_tree`, `read_file`, and `clipboard` are wrapped in `<UNTRUSTED_CONTENT>` passive-data boundaries with active pattern detection (`[SECURITY WARNING]`) while trace summaries strip wrapper tags. | `app/src-tauri/src/ai.rs` |
+| **Path traversal & sandbox escape (incl. Windows `\\?\`)** | `ensure_safe_path` rejects `..`, strips Windows verbatim `\\?\` / `\\?\UNC\` prefixes before checking `blocked_prefixes`, blocks browser profiles & `vault.dpapi`, and enforces zip-bomb limits (`2 MiB/entry`, `8 MiB` total) in pure-Rust Office readers. | `app/src-tauri/src/fs_tools.rs` |
 | **Stealth / invisible background control** | **No stealth mode ever:** even when started via `--background` by a CLI client, Cluser always shows its **macOS menu bar / Windows System Tray icon** (*Open / Emergency Stop / Quit*), displays the **visible AI cursor**, raises the **floating `Pause / Stop` HUD** on CLI activity, and reopens the main window on any permission prompt. | `app/src-tauri/src/lib.rs`, `app/src-tauri/src/ipc.rs` |
 
 ---
@@ -30,7 +33,7 @@
 ## 3. Local Key Storage & Privacy
 
 - **100% Local**: Zero telemetry, zero analytics, zero proprietary cloud relay.
-- **API Keys**: Stored exclusively on the local machine; **never** included in exported JSON configs, logs, or Git commits.
+- **API Keys**: Encrypted in the native OS vault (**macOS Keychain** / **Windows DPAPI** `%APPDATA%\Cluser\vault.dpapi`); **never** included in exported JSON configs, logs, or Git commits.
 - **Loopback-Only Networking**: Local IPC servers bind strictly to `127.0.0.1`:
   - **`47890`**: `core/mcp-server` ↔ Desktop App (`app/`).
   - **`47891`**: Browser extension (`extensions/browser-bridge`) ↔ Desktop App (`app/`).
