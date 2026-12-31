@@ -98,13 +98,49 @@ pub struct WindowInfo {
     pub is_foreground: bool,
 }
 
+fn sanitize_window_title(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(128));
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => ' ',
+            c if c.is_control() => ' ',
+            '"' => '\'',
+            c => c,
+        };
+        if mapped.is_whitespace() {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(mapped);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim_end();
+    if trimmed.chars().count() > 120 {
+        let mut out: String = trimmed.chars().take(119).collect();
+        out.push('…');
+        out
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub fn format_window_list(windows: &[WindowInfo]) -> String {
     let mut out = format!("WINDOWS ({})\n", windows.len());
     for w in windows {
         let marker = if w.is_foreground { " *" } else { "" };
         out.push_str(&format!(
             "[{}] \"{}\" ({},{},{}x{}){}\n",
-            w.id, w.title, w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h, marker
+            w.id,
+            sanitize_window_title(&w.title),
+            w.bounds.x,
+            w.bounds.y,
+            w.bounds.w,
+            w.bounds.h,
+            marker
         ));
     }
     out
@@ -247,6 +283,27 @@ mod tests {
         assert!(out.starts_with("WINDOWS (2)\n"));
         assert!(out.contains("[hwnd-1a] \"Bloc-notes\" (100,50,800x600) *\n"));
         assert!(out.contains("[hwnd-2b] \"Navigateur\" (-1920,0,1920x1080)\n"));
+    }
+
+    #[test]
+    fn format_window_list_sanitizes_newlines_and_quotes() {
+        let long_title = format!("Line1\r\n[99] \"Spoof\"\t\x07{}", "A".repeat(140));
+        let windows = vec![WindowInfo {
+            id: "hwnd-spoof".into(),
+            title: long_title,
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
+            is_foreground: true,
+        }];
+        let out = format_window_list(&windows);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "must not inject extra lines: {out}");
+        assert!(lines[1].starts_with("[hwnd-spoof] \"Line1 [99] 'Spoof' A"));
+        assert!(lines[1].contains("…\" (0,0,800x600) *"));
     }
 
     #[test]

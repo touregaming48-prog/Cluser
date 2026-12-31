@@ -2527,4 +2527,32 @@ mod tests {
         assert!(err.contains("Action critique"), "got: {err}");
         assert!(clicked.lock().unwrap().is_empty());
     }
+
+    #[test]
+    fn tools_contract_declares_all_ten_wired_mcp_tools() {
+        let tools = tools_list_value();
+        let arr = tools.as_array().expect("tools array");
+        let names: Vec<&str> = arr
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names.len(), 10, "expected 10 MCP tools, got: {names:?}");
+        for expected in [
+            "list_windows",
+            "get_ui_tree",
+            "get_region_screenshot",
+            "click_element",
+            "type_text",
+            "scroll_element",
+            "press_hotkey",
+            "batch_actions",
+            "manage_desktop",
+            "launch_app",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing tool '{expected}' in contract: {names:?}"
+            );
+        }
+    }
 }
