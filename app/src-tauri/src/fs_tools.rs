@@ -132,18 +132,27 @@ pub fn ensure_safe_path(path: &Path) -> Result<PathBuf, String> {
         "/.ssh",
         "/.gnupg",
         "/.aws",
+        "/.azure",
         "/.kube",
         "/.docker",
         "/.config/gcloud",
+        "/.config/gh",
+        "/.pypirc",
         "/keychains",
         "/library/keychains",
         "/appdata/local/google/chrome/user data",
         "/appdata/local/microsoft/edge/user data",
         "/appdata/local/bravesoftware/brave-browser/user data",
+        "/appdata/local/opera software",
+        "/appdata/roaming/opera software",
         "/appdata/roaming/mozilla/firefox/profiles",
         "/appdata/roaming/cluser/vault.dpapi",
         "/vault.dpapi",
         "/application support/google/chrome",
+        "/application support/firefox/profiles",
+        "/application support/arc",
+        "/ntuser.dat",
+        "/system32/config",
         "/.npmrc",
         "/.netrc",
         "/.git-credentials",
@@ -189,13 +198,36 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-/// Mask obvious secrets (API keys, PEM blocks) before returning file text to any cloud model.
+fn has_env_secret_assignment(line_lower: &str) -> bool {
+    const ENV_KEYS: &[&str] = &[
+        "gemini_api_key=",
+        "openai_api_key=",
+        "anthropic_api_key=",
+        "deepseek_api_key=",
+        "mistral_api_key=",
+        "openrouter_api_key=",
+        "aws_secret_access_key=",
+    ];
+    for key in ENV_KEYS {
+        if let Some(pos) = line_lower.find(key) {
+            let val = line_lower[pos + key.len()..].trim();
+            if !val.is_empty() && !matches!(val, "\"\"" | "''") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Mask obvious secrets (API keys, PEM/PGP blocks, env assignments) before returning file text to any cloud model.
 pub fn redact_file_secrets(text: &str) -> String {
     let mut out = Vec::new();
     let mut in_pem = false;
     for line in text.lines() {
         let lower = line.to_lowercase();
-        if lower.contains("-----begin ") && lower.contains("private key") {
+        if lower.contains("-----begin ")
+            && (lower.contains("private key") || lower.contains("pgp private key"))
+        {
             in_pem = true;
             out.push("[REDACTED PRIVATE KEY BLOCK]".to_string());
             continue;
@@ -209,9 +241,16 @@ pub fn redact_file_secrets(text: &str) -> String {
         let has_token = line.contains("sk-")
             || line.contains("AIza")
             || line.contains("ghp_")
+            || line.contains("gho_")
+            || line.contains("ghu_")
+            || line.contains("ghs_")
             || line.contains("github_pat_")
             || line.contains("xoxb-")
-            || line.contains("AKIA");
+            || line.contains("xoxp-")
+            || line.contains("xoxa-")
+            || line.contains("glpat-")
+            || line.contains("AKIA")
+            || has_env_secret_assignment(&lower);
         if has_token {
             out.push("[REDACTED LINE CONTAINING API KEY/SECRET]".to_string());
         } else {
@@ -285,6 +324,11 @@ fn collect_dir_entries(
         let name = item.file_name().to_string_lossy().to_string();
         if name.starts_with('.') {
             continue;
+        }
+        if let Ok(ft) = item.file_type() {
+            if ft.is_symlink() {
+                continue;
+            }
         }
         let path = item.path();
         let meta = match item.metadata() {
@@ -1691,5 +1735,48 @@ mod tests {
                 assert!(printable * 10 >= doc_text.chars().count() * 9);
             }
         }
+    }
+
+    #[test]
+    fn sandbox_blocks_gh_cli_azure_pypirc_and_additional_browser_profiles() {
+        let blocked = [
+            "C:\\Users\\demo\\.config\\gh\\hosts.yml",
+            "C:\\Users\\demo\\.azure\\accessTokens.json",
+            "C:\\Users\\demo\\.pypirc",
+            "C:\\Users\\demo\\AppData\\Local\\Opera Software\\Opera Stable\\Login Data",
+            "C:\\Users\\demo\\NTUSER.DAT",
+        ];
+        for path in blocked {
+            assert!(
+                ensure_safe_path(Path::new(path)).is_err(),
+                "expected sandbox block for {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn secret_redactor_masks_gitlab_slack_github_oauth_and_env_key_assignments() {
+        let sample = "\
+Normal prose about Rust.\n\
+token=glpat-abcdef1234567890\n\
+oauth=gho_abcdef1234567890\n\
+slack=xoxp-123456-7890\n\
+GEMINI_API_KEY=test-secret-value\n\
+AWS_SECRET_ACCESS_KEY=xyz-secret\n\
+-----BEGIN PGP PRIVATE KEY BLOCK-----\n\
+super-secret-pgp-body\n\
+-----END PGP PRIVATE KEY BLOCK-----\n\
+After block ok.\n\
+EMPTY_KEY=\n";
+        let redacted = redact_file_secrets(sample);
+        assert!(redacted.contains("Normal prose about Rust."));
+        assert!(redacted.contains("After block ok."));
+        assert!(redacted.contains("EMPTY_KEY="));
+        assert!(!redacted.contains("glpat-"));
+        assert!(!redacted.contains("gho_"));
+        assert!(!redacted.contains("xoxp-"));
+        assert!(!redacted.contains("test-secret-value"));
+        assert!(!redacted.contains("xyz-secret"));
+        assert!(!redacted.contains("super-secret-pgp-body"));
     }
 }
