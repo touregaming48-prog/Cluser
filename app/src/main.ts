@@ -813,6 +813,7 @@ let routineDraftInterval = 0;
 let routineSchedulerId: number | null = null;
 let cmdPaletteOpen = false;
 let cmdPaletteQuery = "";
+let cmdPaletteIndex = 0;
 let savedMacros: SavedMacro[] = (() => {
   try {
     const raw = localStorage.getItem("cluser_saved_macros_v1");
@@ -4543,6 +4544,43 @@ function getPaletteItems(): PaletteItem[] {
       hint: "HUD",
       run: () => { activeTab = "desktop"; render(); },
     },
+    {
+      id: "toggle-control-mode",
+      group: L("Actions", "Actions"),
+      label:
+        controlMode === "supervised"
+          ? L("Passer en mode Autonome", "Switch to Autonomous mode")
+          : L("Passer en mode Supervisé", "Switch to Supervised mode"),
+      hint: "Mode",
+      run: () => {
+        controlMode = controlMode === "supervised" ? "autonomous" : "supervised";
+        showToast(
+          controlMode === "autonomous"
+            ? L("Mode Autonome activé.", "Autonomous mode enabled.")
+            : L("Mode Supervisé activé.", "Supervised mode enabled.")
+        );
+        render();
+      },
+    },
+    {
+      id: "export-settings",
+      group: L("Actions", "Actions"),
+      label: L("Exporter les réglages (.json)", "Export settings (.json)"),
+      hint: "JSON",
+      run: () => { void exportSettingsAsJson(); },
+    },
+    {
+      id: "check-updates",
+      group: L("Actions", "Actions"),
+      label: L("Vérifier les mises à jour", "Check for updates"),
+      hint: "GitHub",
+      run: () => {
+        activeTab = "settings";
+        settingsSubTab = "general";
+        render();
+        void runUpdateCheck(true);
+      },
+    },
   ];
 
   for (const macro of savedMacros) {
@@ -4585,6 +4623,10 @@ function renderCommandPalette(): string {
   const filtered = getPaletteItems().filter((it) =>
     !q || it.label.toLowerCase().includes(q) || it.group.toLowerCase().includes(q)
   );
+  const visible = filtered.slice(0, 18);
+  if (cmdPaletteIndex >= visible.length) {
+    cmdPaletteIndex = Math.max(0, visible.length - 1);
+  }
   return `
     <div class="modal-backdrop cmdk-backdrop" id="cmdk-backdrop">
       <div class="modal-sheet cmdk-sheet">
@@ -4598,13 +4640,12 @@ function renderCommandPalette(): string {
         />
         <div class="cmdk-list">
           ${
-            filtered.length === 0
+            visible.length === 0
               ? `<div class="cmdk-empty">${L("Aucun résultat", "No matches")}</div>`
-              : filtered
-                  .slice(0, 18)
+              : visible
                   .map(
-                    (it) => `
-                  <button class="cmdk-item" type="button" data-cmdk-id="${escapeHtml(it.id)}">
+                    (it, idx) => `
+                  <button class="cmdk-item ${idx === cmdPaletteIndex ? "is-selected" : ""}" type="button" data-cmdk-id="${escapeHtml(it.id)}" data-cmdk-idx="${idx}">
                     <span class="cmdk-item-left">
                       <span class="cmdk-group">${escapeHtml(it.group)}</span>
                       <span class="cmdk-label">${escapeHtml(it.label)}</span>
@@ -5947,6 +5988,7 @@ function bindEvents(): void {
   document.querySelector("#btn-cmd-palette")?.addEventListener("click", () => {
     cmdPaletteOpen = true;
     cmdPaletteQuery = "";
+    cmdPaletteIndex = 0;
     render();
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>("#cmdk-input")?.focus());
   });
@@ -5999,6 +6041,7 @@ function bindEvents(): void {
   cmdkInp?.addEventListener("input", () => {
     const pos = cmdkInp.selectionStart ?? cmdkInp.value.length;
     cmdPaletteQuery = cmdkInp.value;
+    cmdPaletteIndex = 0;
     render();
     const next = document.querySelector<HTMLInputElement>("#cmdk-input");
     if (next) {
@@ -6006,21 +6049,47 @@ function bindEvents(): void {
       next.setSelectionRange(pos, pos);
     }
   });
+  const syncCmdkSelection = (nodes: NodeListOf<HTMLButtonElement>): void => {
+    nodes.forEach((btn, i) => {
+      const selected = i === cmdPaletteIndex;
+      btn.classList.toggle("is-selected", selected);
+      if (selected) btn.scrollIntoView({ block: "nearest" });
+    });
+  };
   cmdkInp?.addEventListener("keydown", (e) => {
+    const nodes = document.querySelectorAll<HTMLButtonElement>(".cmdk-item");
     if (e.key === "Escape") {
       cmdPaletteOpen = false;
       render();
+    } else if (e.key === "ArrowDown" && nodes.length > 0) {
+      e.preventDefault();
+      cmdPaletteIndex = (cmdPaletteIndex + 1) % nodes.length;
+      syncCmdkSelection(nodes);
+    } else if (e.key === "ArrowUp" && nodes.length > 0) {
+      e.preventDefault();
+      cmdPaletteIndex = (cmdPaletteIndex - 1 + nodes.length) % nodes.length;
+      syncCmdkSelection(nodes);
     } else if (e.key === "Enter") {
-      const first = document.querySelector<HTMLButtonElement>(".cmdk-item");
-      first?.click();
+      e.preventDefault();
+      const target =
+        document.querySelector<HTMLButtonElement>(".cmdk-item.is-selected") ?? nodes[0];
+      target?.click();
     }
   });
   document.querySelectorAll<HTMLButtonElement>("[data-cmdk-id]").forEach((btn) => {
+    btn.addEventListener("mouseenter", () => {
+      const idx = Number(btn.dataset.cmdkIdx);
+      if (Number.isFinite(idx)) {
+        cmdPaletteIndex = idx;
+        syncCmdkSelection(document.querySelectorAll<HTMLButtonElement>(".cmdk-item"));
+      }
+    });
     btn.addEventListener("click", () => {
       const id = btn.dataset.cmdkId;
       const item = getPaletteItems().find((it) => it.id === id);
       cmdPaletteOpen = false;
       cmdPaletteQuery = "";
+      cmdPaletteIndex = 0;
       render();
       item?.run();
     });
@@ -6394,6 +6463,7 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     cmdPaletteOpen = !cmdPaletteOpen;
     cmdPaletteQuery = "";
+    cmdPaletteIndex = 0;
     render();
     if (cmdPaletteOpen) {
       requestAnimationFrame(() => document.querySelector<HTMLInputElement>("#cmdk-input")?.focus());
