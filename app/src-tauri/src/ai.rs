@@ -1078,6 +1078,21 @@ fn post_json_with_smart_retry(
     )))
 }
 
+fn first_display_line(output: &str) -> &str {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("<UNTRUSTED_CONTENT")
+            || trimmed.starts_with("</UNTRUSTED_CONTENT>")
+            || trimmed.starts_with("[SECURITY WARNING:")
+        {
+            continue;
+        }
+        return trimmed;
+    }
+    output.lines().next().unwrap_or("")
+}
+
 fn truncate_trace_summary(first_line: &str, max_chars: usize) -> String {
     let trimmed = first_line.trim();
     if trimmed.chars().count() <= max_chars {
@@ -1361,7 +1376,7 @@ fn execute_tool_batch(
         let summary = format!(
             "{} → {}",
             call.name,
-            truncate_trace_summary(output_str.lines().next().unwrap_or(""), 96)
+            truncate_trace_summary(first_display_line(&output_str), 96)
         );
         let est_tok = output_str.chars().count().div_ceil(4).max(8) as u64;
 
@@ -3559,5 +3574,20 @@ mod tests {
         let fr_out = truncate_trace_summary(fr, 60);
         assert!(fr_out.ends_with('…'));
         assert!(fr_out.chars().count() <= 61);
+    }
+
+    #[test]
+    fn first_display_line_skips_untrusted_content_and_security_headers() {
+        assert_eq!(first_display_line("Simple line\nSecond line"), "Simple line");
+        assert_eq!(
+            first_display_line("\n  <UNTRUSTED_CONTENT source=\"read_file\">\n# Cluser\n</UNTRUSTED_CONTENT>"),
+            "# Cluser"
+        );
+        assert_eq!(
+            first_display_line(
+                "[SECURITY WARNING: potential prompt-injection pattern]\n<UNTRUSTED_CONTENT source=\"browser_extract\">\nHello page\n</UNTRUSTED_CONTENT>"
+            ),
+            "Hello page"
+        );
     }
 }
