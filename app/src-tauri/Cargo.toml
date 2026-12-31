@@ -24,9 +24,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = "0.24"
 ureq = { version = "2", features = ["json"] }
+flate2 = "1"
 noname-os-adapter = { path = "../../core/os-adapter" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 noname-protocol = { path = "../../core/protocol" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
-flate2 = "1"

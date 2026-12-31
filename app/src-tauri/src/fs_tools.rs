@@ -342,9 +342,13 @@ pub fn read_local_file(raw_path: &str, max_chars: usize) -> Result<String, Strin
         .to_lowercase();
 
     let raw_text = match ext.as_str() {
-        "rtf" | "docx" | "doc" | "odt" | "html" | "htm" => extract_rich_doc_text(&target)?,
+        "docx" | "odt" | "xlsx" | "pptx" => extract_office_zip_text(&target, &ext)?,
+        "rtf" | "doc" | "html" | "htm" => extract_rich_doc_text(&target)?,
         "pdf" => extract_pdf_text(&target)?,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "mp4" | "mov" | "mp3" | "wav" | "zip" | "dmg" | "exe" => {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp" | "mp4" | "mov" | "mkv" | "avi"
+        | "webm" | "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" | "zip" | "7z" | "rar"
+        | "tar" | "gz" | "dmg" | "exe" | "dll" | "so" | "dylib" | "wasm" | "xls" | "ppt"
+        | "sqlite" | "db" => {
             return Ok(format!(
                 "Binary file \"{}\" ({}, .{}). Cannot read as plain text.",
                 display_clean_path(&target),
@@ -886,6 +890,372 @@ fn extract_pdf_text_bytes(bytes: &[u8]) -> Result<String, String> {
     }
 }
 
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    let slice = bytes.get(off..off + 2)?;
+    Some(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    let slice = bytes.get(off..off + 4)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+/// Minimal, zip-bomb-safe pure-Rust ZIP reader supporting Stored (0) and Deflate (8) entries.
+fn read_zip_entries<F>(bytes: &[u8], want: F) -> Result<Vec<(String, Vec<u8>)>, String>
+where
+    F: Fn(&str) -> bool,
+{
+    use flate2::read::DeflateDecoder;
+    use std::io::Read;
+
+    const MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
+    if bytes.len() < 22 {
+        return Err("Archive is too small to be a valid ZIP/Office file.".into());
+    }
+    let search_start = bytes.len().saturating_sub(65_557);
+    let eocd_pos = (search_start..=bytes.len() - 22)
+        .rev()
+        .find(|&i| bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
+        .ok_or_else(|| "Missing ZIP End-of-Central-Directory record.".to_string())?;
+
+    let entry_count = read_u16_le(bytes, eocd_pos + 10).unwrap_or(0) as usize;
+    let cd_offset = read_u32_le(bytes, eocd_pos + 16).unwrap_or(0) as usize;
+
+    let mut pos = cd_offset;
+    let mut out = Vec::new();
+    let mut total_out = 0usize;
+
+    for _ in 0..entry_count.min(2048) {
+        if bytes.get(pos..pos + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
+            break;
+        }
+        let method = read_u16_le(bytes, pos + 10).unwrap_or(u16::MAX);
+        let comp_size = read_u32_le(bytes, pos + 20).unwrap_or(0) as usize;
+        let name_len = read_u16_le(bytes, pos + 28).unwrap_or(0) as usize;
+        let extra_len = read_u16_le(bytes, pos + 30).unwrap_or(0) as usize;
+        let comment_len = read_u16_le(bytes, pos + 32).unwrap_or(0) as usize;
+        let lfh_offset = read_u32_le(bytes, pos + 42).unwrap_or(0) as usize;
+
+        let name_start = pos + 46;
+        let Some(name_bytes) = bytes.get(name_start..name_start + name_len) else {
+            break;
+        };
+        let name = String::from_utf8_lossy(name_bytes).to_string();
+        pos = name_start + name_len + extra_len + comment_len;
+
+        if !want(&name) {
+            continue;
+        }
+        if bytes.get(lfh_offset..lfh_offset + 4) != Some(&[0x50, 0x4b, 0x03, 0x04]) {
+            continue;
+        }
+        let lfh_name_len = read_u16_le(bytes, lfh_offset + 26).unwrap_or(0) as usize;
+        let lfh_extra_len = read_u16_le(bytes, lfh_offset + 28).unwrap_or(0) as usize;
+        let data_start = lfh_offset + 30 + lfh_name_len + lfh_extra_len;
+        let Some(comp_data) = bytes.get(data_start..data_start.saturating_add(comp_size)) else {
+            continue;
+        };
+
+        let decoded = match method {
+            0 => {
+                if comp_data.len() as u64 > MAX_ENTRY_BYTES {
+                    return Err(format!("ZIP entry '{name}' exceeds safety limit."));
+                }
+                comp_data.to_vec()
+            }
+            8 => {
+                let mut decoder = DeflateDecoder::new(comp_data).take(MAX_ENTRY_BYTES + 1);
+                let mut buf = Vec::new();
+                if decoder.read_to_end(&mut buf).is_err() {
+                    continue;
+                }
+                if buf.len() as u64 > MAX_ENTRY_BYTES {
+                    return Err(format!("ZIP entry '{name}' exceeds decompression limit."));
+                }
+                buf
+            }
+            _ => continue,
+        };
+
+        total_out = total_out.saturating_add(decoded.len());
+        if total_out > MAX_TOTAL_BYTES {
+            break;
+        }
+        out.push((name, decoded));
+    }
+    Ok(out)
+}
+
+fn decode_xml_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';').filter(|&i| i <= 10) {
+            let ent = &after[..semi];
+            let replaced = match ent {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if ent.starts_with("#x") || ent.starts_with("#X") => {
+                    u32::from_str_radix(&ent[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
+                _ => None,
+            };
+            if let Some(ch) = replaced {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_xml_tags(xml: &str, break_tags: &[&str]) -> String {
+    let mut out = String::with_capacity(xml.len() / 2);
+    let mut i = 0;
+    let bytes = xml.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rest = &xml[i..];
+            if break_tags.iter().any(|t| rest.starts_with(t)) {
+                out.push('\n');
+            } else if rest.starts_with("<w:tab") || rest.starts_with("<text:tab") {
+                out.push('\t');
+            }
+            if let Some(gt) = rest.find('>') {
+                i += gt + 1;
+                continue;
+            }
+            break;
+        }
+        if let Some(ch) = xml[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    decode_xml_entities(&out)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn numeric_suffix(name: &str) -> usize {
+    let digits: String = name
+        .rsplit('/')
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<usize>().unwrap_or(usize::MAX)
+}
+
+fn extract_tag_inner_text(xml: &str, open_prefix: &str, close_tag: &str) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find(open_prefix) {
+        let after_open = &rest[start..];
+        let Some(gt) = after_open.find('>') else {
+            break;
+        };
+        let content_start = &after_open[gt + 1..];
+        let Some(end) = content_start.find(close_tag) else {
+            break;
+        };
+        out.push_str(&decode_xml_entities(&content_start[..end]));
+        rest = &content_start[end + close_tag.len()..];
+    }
+    out
+}
+
+fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<si") {
+        let after = &rest[start..];
+        let Some(gt) = after.find('>') else { break };
+        let body = &after[gt + 1..];
+        let Some(end) = body.find("</si>") else {
+            break;
+        };
+        items.push(extract_tag_inner_text(&body[..end], "<t", "</t>"));
+        rest = &body[end + 5..];
+    }
+    items
+}
+
+fn extract_xlsx_sheet_text(xml: &str, shared: &[String]) -> String {
+    const MAX_ROWS: usize = 200;
+    let mut lines = Vec::new();
+    let mut rest = xml;
+    while let Some(row_start) = rest.find("<row") {
+        if lines.len() >= MAX_ROWS {
+            lines.push("… (truncated after 200 rows)".to_string());
+            break;
+        }
+        let after_row = &rest[row_start..];
+        let Some(rgt) = after_row.find('>') else {
+            break;
+        };
+        let row_body = &after_row[rgt + 1..];
+        let Some(row_end) = row_body.find("</row>") else {
+            break;
+        };
+        let mut cells = Vec::new();
+        let mut crest = &row_body[..row_end];
+        while let Some(cs) = crest.find("<c") {
+            let next_ch = crest.as_bytes().get(cs + 2).copied().unwrap_or(b' ');
+            if next_ch != b' ' && next_ch != b'>' && next_ch != b'/' {
+                crest = &crest[cs + 2..];
+                continue;
+            }
+            let cafter = &crest[cs..];
+            let Some(cgt) = cafter.find('>') else { break };
+            let attr = &cafter[..cgt];
+            if attr.ends_with('/') {
+                crest = &cafter[cgt + 1..];
+                continue;
+            }
+            let cbody = &cafter[cgt + 1..];
+            let Some(cend) = cbody.find("</c>") else {
+                break;
+            };
+            let cell_xml = &cbody[..cend];
+            let val = if attr.contains("t=\"inlineStr\"") || attr.contains("t='inlineStr'") {
+                extract_tag_inner_text(cell_xml, "<t", "</t>")
+            } else if attr.contains("t=\"s\"") || attr.contains("t='s'") {
+                let idx_str = extract_tag_inner_text(cell_xml, "<v", "</v>");
+                idx_str
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| shared.get(i))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                let v = extract_tag_inner_text(cell_xml, "<v", "</v>");
+                if v.is_empty() {
+                    extract_tag_inner_text(cell_xml, "<t", "</t>")
+                } else {
+                    v
+                }
+            };
+            let val = val.trim();
+            if !val.is_empty() {
+                cells.push(val.to_string());
+            }
+            crest = &cbody[cend + 4..];
+        }
+        if !cells.is_empty() {
+            lines.push(cells.join(" | "));
+        }
+        rest = &row_body[row_end + 6..];
+    }
+    lines.join("\n")
+}
+
+fn extract_office_zip_bytes(bytes: &[u8], ext: &str) -> Result<String, String> {
+    match ext {
+        "docx" => {
+            let entries = read_zip_entries(bytes, |n| n == "word/document.xml")?;
+            let Some((_, data)) = entries.first() else {
+                return Err("DOCX missing word/document.xml.".into());
+            };
+            Ok(strip_xml_tags(
+                &String::from_utf8_lossy(data),
+                &["</w:p>", "</w:tr>", "<w:br"],
+            ))
+        }
+        "odt" => {
+            let entries = read_zip_entries(bytes, |n| n == "content.xml")?;
+            let Some((_, data)) = entries.first() else {
+                return Err("ODT missing content.xml.".into());
+            };
+            Ok(strip_xml_tags(
+                &String::from_utf8_lossy(data),
+                &["</text:p>", "</text:h>", "<text:line-break"],
+            ))
+        }
+        "pptx" => {
+            let mut entries = read_zip_entries(bytes, |n| {
+                n.starts_with("ppt/slides/slide") && n.ends_with(".xml")
+            })?;
+            entries.sort_by_key(|(name, _)| numeric_suffix(name));
+            let mut sections = Vec::new();
+            for (name, data) in entries {
+                let text = strip_xml_tags(&String::from_utf8_lossy(&data), &["</a:p>", "<a:br"]);
+                if !text.is_empty() {
+                    let slide_num = numeric_suffix(&name);
+                    sections.push(format!("--- Slide {slide_num} ---\n{text}"));
+                }
+            }
+            if sections.is_empty() {
+                Err("No readable text found in PPTX slides.".into())
+            } else {
+                Ok(sections.join("\n\n"))
+            }
+        }
+        "xlsx" => {
+            let mut entries = read_zip_entries(bytes, |n| {
+                n == "xl/sharedStrings.xml"
+                    || (n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml"))
+            })?;
+            let shared = entries
+                .iter()
+                .find(|(n, _)| n == "xl/sharedStrings.xml")
+                .map(|(_, d)| parse_xlsx_shared_strings(&String::from_utf8_lossy(d)))
+                .unwrap_or_default();
+            entries.retain(|(n, _)| n.starts_with("xl/worksheets/sheet"));
+            entries.sort_by_key(|(n, _)| numeric_suffix(n));
+            let mut sections = Vec::new();
+            for (name, data) in entries {
+                let body = extract_xlsx_sheet_text(&String::from_utf8_lossy(&data), &shared);
+                if !body.is_empty() {
+                    let sheet_num = numeric_suffix(&name);
+                    sections.push(format!("--- Sheet {sheet_num} ---\n{body}"));
+                }
+            }
+            if sections.is_empty() {
+                Err("No readable cell values found in XLSX.".into())
+            } else {
+                Ok(sections.join("\n\n"))
+            }
+        }
+        _ => Err(format!("Unsupported Office extension: .{ext}")),
+    }
+}
+
+fn extract_office_zip_text(path: &Path, ext: &str) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
+    match extract_office_zip_bytes(&bytes, ext) {
+        Ok(txt) if !txt.trim().is_empty() => Ok(txt),
+        Ok(_) | Err(_) => {
+            #[cfg(target_os = "macos")]
+            if matches!(ext, "docx" | "odt") {
+                return extract_rich_doc_text(path);
+            }
+            extract_office_zip_bytes(&bytes, ext)
+        }
+    }
+}
+
 fn extract_rich_doc_text(path: &Path) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
@@ -912,45 +1282,6 @@ fn extract_rich_doc_text(path: &Path) -> Result<String, String> {
         if ext == "rtf" {
             let bytes = fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
             return Ok(extract_rtf_text(&String::from_utf8_lossy(&bytes)));
-        }
-        if ext == "docx" || ext == "odt" {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let (entry, p_regex) = if ext == "odt" {
-                ("content.xml", "<text:p[^>]*>")
-            } else {
-                ("word/document.xml", "<w:p[^>]*>")
-            };
-            let ps = r#"
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$zip = [System.IO.Compression.ZipFile]::OpenRead($env:CLUSER_DOCX_PATH)
-$entry = $zip.GetEntry($env:CLUSER_DOC_ENTRY)
-if ($entry) {
-  $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
-  $xml = $sr.ReadToEnd()
-  $sr.Close()
-  $txt = [regex]::Replace($xml, $env:CLUSER_DOC_PAR_REGEX, "`n")
-  $txt = [regex]::Replace($txt, '<[^>]+>', '')
-  [Console]::Out.Write([System.Net.WebUtility]::HtmlDecode($txt))
-}
-$zip.Dispose()
-"#;
-            if let Ok(out) = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", ps])
-                .env("CLUSER_DOCX_PATH", path)
-                .env("CLUSER_DOC_ENTRY", entry)
-                .env("CLUSER_DOC_PAR_REGEX", p_regex)
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-            {
-                if out.status.success() {
-                    let s = String::from_utf8_lossy(&out.stdout).to_string();
-                    if !s.trim().is_empty() {
-                        return Ok(s);
-                    }
-                }
-            }
         }
     }
     let bytes = fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
@@ -1227,6 +1558,105 @@ mod tests {
         assert!(rtf_txt.contains("Bonjour"));
         assert!(rtf_txt.contains("Café et à bientôt !"));
         assert!(!rtf_txt.contains("Arial"));
+    }
+
+    #[test]
+    fn extract_office_zip_reads_docx_odt_xlsx_and_pptx_in_pure_rust() {
+        use flate2::write::DeflateEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        fn build_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut buf = Vec::new();
+            let mut cd = Vec::new();
+            for &(name, data) in files {
+                let offset = buf.len() as u32;
+                let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(data).unwrap();
+                let comp = enc.finish().unwrap();
+                let name_b = name.as_bytes();
+
+                buf.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+                buf.extend_from_slice(&20u16.to_le_bytes());
+                buf.extend_from_slice(&0u16.to_le_bytes());
+                buf.extend_from_slice(&8u16.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+                buf.extend_from_slice(&0u16.to_le_bytes());
+                buf.extend_from_slice(name_b);
+                buf.extend_from_slice(&comp);
+
+                cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+                cd.extend_from_slice(&20u16.to_le_bytes());
+                cd.extend_from_slice(&20u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&8u16.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&offset.to_le_bytes());
+                cd.extend_from_slice(name_b);
+            }
+            let cd_off = buf.len() as u32;
+            buf.extend_from_slice(&cd);
+            buf.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+            buf.extend_from_slice(&0u16.to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes());
+            buf.extend_from_slice(&(files.len() as u16).to_le_bytes());
+            buf.extend_from_slice(&(files.len() as u16).to_le_bytes());
+            buf.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&cd_off.to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes());
+            buf
+        }
+
+        let docx = build_zip(&[(
+            "word/document.xml",
+            br#"<w:document><w:body><w:p><w:r><w:t>Bonjour &amp; Cluser</w:t></w:r></w:p><w:p><w:r><w:t>Ligne deux &#xE9;</w:t></w:r></w:p></w:body></w:document>"#,
+        )]);
+        let docx_txt = extract_office_zip_bytes(&docx, "docx").unwrap();
+        assert!(docx_txt.contains("Bonjour & Cluser"));
+        assert!(docx_txt.contains("Ligne deux é"));
+
+        let odt = build_zip(&[(
+            "content.xml",
+            br#"<office:text><text:p>ODT test caf&#233;</text:p></office:text>"#,
+        )]);
+        let odt_txt = extract_office_zip_bytes(&odt, "odt").unwrap();
+        assert!(odt_txt.contains("ODT test café"));
+
+        let pptx = build_zip(&[
+            ("ppt/slides/slide2.xml", br#"<a:p><a:r><a:t>Conclusion</a:t></a:r></a:p>"#),
+            ("ppt/slides/slide1.xml", br#"<a:p><a:r><a:t>Intro Slide</a:t></a:r></a:p>"#),
+        ]);
+        let pptx_txt = extract_office_zip_bytes(&pptx, "pptx").unwrap();
+        assert!(pptx_txt.find("Slide 1").unwrap() < pptx_txt.find("Slide 2").unwrap());
+        assert!(pptx_txt.contains("Intro Slide"));
+        assert!(pptx_txt.contains("Conclusion"));
+
+        let xlsx = build_zip(&[
+            (
+                "xl/sharedStrings.xml",
+                br#"<sst><si><t>Produit</t></si><si><t>Prix</t></si></sst>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                br#"<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row><c r="A2" t="inlineStr"><is><t>Cluser Pro</t></is></c><c r="B2"><v>0</v></c></row></sheetData></worksheet>"#,
+            ),
+        ]);
+        let xlsx_txt = extract_office_zip_bytes(&xlsx, "xlsx").unwrap();
+        assert!(xlsx_txt.contains("Produit | Prix"));
+        assert!(xlsx_txt.contains("Cluser Pro | 0"));
     }
 
     #[cfg(target_os = "windows")]
