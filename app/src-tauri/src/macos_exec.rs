@@ -2852,29 +2852,10 @@ if ($h -eq [IntPtr]::Zero) { $h = [CW]::GetForegroundWindow() }
 
     #[cfg(target_os = "windows")]
     fn close_app(&mut self, app_name: &str) -> Result<String, String> {
-        let exe = match app_name.trim().to_lowercase().as_str() {
-            "spotify" => "Spotify.exe",
-            "music" | "apple music" | "apple musique" | "musique" => "AppleMusic.exe",
-            "discord" => "Discord.exe",
-            "chrome" | "google chrome" => "chrome.exe",
-            "edge" | "microsoft edge" => "msedge.exe",
-            "word" | "microsoft word" => "WINWORD.EXE",
-            "notepad" | "bloc-notes" => "Notepad.exe",
-            "calculator" | "calculatrice" | "calc" => "CalculatorApp.exe",
-            other if other.ends_with(".exe") => app_name.trim(),
-            _ => {
-                let cleaned = app_name.trim();
-                self.show_cursor(420.0, 220.0, &format!("Fermeture · {cleaned}"), None);
-                let _ = silent_windows_command("taskkill")
-                    .args(["/IM", &format!("{cleaned}.exe")])
-                    .output();
-                return Ok(format!("Fermeture demandée pour '{cleaned}'."));
-            }
-        };
-
+        let exe = resolve_windows_close_exe(app_name)?;
         self.show_cursor(420.0, 220.0, &format!("Fermeture · {exe}"), None);
         let output = silent_windows_command("taskkill")
-            .args(["/IM", exe])
+            .args(["/IM", &exe])
             .output()
             .map_err(|e| format!("Impossible de fermer {exe} : {e}"))?;
 
@@ -5715,6 +5696,97 @@ mod win32_3d {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn resolve_windows_close_exe(app_name: &str) -> Result<String, String> {
+    let trimmed = app_name.trim();
+    if trimmed.is_empty() {
+        return Err("Paramètre manquant : nom d'application vide.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PROTECTED: &[&str] = &[
+        "cluser",
+        "cluser.exe",
+        "noname-mcp-server",
+        "noname-mcp-server.exe",
+        "explorer",
+        "explorer.exe",
+        "dwm",
+        "dwm.exe",
+        "csrss",
+        "csrss.exe",
+        "winlogon",
+        "winlogon.exe",
+        "lsass",
+        "lsass.exe",
+        "services",
+        "services.exe",
+        "smss",
+        "smss.exe",
+        "svchost",
+        "svchost.exe",
+        "system",
+        "wininit",
+        "wininit.exe",
+    ];
+    if PROTECTED.contains(&lower.as_str()) {
+        return Err(format!(
+            "Sécurité : fermeture refusée pour le processus protégé '{trimmed}'."
+        ));
+    }
+
+    let mapped = match lower.as_str() {
+        "spotify" => Some("Spotify.exe"),
+        "music" | "apple music" | "apple musique" | "musique" => Some("AppleMusic.exe"),
+        "discord" => Some("Discord.exe"),
+        "chrome" | "google chrome" => Some("chrome.exe"),
+        "edge" | "microsoft edge" => Some("msedge.exe"),
+        "firefox" | "mozilla firefox" => Some("firefox.exe"),
+        "brave" => Some("brave.exe"),
+        "word" | "microsoft word" => Some("WINWORD.EXE"),
+        "excel" | "microsoft excel" => Some("EXCEL.EXE"),
+        "powerpoint" | "microsoft powerpoint" => Some("POWERPNT.EXE"),
+        "outlook" | "microsoft outlook" => Some("OUTLOOK.EXE"),
+        "notepad" | "bloc-notes" => Some("Notepad.exe"),
+        "calculator" | "calculatrice" | "calc" => Some("CalculatorApp.exe"),
+        "vscode" | "vs code" | "visual studio code" | "code" => Some("Code.exe"),
+        "paint" | "mspaint" => Some("mspaint.exe"),
+        "terminal" | "windows terminal" => Some("WindowsTerminal.exe"),
+        "vlc" => Some("vlc.exe"),
+        "obs" | "obs studio" => Some("obs64.exe"),
+        "blender" => Some("blender.exe"),
+        "fl studio" => Some("FL64.exe"),
+        "photoshop" | "adobe photoshop" => Some("Photoshop.exe"),
+        "slack" => Some("slack.exe"),
+        "notion" => Some("Notion.exe"),
+        "obsidian" => Some("Obsidian.exe"),
+        "figma" => Some("Figma.exe"),
+        _ => None,
+    };
+    if let Some(exe) = mapped {
+        return Ok(exe.to_string());
+    }
+
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(format!(
+            "Nom de processus Windows invalide : '{trimmed}'."
+        ));
+    }
+    let candidate = if lower.ends_with(".exe") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.exe")
+    };
+    if PROTECTED.contains(&candidate.to_ascii_lowercase().as_str()) {
+        return Err(format!(
+            "Sécurité : fermeture refusée pour le processus protégé '{candidate}'."
+        ));
+    }
+    Ok(candidate)
+}
+
 #[cfg(test)]
 mod common_tests {
     use super::{
@@ -5973,6 +6045,26 @@ mod common_tests {
         };
         let r = super::monitor_to_screen_rect(&m);
         assert_eq!((r.x, r.y, r.w, r.h), (0.0, 0.0, 1920.0, 1080.0));
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    #[test]
+    fn windows_close_app_resolver_maps_office_apps_and_blocks_system_processes() {
+        assert_eq!(super::resolve_windows_close_exe("Excel").unwrap(), "EXCEL.EXE");
+        assert_eq!(super::resolve_windows_close_exe("Microsoft PowerPoint").unwrap(), "POWERPNT.EXE");
+        assert_eq!(super::resolve_windows_close_exe("VS Code").unwrap(), "Code.exe");
+        assert_eq!(super::resolve_windows_close_exe("firefox").unwrap(), "firefox.exe");
+        assert_eq!(super::resolve_windows_close_exe("FL Studio").unwrap(), "FL64.exe");
+        assert_eq!(super::resolve_windows_close_exe("CustomApp").unwrap(), "CustomApp.exe");
+
+        assert!(super::resolve_windows_close_exe("Cluser").is_err());
+        assert!(super::resolve_windows_close_exe("cluser.exe").is_err());
+        assert!(super::resolve_windows_close_exe("noname-mcp-server.exe").is_err());
+        assert!(super::resolve_windows_close_exe("explorer.exe").is_err());
+        assert!(super::resolve_windows_close_exe("dwm").is_err());
+        assert!(super::resolve_windows_close_exe("lsass").is_err());
+        assert!(super::resolve_windows_close_exe("notepad && calc").is_err());
+        assert!(super::resolve_windows_close_exe("   ").is_err());
     }
 }
 
