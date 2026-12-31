@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate-protocol:
     name: Validate protocol JSON files
@@ -29,9 +33,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Check & Test workspace
         run: |
-          cargo fmt --all -- --check || true
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
   app-tauri:
@@ -46,7 +52,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
       - name: Build frontend
         working-directory: app
         run: |
