@@ -34,9 +34,11 @@ Traditional Computer Use agents stream full-screen screenshots to cloud vision m
 ### Built for Trust, Control & Speed
 - **120 fps Minimum-Jerk Human Cursor & Dock / Taskbar Launch**: Smooth human-like cursor motion with expressive click sparks, dynamic speed (`0.5x` / `1x` / `2x`), automatic **Dock (macOS)** & **Taskbar (Windows 11)** click-to-launch (plus universal Start Menu launcher), automatic physical cursor restoration, and a floating **Pause / Stop HUD**.
 - **Live Voice Dictation & Global Hotkeys**: Built-in speech-to-text dictation (Gemini / OpenAI Whisper / Apple Speech) plus global shortcuts from any app — **`Ctrl+Shift+Space` / `⌘⇧Space`** (summon Cluser), **`Ctrl+Alt+Space` / `⌥⇧Space`** (summon + voice dictation), and **`Ctrl+Alt+Esc`** (fail-closed emergency stop < 50 ms).
+- **0-Token Macro Replay & Command Palette (`Ctrl+K` / `⌘K`)**: Save any completed multi-step task via **`⚡ Macro`** for deterministic local replay with zero LLM calls, manage/run/delete macros in **Settings**, pin 1-click routines, and export sessions natively to `Downloads` as Markdown (`.md`) or JSON.
+- **Pure-Rust Sandboxed File & Office Readers (`read_file`)**: Read `TXT`, `MD`, `CSV`, `PDF` (`ASCII85 + FlateDecode`), **`DOCX`**, **`ODT`**, **`XLSX`**, and **`PPTX`** in pure Rust (zero PowerShell, zip-bomb capped) with strict `\\?\` sandbox prefix normalization and secret redaction.
 - **Native Desktop Vision & Creative Apps (`inspect_screen`)**: DPI-aware bounded window/monitor vision + cross-window drag-and-drop for opaque canvas apps (**FL Studio, Ableton, Blender, Photoshop**) and **real OS image clipboard (`copy_image`)** with automatic WebP/JPEG/BMP → PNG conversion on Windows.
 - **In-App GitHub Releases Updater**: Automatic release checks on startup and 1-click verified installer download & launch directly inside **Settings**.
-- **Fail-Closed Security by Design**: Supervised approval modal (*Allow Once / Session / Deny*), hard-coded Rust + DOM blocks on password/credit-card/2FA fields and payment/delete buttons, and automatic return to your main desktop on emergency stop.
+- **Fail-Closed Security by Design**: OS Keychain / **Windows DPAPI** encrypted API keys, **CSWSH WebSocket `Origin` guard** (HTTP 403 on web origins for ports `47890`/`47891`), **Prompt-Injection Shield** (`<UNTRUSTED_CONTENT>`), Supervised approval modal (*Allow Once / Session / Deny*), hard-coded Rust + DOM blocks on password/credit-card/2FA fields and payment/delete buttons, and automatic return to your main desktop on emergency stop.
 - **Works With Any Model or Coding Agent**: Native **MCP stdio server** for Claude Code, Cursor, Codex CLI, Gemini CLI, and Antigravity — plus a built-in desktop chat with rich Markdown, collapsible execution debrief, **100% free local Ollama (`qwen2.5:7b`)**, Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral, and OpenRouter.
 - **Dedicated AI Virtual Desktops**: Create and manage isolated Windows virtual desktops and macOS Spaces (`manage_desktop`).
 - **Interactive 3D & WebGL Navigation**: Automatically detects Three.js / Spline / Sketchfab / Matterport / Google Earth `<canvas>` scenes, orbits & pans via smooth native `drag_mouse`, walks via hardware `hold_key` (`WASD` / Arrows), zooms with canvas `WheelEvent`, and uses on-demand bounded (`≤ 640 px`) canvas inspection with automatic frame pruning.
@@ -129,12 +131,17 @@ When invoked from the terminal, the MCP server automatically wakes Cluser in lig
 
 ## Enable the 5 ms Browser Bridge Extension (10 Seconds)
 
-Works with **Google Chrome, Comet, Edge, Brave, and Arc** (macOS & Windows):
+Works with **Google Chrome, Comet, Edge, Brave, Arc, and Firefox (109+)** (macOS & Windows):
 
-1. Open **Extensions** (or **AI Desktop**) inside Cluser and click **Select folder** on the *Browser Bridge* card.
-2. Open `chrome://extensions` (or `edge://extensions` / `comet://extensions`) and enable **Developer mode** (top right).
-3. **Drag and drop** the `browser-bridge` folder onto the Extensions page (or click *Load unpacked*).
-4. The status indicator turns green (**`Connected · DOM 5 ms`**) — Cluser now reads web pages directly in ~5–30 ms with zero screenshots.
+- **Chromium (Chrome / Edge / Brave / Comet / Arc)**:
+  1. Open **Extensions** (or **AI Desktop**) inside Cluser and click **Select folder** on the *Browser Bridge* card.
+  2. Open `chrome://extensions` (or `edge://extensions` / `comet://extensions`) and enable **Developer mode** (top right).
+  3. **Drag and drop** the `browser-bridge` folder onto the Extensions page (or click *Load unpacked*).
+- **Firefox (109+)**:
+  1. Open `about:debugging#/runtime/this-firefox` and click **Load Temporary Add-on…**.
+  2. Select `extensions/browser-bridge-firefox/manifest.json`.
+
+The status indicator turns green (**`ON` / `Connected · DOM 5 ms`**) — Cluser now reads web pages directly in ~5–30 ms with zero screenshots.
 
 ---
 
