@@ -731,7 +731,26 @@ function loadConversations(): ConversationThread[] {
 }
 
 function saveConversations(): void {
-  localStorage.setItem("noname_conversations_v1", JSON.stringify(conversations.slice(0, 40)));
+  try {
+    localStorage.setItem("noname_conversations_v1", JSON.stringify(conversations.slice(0, 40)));
+  } catch {
+    try {
+      const compact = conversations.slice(0, 15).map((conv, idx) =>
+        idx === 0
+          ? conv
+          : {
+              ...conv,
+              messages: conv.messages.map((m) => ({
+                ...m,
+                replaySteps: undefined,
+              })),
+            }
+      );
+      localStorage.setItem("noname_conversations_v1", JSON.stringify(compact));
+    } catch {
+      // ignore storage quota failure so UI flow never breaks
+    }
+  }
 }
 
 let conversations: ConversationThread[] = loadConversations();
@@ -6626,5 +6645,11 @@ async function bootstrap(): Promise<void> {
   startRoutineScheduler();
   safeRender();
 }
+
+window.addEventListener("beforeunload", () => {
+  if (messages.length > 0) {
+    syncActiveConversation();
+  }
+});
 
 bootstrap();
