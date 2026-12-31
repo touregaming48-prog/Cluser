@@ -2207,6 +2207,7 @@ async function exportSettingsAsJson(): Promise<void> {
       visualTheme,
       policies,
       templates: promptTemplates,
+      macros: savedMacros,
     },
     null,
     2
@@ -3419,13 +3420,23 @@ function renderCliPage(): string {
           <div class="toggle-title">Sidecar MCP (<code>noname-mcp-server</code>)</div>
           <div class="toggle-desc" style="word-break:break-all;">${
             mcpBinaryInfo.found
-              ? `Détecté (${escapeHtml(mcpBinaryInfo.source)}) : ${escapeHtml(mcpBinaryInfo.path)}`
-              : "Non détecté localement — utilise l'installateur Release ou cargo build --release -p noname-mcp-server."
+              ? L(
+                  `Détecté (${escapeHtml(mcpBinaryInfo.source)}) : ${escapeHtml(mcpBinaryInfo.path)}`,
+                  `Detected (${escapeHtml(mcpBinaryInfo.source)}): ${escapeHtml(mcpBinaryInfo.path)}`
+                )
+              : L(
+                  "Non détecté localement — utilise l'installateur Release ou cargo build --release -p noname-mcp-server.",
+                  "Not detected locally — use the Release installer or run cargo build --release -p noname-mcp-server."
+                )
           }</div>
         </div>
         <div class="actions-bar">
-          <span class="${mcpBinaryInfo.found ? "badge-ok" : "nav-badge"}">${mcpBinaryInfo.found ? "Prêt" : "Absent"}</span>
-          <button id="btn-run-doctor" class="btn" ${doctorRunning ? "disabled" : ""}>${doctorRunning ? "Test..." : "Diagnostic --doctor"}</button>
+          <span class="${mcpBinaryInfo.found ? "badge-ok" : "nav-badge"}">${
+            mcpBinaryInfo.found ? L("Prêt", "Ready") : L("Absent", "Missing")
+          }</span>
+          <button id="btn-run-doctor" class="btn" ${doctorRunning ? "disabled" : ""}>${
+            doctorRunning ? L("Test...", "Testing...") : L("Diagnostic --doctor", "Run --doctor")
+          }</button>
         </div>
       </div>
       ${
@@ -3695,6 +3706,29 @@ function renderSettingsGeneralTab(): string {
           />
           <button id="btn-add-routine" class="btn btn-primary" type="button">${L("+ Ajouter", "+ Add")}</button>
         </div>
+      </div>
+      <div class="api-row">
+        <div class="api-row-head" style="margin-bottom: 6px;">
+          <div>
+            <div class="toggle-title">${L("Macros 0-token enregistrées ⚡", "Saved 0-Token Macros ⚡")} (${savedMacros.length})</div>
+            <div class="toggle-desc">${L("Clique sur « ⚡ Macro » sous une réponse avec actions pour rejouer la séquence sans aucun appel LLM (aussi accessible via Ctrl+K / ⌘K).", "Click '⚡ Macro' under any reply with actions to replay the exact steps with zero LLM calls (also available via Ctrl+K / ⌘K).")}</div>
+          </div>
+        </div>
+        ${
+          savedMacros.length === 0
+            ? `<div class="toggle-desc">${L("Aucune macro enregistrée pour le moment.", "No saved macros yet.")}</div>`
+            : `<div class="suggestions" style="justify-content: flex-start; margin-top: 2px; max-width: 100%;">
+                ${savedMacros
+                  .map(
+                    (m) => `
+                    <span class="template-chip-wrap">
+                      <button class="suggestion-chip" data-run-macro="${escapeHtml(m.id)}" title="${escapeHtml(m.steps.map((s) => s.tool).join(" → "))}">⚡ ${escapeHtml(m.title)} · ${m.steps.length} · 0 tok</button>
+                      <button class="tpl-del-btn" data-del-macro="${escapeHtml(m.id)}" title="${L("Supprimer", "Delete")}">×</button>
+                    </span>`
+                  )
+                  .join("")}
+              </div>`
+        }
       </div>
     </section>
 
@@ -4137,10 +4171,13 @@ function renderExtCreateModal(): string {
     <div class="modal-backdrop" id="ext-create-backdrop">
       <div class="modal-sheet ext-modal-sheet">
         <div class="modal-head" style="justify-content: space-between;">
-          <div class="modal-title">Nouvelle compatibilité (.md)</div>
-          <button id="btn-close-ext-create" class="text-btn">Fermer</button>
+          <div class="modal-title">${L("Nouvelle compatibilité (.md)", "New app compatibility (.md)")}</div>
+          <button id="btn-close-ext-create" class="text-btn">${L("Fermer", "Close")}</button>
         </div>
-        <p class="modal-sub">Sauvegardée dans <code>~/.nonameproject/skills/</code> (~1 Ko · 0 token hors déclenchement).</p>
+        <p class="modal-sub">${L(
+          "Sauvegardée dans <code>~/.nonameproject/skills/</code> (~1 Ko · 0 token hors déclenchement).",
+          "Saved to <code>~/.nonameproject/skills/</code> (~1 KB · 0 tokens when inactive)."
+        )}</p>
         <div class="ext-form" style="padding: 0;">
           <div class="ext-form-grid">
             <label class="ext-field">
@@ -5638,6 +5675,7 @@ function bindEvents(): void {
         visualTheme?: VisualThemeConfig;
         policies?: Record<PermissionScope, ScopePolicy>;
         templates?: PromptTemplate[];
+        macros?: SavedMacro[];
       };
       if (parsed.locale === "fr" || parsed.locale === "en" || parsed.locale === "zh") {
         locale = parsed.locale;
@@ -5657,6 +5695,20 @@ function bindEvents(): void {
       if (Array.isArray(parsed.templates) && parsed.templates.length > 0) {
         promptTemplates = parsed.templates;
         saveTemplates();
+      }
+      if (Array.isArray(parsed.macros)) {
+        const validMacros = parsed.macros.filter(
+          (m): m is SavedMacro =>
+            Boolean(m) &&
+            typeof m.id === "string" &&
+            typeof m.title === "string" &&
+            Array.isArray(m.steps) &&
+            m.steps.length > 0
+        );
+        if (validMacros.length > 0) {
+          savedMacros = validMacros.slice(0, 30);
+          saveMacrosStore();
+        }
       }
       showToast(L("Réglages importés avec succès.", "Settings imported successfully."));
       render();
@@ -5915,6 +5967,16 @@ function bindEvents(): void {
           break;
         }
       }
+      if (
+        savedMacros.some(
+          (m) =>
+            m.title === label &&
+            JSON.stringify(m.steps) === JSON.stringify(msg.replaySteps)
+        )
+      ) {
+        showToast(L("Cette macro est déjà enregistrée.", "This macro is already saved."));
+        return;
+      }
       savedMacros = [
         { id: `m-${Date.now()}`, title: label, steps: msg.replaySteps, createdAt: Date.now() },
         ...savedMacros,
@@ -6099,6 +6161,25 @@ function bindEvents(): void {
       activeTab = "prompt";
       render();
       submitPrompt(promptText);
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-run-macro]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.runMacro;
+      const macro = savedMacros.find((m) => m.id === id);
+      if (macro) void runSavedMacro(macro);
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-del-macro]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.delMacro;
+      savedMacros = savedMacros.filter((m) => m.id !== id);
+      saveMacrosStore();
+      showToast(L("Macro supprimée.", "Macro deleted."));
+      render();
     });
   });
 
