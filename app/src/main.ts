@@ -3017,15 +3017,15 @@ function renderActivityPage(): string {
 
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="card-header">
-        <span class="card-title">Logs techniques (Debug)</span>
+        <span class="card-title">${L("Logs techniques (Debug)", "Technical Logs (Debug)")}</span>
         <div class="actions-bar">
-          ${debugLogs.length > 0 ? `<button id="btn-copy-debug" class="text-btn">${copiedKey === "debug" ? "Copié !" : "Copier logs"}</button>` : ""}
+          ${debugLogs.length > 0 ? `<button id="btn-copy-debug" class="text-btn">${copiedKey === "debug" ? L("Copié !", "Copied!") : L("Copier logs", "Copy logs")}</button>` : ""}
           ${debugLogs.length > 0 ? `<button id="btn-clear-debug" class="text-btn">${dict.activity.clear}</button>` : ""}
         </div>
       </div>
       ${
         debugLogs.length === 0
-          ? `<div class="empty-state" style="padding: 18px;"><p class="empty-sub">Les appels API, temps en ms, arguments d'outils et erreurs apparaîtront ici en direct.</p></div>`
+          ? `<div class="empty-state" style="padding: 18px;"><p class="empty-sub">${L("Les appels API, temps en ms, arguments d'outils et erreurs apparaîtront ici en direct.", "API calls, timings (ms), tool arguments, and errors will stream here live.")}</p></div>`
           : `<div class="debug-console">
               ${debugLogs
                 .map(
@@ -3090,8 +3090,8 @@ function renderDesktopPage(): string {
       <div class="card-header">
         <span class="card-title">${dict.desktop.sessionTitle}</span>
         <div class="actions-bar">
-          <button id="btn-desktop-switch" class="btn">Basculer</button>
-          <button id="btn-desktop-list" class="btn">Lister</button>
+          <button id="btn-desktop-switch" class="btn">${L("Basculer", "Switch")}</button>
+          <button id="btn-desktop-list" class="btn">${L("Lister", "List")}</button>
           <button id="btn-toggle-desktop-session" class="btn ${desktopSessionOpen ? "" : "btn-primary"}">
             <span>${desktopSessionOpen ? dict.desktop.closeDesktop : dict.desktop.createDesktop}</span>
           </button>
@@ -3108,12 +3108,12 @@ function renderDesktopPage(): string {
 
     <section class="surface-card" style="flex: 0 0 auto; min-height: 0;">
       <div class="card-header">
-        <span class="card-title">Fenêtres détectées (${openWindows.length})</span>
-        <button id="btn-refresh-windows" class="text-btn">Rafraîchir</button>
+        <span class="card-title">${L("Fenêtres détectées", "Detected windows")} (${openWindows.length})</span>
+        <button id="btn-refresh-windows" class="text-btn">${L("Rafraîchir", "Refresh")}</button>
       </div>
       ${
         openWindows.length === 0
-          ? `<div class="toggle-row"><div class="toggle-desc" style="margin-top:0;">Clique sur Rafraîchir pour lister les fenêtres ouvertes sur ton bureau.</div></div>`
+          ? `<div class="toggle-row"><div class="toggle-desc" style="margin-top:0;">${L("Clique sur Rafraîchir pour lister les fenêtres ouvertes sur ton bureau.", "Click Refresh to list open windows on your desktop.")}</div></div>`
           : `<div class="windows-list">
               ${openWindows
                 .map(
@@ -3123,7 +3123,7 @@ function renderDesktopPage(): string {
                     <div class="toggle-title" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(w.title || w.id)}</div>
                     <div class="toggle-desc">${w.width}×${w.height} px · ${escapeHtml(w.id)}</div>
                   </div>
-                  <span class="${w.is_foreground ? "badge-ok" : "nav-badge"}">${w.is_foreground ? "Active" : "Ouverte"}</span>
+                  <span class="${w.is_foreground ? "badge-ok" : "nav-badge"}">${w.is_foreground ? L("Active", "Active") : L("Ouverte", "Open")}</span>
                 </div>`
                 )
                 .join("")}
@@ -3158,16 +3158,18 @@ function renderDesktopPage(): string {
       </div>
       <div class="toggle-row">
         <div style="min-width: 0;">
-          <div class="toggle-title">Extension Navigateur (Comet / Chrome / Edge · DOM 5 ms)</div>
+          <div class="toggle-title">${L("Extension Navigateur (Comet / Chrome / Edge · DOM 5 ms)", "Browser Extension (Comet / Chrome / Edge · 5 ms DOM)")}</div>
           <div class="toggle-desc">
-            1) Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong>.
-            2) Clique <strong>Ouvrir le dossier</strong> ci-contre puis glisse-dépose le dossier <code>browser-bridge</code> dans la page !
+            ${L(
+              `1) Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong>. 2) Clique <strong>Ouvrir le dossier</strong> ci-contre puis glisse-dépose le dossier <code>browser-bridge</code> dans la page !`,
+              `1) Open <code>chrome://extensions</code> (or <code>comet://extensions</code>) and enable <strong>Developer mode</strong>. 2) Click <strong>Open folder</strong> then drag and drop the <code>browser-bridge</code> folder onto the page!`
+            )}
           </div>
         </div>
         <div class="actions-bar" style="flex-shrink: 0;">
-          <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${runtimeInfo.browser_connected ? "Connectée · DOM 5 ms" : "Non connectée"}</span>
-          <button id="btn-open-ext-folder" class="btn">Ouvrir le dossier</button>
-          <button id="btn-copy-ext-path" class="btn">${copiedKey === "ext-path" ? "Copié !" : "Copier chemin"}</button>
+          <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${runtimeInfo.browser_connected ? L("Connectée · DOM 5 ms", "Connected · 5 ms DOM") : L("Non connectée", "Offline")}</span>
+          <button id="btn-open-ext-folder" class="btn">${L("Ouvrir le dossier", "Open folder")}</button>
+          <button id="btn-copy-ext-path" class="btn">${copiedKey === "ext-path" ? L("Copié !", "Copied!") : L("Copier chemin", "Copy path")}</button>
         </div>
       </div>
     </section>
@@ -3963,8 +3965,8 @@ function renderExtensionTile(ext: AppExtension): string {
       <div class="ext-tile-body">
         <div class="ext-tile-title-row">
           <span class="ext-tile-name">${escapeHtml(ext.name)}</span>
-          ${installed ? `<span class="ext-active-dot" title="Installée"></span>` : ""}
-          ${ext.source === "user" ? `<span class="ext-mini-tag">Perso</span>` : ""}
+          ${installed ? `<span class="ext-active-dot" title="${L("Installée", "Installed")}"></span>` : ""}
+          ${ext.source === "user" ? `<span class="ext-mini-tag">${L("Perso", "Custom")}</span>` : ""}
         </div>
         <div class="ext-tile-desc">${escapeHtml(ext.description)}</div>
       </div>
@@ -3973,14 +3975,14 @@ function renderExtensionTile(ext: AppExtension): string {
           ? `<button
               class="ext-tile-action active"
               data-open-ext-detail="${escapeHtml(ext.id)}"
-              title="Gérer ou désinstaller"
+              title="${L("Gérer ou désinstaller", "Manage or uninstall")}"
             >
               ${ICONS.dots}
             </button>`
           : `<button
               class="ext-tile-action"
               data-install-ext="${escapeHtml(ext.id)}"
-              title="Installer dans Cluser"
+              title="${L("Installer dans Cluser", "Install in Cluser")}"
             >
               ${ICONS.plus}
             </button>`
@@ -4033,14 +4035,14 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
             <span class="ext-tile-name">Browser Bridge</span>
             ${
               runtimeInfo.browser_connected
-                ? `<span class="ext-active-dot" title="Connectée · DOM 5 ms"></span>`
-                : `<span class="ext-mini-tag">Navigateur</span>`
+                ? `<span class="ext-active-dot" title="${L("Connectée · DOM 5 ms", "Connected · 5 ms DOM")}"></span>`
+                : `<span class="ext-mini-tag">${L("Navigateur", "Browser")}</span>`
             }
           </div>
           <div class="ext-tile-desc">${
             runtimeInfo.browser_connected
-              ? "Connectée · Lecture DOM 5 ms (Chrome / Comet / Edge)"
-              : "Lecture DOM instantanée dans Chrome, Comet, Edge & Brave"
+              ? L("Connectée · Lecture DOM 5 ms (Chrome / Comet / Edge)", "Connected · 5 ms DOM reading (Chrome / Comet / Edge)")
+              : L("Lecture DOM instantanée dans Chrome, Comet, Edge & Brave", "Instant DOM reading in Chrome, Comet, Edge & Brave")
           }</div>
         </div>
         ${
@@ -4048,14 +4050,14 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
             ? `<button
                 class="ext-tile-action active"
                 data-open-ext-detail="browser-bridge"
-                title="Options Browser Bridge"
+                title="${L("Options Browser Bridge", "Browser Bridge options")}"
               >
                 ${ICONS.dots}
               </button>`
             : `<button
                 data-open-ext-folder
                 class="ext-tile-action"
-                title="Installer : ouvrir le dossier browser-bridge"
+                title="${L("Installer : ouvrir le dossier browser-bridge", "Install: open browser-bridge folder")}"
               >
                 ${ICONS.plus}
               </button>`
@@ -4074,7 +4076,7 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
       <div class="ext-store-topbar">
         <div class="header-left-group">
           ${standalone ? renderCollapsedSidebarBtn() : ""}
-          <h1 class="ext-store-title">${standalone ? "Extensions" : "Catalogue d'extensions"}</h1>
+          <h1 class="ext-store-title">${standalone ? L("Extensions", "Extensions") : L("Catalogue d'extensions", "Extension Catalog")}</h1>
         </div>
         <div class="ext-store-controls">
           <div class="ext-search-box">
@@ -4084,12 +4086,12 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
               class="ext-search-input"
               type="search"
               value="${escapeHtml(extSearchQuery)}"
-              placeholder="Rechercher une extension..."
+              placeholder="${escapeHtml(L("Rechercher une extension...", "Search extensions..."))}"
             />
           </div>
           <button id="btn-open-ext-create" class="btn btn-primary ext-add-pill">
             ${ICONS.plus}
-            <span>Créer</span>
+            <span>${L("Créer", "Create")}</span>
           </button>
         </div>
       </div>
@@ -4145,10 +4147,10 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
         !showInstalledSection && !showAvailableSection
           ? `
             <div class="ext-empty-state">
-              <div class="toggle-title">Aucune extension trouvée${q ? ` pour « ${escapeHtml(extSearchQuery)} »` : ""}</div>
-              <div class="toggle-desc">Tu peux créer une compatibilité légère (.md) en 10 secondes — 0 token tant qu'elle n'est pas utilisée.</div>
+              <div class="toggle-title">${L("Aucune extension trouvée", "No extensions found")}${q ? L(` pour « ${escapeHtml(extSearchQuery)} »`, ` for "${escapeHtml(extSearchQuery)}"`) : ""}</div>
+              <div class="toggle-desc">${L("Tu peux créer une compatibilité légère (.md) en 10 secondes — 0 token tant qu'elle n'est pas utilisée.", "You can create a lightweight compatibility file (.md) in 10 seconds — 0 tokens when inactive.")}</div>
               <button id="btn-empty-create-ext" class="btn btn-primary" style="margin-top: 10px;">
-                + Créer « ${escapeHtml(extSearchQuery.trim() || "une extension")} »
+                ${L(`+ Créer « ${escapeHtml(extSearchQuery.trim() || "une extension")} »`, `+ Create "${escapeHtml(extSearchQuery.trim() || "an extension")}"`)}
               </button>
             </div>
           `
@@ -4182,50 +4184,50 @@ function renderExtCreateModal(): string {
         <div class="ext-form" style="padding: 0;">
           <div class="ext-form-grid">
             <label class="ext-field">
-              <span>Application</span>
+              <span>${L("Application", "Application")}</span>
               <input
                 id="ext-new-name"
                 class="field-input"
                 type="text"
                 value="${escapeHtml(extDraftName)}"
-                placeholder="ex: Linear, Slack, Blender..."
+                placeholder="${escapeHtml(L("ex: Linear, Slack, Blender...", "e.g. Linear, Slack, Blender..."))}"
               />
             </label>
             <label class="ext-field">
-              <span>Catégorie</span>
+              <span>${L("Catégorie", "Category")}</span>
               <input
                 id="ext-new-category"
                 class="field-input"
                 type="text"
                 value="${escapeHtml(extDraftCategory)}"
-                placeholder="Productivité, Design, Chat..."
+                placeholder="${escapeHtml(L("Productivité, Design, Chat...", "Productivity, Design, Chat..."))}"
               />
             </label>
           </div>
           <label class="ext-field">
-            <span>Mots-clés déclencheurs (séparés par des virgules)</span>
+            <span>${L("Mots-clés déclencheurs (séparés par des virgules)", "Trigger keywords (comma-separated)")}</span>
             <input
               id="ext-new-keywords"
               class="field-input"
               type="text"
               value="${escapeHtml(extDraftKeywords)}"
-              placeholder="ex: linear, ticket, sprint, issue"
+              placeholder="${escapeHtml(L("ex: linear, ticket, sprint, issue", "e.g. linear, ticket, sprint, issue"))}"
             />
           </label>
           <label class="ext-field">
-            <span>Instructions &amp; raccourcis IA (2–5 lignes)</span>
+            <span>${L("Instructions &amp; raccourcis IA (2–5 lignes)", "AI instructions &amp; shortcuts (2–5 lines)")}</span>
             <textarea
               id="ext-new-instructions"
               class="ext-textarea"
               rows="4"
-              placeholder="Ex: 1) launch_app(&quot;Linear&quot;). 2) Utilise Cmd+K pour naviguer ou C pour créer un ticket."
+              placeholder="${escapeHtml(L("Ex: 1) launch_app(\"Linear\"). 2) Utilise Cmd+K pour naviguer ou C pour créer un ticket.", "e.g. 1) launch_app(\"Linear\"). 2) Use Ctrl+K to navigate or C to create an issue."))}"
             >${escapeHtml(extDraftInstructions)}</textarea>
           </label>
         </div>
         <div class="modal-actions">
-          <button id="btn-cancel-ext-create" class="btn">Annuler</button>
+          <button id="btn-cancel-ext-create" class="btn">${L("Annuler", "Cancel")}</button>
           <button id="btn-create-ext" class="btn btn-primary" ${extCreating ? "disabled" : ""}>
-            ${extCreating ? "Création..." : "Ajouter l'extension"}
+            ${extCreating ? L("Création...", "Creating...") : L("Ajouter l'extension", "Add extension")}
           </button>
         </div>
       </div>
@@ -4245,32 +4247,32 @@ function renderExtDetailModal(): string {
             <div class="ext-tile-icon" style="background: ${icon.bg}; color: ${icon.color};">${icon.svg}</div>
             <div style="flex: 1; min-width: 0;">
               <div class="modal-title">Browser Bridge</div>
-              <div class="toggle-desc" style="margin-top: 2px;">Extension Chrome / Comet / Edge / Brave · Lecture DOM en 5 ms</div>
+              <div class="toggle-desc" style="margin-top: 2px;">${L("Extension Chrome / Comet / Edge / Brave · Lecture DOM en 5 ms", "Chrome / Comet / Edge / Brave Extension · 5 ms DOM reading")}</div>
             </div>
             <span class="${runtimeInfo.browser_connected ? "badge-ok" : "nav-badge"}">${
-              runtimeInfo.browser_connected ? "Connectée" : "Non connectée"
+              runtimeInfo.browser_connected ? L("Connectée", "Connected") : L("Non connectée", "Offline")
             }</span>
           </div>
           <div class="modal-detail">
-            <div style="font-weight: 560; margin-bottom: 4px;">Installation guidée (Chrome, Comet, Edge, Brave)</div>
+            <div style="font-weight: 560; margin-bottom: 4px;">${L("Installation guidée (Chrome, Comet, Edge, Brave)", "Guided setup (Chrome, Comet, Edge, Brave)")}</div>
             <div class="guide-steps">
               <div class="guide-step">
                 <span class="guide-step-num">1</span>
-                <span>Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong> en haut à droite.</span>
+                <span>${L("Ouvre <code>chrome://extensions</code> (ou <code>comet://extensions</code>) et active <strong>Mode développeur</strong> en haut à droite.", "Open <code>chrome://extensions</code> (or <code>comet://extensions</code>) and enable <strong>Developer mode</strong> in the top right.")}</span>
               </div>
               <div class="guide-step">
                 <span class="guide-step-num">2</span>
-                <span>Clique sur <strong>Ouvrir le dossier</strong> ci-dessous puis glisse le dossier <code>browser-bridge</code> dans la page Extensions.</span>
+                <span>${L("Clique sur <strong>Ouvrir le dossier</strong> ci-dessous puis glisse le dossier <code>browser-bridge</code> dans la page Extensions.", "Click <strong>Open folder</strong> below, then drag the <code>browser-bridge</code> folder onto the Extensions page.")}</span>
               </div>
             </div>
           </div>
           <div class="modal-actions">
-            <button id="btn-close-ext-detail" class="btn">Fermer</button>
+            <button id="btn-close-ext-detail" class="btn">${L("Fermer", "Close")}</button>
             ${
               CHROME_WEB_STORE_URL
-                ? `<a class="btn btn-primary" href="${CHROME_WEB_STORE_URL}" target="_blank" rel="noreferrer">Installer (Chrome Web Store)</a>`
-                : `<button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? "Copié !" : "Copier l'adresse"}</button>
-                   <button data-open-ext-folder class="btn btn-primary">Ouvrir le dossier</button>`
+                ? `<a class="btn btn-primary" href="${CHROME_WEB_STORE_URL}" target="_blank" rel="noreferrer">${L("Installer (Chrome Web Store)", "Install (Chrome Web Store)")}</a>`
+                : `<button data-copy-chrome-ext class="btn">${copiedKey === "chrome-ext" ? L("Copié !", "Copied!") : L("Copier l'adresse", "Copy URL")}</button>
+                   <button data-open-ext-folder class="btn btn-primary">${L("Ouvrir le dossier", "Open folder")}</button>`
             }
           </div>
         </div>
@@ -4282,7 +4284,7 @@ function renderExtDetailModal(): string {
   if (!ext) return "";
   const enabled = !disabledExtensions.has(ext.id);
   const icon = getExtensionIconMeta(ext.id);
-  const sourceLabel = ext.source === "user" ? "Perso (.md)" : ext.source === "community" ? "Communauté (.md)" : "Pack intégré";
+  const sourceLabel = ext.source === "user" ? L("Perso (.md)", "Custom (.md)") : ext.source === "community" ? L("Communauté (.md)", "Community (.md)") : L("Pack intégré", "Built-in pack");
 
   return `
     <div class="modal-backdrop" id="ext-detail-backdrop">
@@ -4293,7 +4295,7 @@ function renderExtDetailModal(): string {
             <div class="modal-title">${escapeHtml(ext.name)}</div>
             <div class="toggle-desc" style="margin-top: 2px;">${escapeHtml(ext.category)} · ${sourceLabel}</div>
           </div>
-          <span class="${enabled ? "badge-ok" : "nav-badge"}">${enabled ? "Installée" : "Disponible"}</span>
+          <span class="${enabled ? "badge-ok" : "nav-badge"}">${enabled ? L("Installée", "Installed") : L("Disponible", "Available")}</span>
         </div>
         <p class="modal-sub" style="margin-top: 2px;">${escapeHtml(ext.description)}</p>
         ${
@@ -4621,7 +4623,10 @@ function renderCommandPalette(): string {
   if (!cmdPaletteOpen) return "";
   const q = cmdPaletteQuery.trim().toLowerCase();
   const filtered = getPaletteItems().filter((it) =>
-    !q || it.label.toLowerCase().includes(q) || it.group.toLowerCase().includes(q)
+    !q ||
+    it.label.toLowerCase().includes(q) ||
+    it.group.toLowerCase().includes(q) ||
+    it.hint.toLowerCase().includes(q)
   );
   const visible = filtered.slice(0, 18);
   if (cmdPaletteIndex >= visible.length) {
