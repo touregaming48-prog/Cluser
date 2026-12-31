@@ -8,9 +8,26 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use tungstenite::{accept, Message};
+use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::http::StatusCode;
+use tungstenite::{accept_hdr, Message};
 
 pub const BROWSER_BRIDGE_ADDR: &str = "127.0.0.1:47891";
+
+/// Restricts WebSocket connections on `127.0.0.1:47891` against Cross-Site WebSocket Hijacking
+/// (CSWSH): arbitrary web pages (`http://`/`https://`/`null`/`file://`) are rejected with HTTP 403,
+/// while native clients (no `Origin`) and browser extensions (`chrome-extension://`,
+/// `moz-extension://`, `safari-web-extension://`, `extension://`) are allowed.
+fn is_allowed_bridge_origin(origin: Option<&str>) -> bool {
+    let Some(raw) = origin else {
+        return true;
+    };
+    let o = raw.trim().to_ascii_lowercase();
+    o.starts_with("chrome-extension://")
+        || o.starts_with("moz-extension://")
+        || o.starts_with("safari-web-extension://")
+        || o.starts_with("extension://")
+}
 
 type PendingMap = Arc<Mutex<HashMap<String, Sender<Result<Value, String>>>>>;
 
@@ -63,7 +80,18 @@ impl BrowserBridge {
                 thread::spawn(move || {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                    let Ok(mut ws) = accept(stream) else {
+                    let Ok(mut ws) = accept_hdr(stream, |req: &Request, resp: Response| {
+                        let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+                        if is_allowed_bridge_origin(origin) {
+                            Ok(resp)
+                        } else {
+                            let mut err = ErrorResponse::new(Some(
+                                "Forbidden WebSocket origin".to_string(),
+                            ));
+                            *err.status_mut() = StatusCode::FORBIDDEN;
+                            Err(err)
+                        }
+                    }) else {
                         return;
                     };
                     let _ = ws
@@ -269,6 +297,59 @@ mod tests {
         let _ = c2.close(None);
         drop(c2);
         thread::sleep(Duration::from_millis(150));
+        assert!(!bridge.is_connected());
+    }
+
+    #[test]
+    fn bridge_origin_guard_allows_extension_and_native_blocks_web_origins() {
+        assert!(is_allowed_bridge_origin(None));
+        assert!(is_allowed_bridge_origin(Some("chrome-extension://abcdef123456")));
+        assert!(is_allowed_bridge_origin(Some("moz-extension://1234-5678")));
+        assert!(is_allowed_bridge_origin(Some("safari-web-extension://cluser-id")));
+        assert!(is_allowed_bridge_origin(Some("extension://cluser-id")));
+
+        assert!(!is_allowed_bridge_origin(Some("https://evil.com")));
+        assert!(!is_allowed_bridge_origin(Some("http://localhost:3000")));
+        assert!(!is_allowed_bridge_origin(Some("null")));
+        assert!(!is_allowed_bridge_origin(Some("file:///tmp/a.html")));
+        assert!(!is_allowed_bridge_origin(Some("")));
+    }
+
+    #[test]
+    fn web_origin_handshake_is_rejected_and_preserves_active_extension() {
+        use tungstenite::client::IntoClientRequest;
+        use tungstenite::http::HeaderValue;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let bridge = BrowserBridge::start_on_listener(listener, Arc::new(|_| {}));
+        let url = format!("ws://{addr}");
+
+        let mut ext_req = url.as_str().into_client_request().expect("ext request");
+        ext_req.headers_mut().insert(
+            "Origin",
+            HeaderValue::from_static("chrome-extension://test-ext"),
+        );
+        let (mut ext_ws, _) = connect(ext_req).expect("extension client connect");
+        thread::sleep(Duration::from_millis(80));
+        assert!(bridge.is_connected());
+
+        let mut evil_req = url.as_str().into_client_request().expect("evil request");
+        evil_req
+            .headers_mut()
+            .insert("Origin", HeaderValue::from_static("https://evil.com"));
+        let evil_res = connect(evil_req);
+        assert!(evil_res.is_err(), "web origin must be rejected with 403");
+
+        thread::sleep(Duration::from_millis(80));
+        assert!(
+            bridge.is_connected(),
+            "rejected CSWSH probe must not drop active extension"
+        );
+
+        let _ = ext_ws.close(None);
+        drop(ext_ws);
+        thread::sleep(Duration::from_millis(120));
         assert!(!bridge.is_connected());
     }
 }
