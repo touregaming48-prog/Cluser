@@ -635,6 +635,34 @@ const DEFAULT_TEMPLATES: PromptTemplate[] = [
   { id: "tpl-amz", title: "Recherche Amazon", prompt: "va sur amazon et cherche dualsense" },
 ];
 
+function localizeTemplate(tpl: PromptTemplate): { title: string; prompt: string } {
+  if (locale === "fr") return { title: tpl.title, prompt: tpl.prompt };
+  switch (tpl.id) {
+    case "tpl-wiki":
+      return {
+        title: "Wikipedia Summary",
+        prompt: "Go to Wikipedia, search Alan Turing, and summarize the article in 3 bullets",
+      };
+    case "tpl-word":
+      return {
+        title: "Word Poem",
+        prompt: "Open Microsoft Word and write a short 4-line poem about the night",
+      };
+    case "tpl-yt":
+      return {
+        title: "YouTube Tech",
+        prompt: "Go to YouTube and search for the latest tech news",
+      };
+    case "tpl-amz":
+      return {
+        title: "Amazon Search",
+        prompt: "Go to Amazon and search for a DualSense controller",
+      };
+    default:
+      return { title: tpl.title, prompt: tpl.prompt };
+  }
+}
+
 function loadTemplates(): PromptTemplate[] {
   try {
     const raw = localStorage.getItem("noname_templates_v1");
@@ -2529,16 +2557,24 @@ function renderPromptPage(): string {
           <div class="prompt-welcome">
             <div class="empty-icon">${ICONS.brand}</div>
             <div class="welcome-title">${dict.prompt.welcomeTitle}</div>
-            <p class="welcome-sub">${dict.prompt.welcomeSub}</p>
+            <p class="welcome-sub">${
+              ready
+                ? L(
+                    `${model.name} (${model.providerLabel}) est prêt — tape une commande ou utilise ${runtimeInfo.platform === "macos" ? "⌘K" : "Ctrl+K"} pour tes macros et routines.`,
+                    `${model.name} (${model.providerLabel}) is ready — type any task or press ${runtimeInfo.platform === "macos" ? "⌘K" : "Ctrl+K"} for macros & routines.`
+                  )
+                : dict.prompt.welcomeSub
+            }</p>
             <div class="suggestions">
               ${promptTemplates
-                .map(
-                  (tpl) => `
+                .map((tpl) => {
+                  const loc = localizeTemplate(tpl);
+                  return `
                   <span class="template-chip-wrap">
-                    <button class="suggestion-chip" data-suggestion="${escapeHtml(tpl.prompt)}" title="${escapeHtml(tpl.prompt)}">${escapeHtml(tpl.title)}</button>
+                    <button class="suggestion-chip" data-suggestion="${escapeHtml(loc.prompt)}" title="${escapeHtml(loc.prompt)}">${escapeHtml(loc.title)}</button>
                     <button class="tpl-del-btn" data-del-template="${tpl.id}" title="${L("Supprimer ce modèle", "Delete template")}">×</button>
-                  </span>`
-                )
+                  </span>`;
+                })
                 .join("")}
             </div>
             ${
@@ -3565,17 +3601,18 @@ function renderSettingsGeneralTab(): string {
         </div>
         <div class="suggestions" style="justify-content: flex-start; margin-top: 2px; max-width: 100%;">
           ${promptTemplates
-            .map(
-              (tpl) => `
+            .map((tpl) => {
+              const loc = localizeTemplate(tpl);
+              return `
               <span class="template-chip-wrap">
-                <button class="suggestion-chip" data-run-routine="${escapeHtml(tpl.prompt)}" title="${escapeHtml(tpl.prompt)}">▶ ${escapeHtml(tpl.title)}${
+                <button class="suggestion-chip" data-run-routine="${escapeHtml(loc.prompt)}" title="${escapeHtml(loc.prompt)}">▶ ${escapeHtml(loc.title)}${
                   tpl.intervalMin && tpl.intervalMin > 0
                     ? ` · ${tpl.intervalMin >= 1440 ? L("1×/jour", "Daily") : tpl.intervalMin >= 60 ? `${tpl.intervalMin / 60}h` : `${tpl.intervalMin}m`}`
                     : ""
                 }</button>
                 <button class="tpl-del-btn" data-del-template="${tpl.id}" title="${L("Supprimer", "Delete")}">×</button>
-              </span>`
-            )
+              </span>`;
+            })
             .join("")}
         </div>
         <div class="routine-create-grid">
@@ -4425,12 +4462,13 @@ function getPaletteItems(): PaletteItem[] {
   }
 
   for (const tpl of promptTemplates) {
+    const loc = localizeTemplate(tpl);
     items.push({
       id: `routine-${tpl.id}`,
       group: L("Routines 1-clic", "1-Click Routines"),
-      label: tpl.title,
+      label: loc.title,
       hint: "Run",
-      run: () => { activeTab = "prompt"; render(); submitPrompt(tpl.prompt); },
+      run: () => { activeTab = "prompt"; render(); submitPrompt(loc.prompt); },
     });
   }
 
