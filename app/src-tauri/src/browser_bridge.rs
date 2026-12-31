@@ -10,9 +10,19 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::http::StatusCode;
-use tungstenite::{accept_hdr, Message};
+use tungstenite::protocol::WebSocketConfig;
+use tungstenite::{accept_hdr_with_config, Message};
 
 pub const BROWSER_BRIDGE_ADDR: &str = "127.0.0.1:47891";
+const MAX_WS_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+
+fn ws_server_config() -> WebSocketConfig {
+    WebSocketConfig {
+        max_message_size: Some(MAX_WS_MESSAGE_BYTES),
+        max_frame_size: Some(MAX_WS_MESSAGE_BYTES),
+        ..WebSocketConfig::default()
+    }
+}
 
 /// Restricts WebSocket connections on `127.0.0.1:47891` against Cross-Site WebSocket Hijacking
 /// (CSWSH): arbitrary web pages (`http://`/`https://`/`null`/`file://`) are rejected with HTTP 403,
@@ -80,18 +90,22 @@ impl BrowserBridge {
                 thread::spawn(move || {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                    let Ok(mut ws) = accept_hdr(stream, |req: &Request, resp: Response| {
-                        let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
-                        if is_allowed_bridge_origin(origin) {
-                            Ok(resp)
-                        } else {
-                            let mut err = ErrorResponse::new(Some(
-                                "Forbidden WebSocket origin".to_string(),
-                            ));
-                            *err.status_mut() = StatusCode::FORBIDDEN;
-                            Err(err)
-                        }
-                    }) else {
+                    let Ok(mut ws) = accept_hdr_with_config(
+                        stream,
+                        |req: &Request, resp: Response| {
+                            let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+                            if is_allowed_bridge_origin(origin) {
+                                Ok(resp)
+                            } else {
+                                let mut err = ErrorResponse::new(Some(
+                                    "Forbidden WebSocket origin".to_string(),
+                                ));
+                                *err.status_mut() = StatusCode::FORBIDDEN;
+                                Err(err)
+                            }
+                        },
+                        Some(ws_server_config()),
+                    ) else {
                         return;
                     };
                     let _ = ws
