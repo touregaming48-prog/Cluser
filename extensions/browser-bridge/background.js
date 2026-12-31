@@ -174,6 +174,11 @@ async function handleCommand(cmd) {
     if (!tab || !tab.id) {
       throw new Error("Aucun onglet navigateur actif détecté.");
     }
+    if (!tab.url || !(tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
+      throw new Error(
+        "Onglet interne du navigateur non pris en charge (chrome://, about:, etc.) — ouvre d'abord une page web (https://...)."
+      );
+    }
 
     const resp = await sendToTab(tab.id, { action, args });
     return { req_id, ok: Boolean(resp?.ok), result: resp?.result, error: resp?.error };
@@ -332,8 +337,8 @@ setInterval(() => {
   }
 }, 5000);
 
-// Réveil automatique MV3 si le navigateur a été ouvert avant Cluser
-chrome.alarms?.create("cluser-keepalive", { periodInMinutes: 0.4 });
+// Réveil automatique MV3 si le navigateur a été ouvert avant Cluser (minimum 0.5 min sous Chrome MV3)
+chrome.alarms?.create("cluser-keepalive", { periodInMinutes: 0.5 });
 chrome.alarms?.onAlarm.addListener(() => connect());
 chrome.tabs.onActivated.addListener(() => connect());
 chrome.tabs.onUpdated.addListener((_id, info) => {
