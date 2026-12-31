@@ -1,7 +1,9 @@
 // Service Worker Manifest V3 — Cluser Browser Bridge v0.3.0 (ws://127.0.0.1:47891)
 const WS_URL = "ws://127.0.0.1:47891";
+const RECONNECT_DELAYS_MS = [1500, 2500, 5000, 10000];
 let ws = null;
 let reconnectTimer = null;
+let reconnectAttempt = 0;
 let bridgePaused = false;
 let lastActionAt = null;
 let commandsCount = 0;
@@ -26,10 +28,12 @@ chrome.storage?.local?.get(["cluser_bridge_paused"], (res) => {
 
 function scheduleReconnect() {
   if (reconnectTimer) return;
+  const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+  reconnectAttempt += 1;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connect();
-  }, 2500);
+  }, delay);
 }
 
 async function getActiveTab() {
@@ -188,14 +192,21 @@ async function handleCommand(cmd) {
 }
 
 function connect(force = false) {
-  if (force && ws) {
-    const prev = ws;
-    prev.onopen = prev.onmessage = prev.onclose = prev.onerror = null;
-    ws = null;
-    try {
-      prev.close();
-    } catch {
-      // ignore
+  if (force) {
+    reconnectAttempt = 0;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (ws) {
+      const prev = ws;
+      prev.onopen = prev.onmessage = prev.onclose = prev.onerror = null;
+      ws = null;
+      try {
+        prev.close();
+      } catch {
+        // ignore
+      }
     }
   }
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -220,6 +231,7 @@ function connect(force = false) {
       }
       return;
     }
+    reconnectAttempt = 0;
     try {
       socket.send(JSON.stringify({ type: "hello", version: "0.3.0", browser: navigator.userAgent }));
     } catch {
@@ -332,7 +344,7 @@ setInterval(() => {
     } catch {
       // ignore
     }
-  } else {
+  } else if (!reconnectTimer) {
     connect();
   }
 }, 5000);
