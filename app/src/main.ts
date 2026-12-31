@@ -5808,7 +5808,7 @@ function bindEvents(): void {
     agentState = "ready";
     render();
     try {
-      await invoke("run_cursor_demo");
+      await invoke("run_cursor_demo", { locale });
       setTimeout(() => {
         demoRunning = false;
         render();

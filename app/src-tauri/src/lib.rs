@@ -1008,8 +1008,15 @@ async fn run_mcp_doctor(app: AppHandle) -> Result<String, String> {
         );
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let out = std::process::Command::new(&info.path)
-            .arg("--doctor")
+        let mut cmd = std::process::Command::new(&info.path);
+        cmd.arg("--doctor");
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd
             .output()
             .map_err(|e| format!("Impossible d'exécuter {} --doctor : {e}", info.path))?;
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1478,27 +1485,58 @@ fn emit_cursor_click(app: AppHandle, payload: CursorClickPayload) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
+fn demo_step_labels(locale: Option<&str>) -> [&'static str; 4] {
+    match locale
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("fr") => [
+            "Lecture arbre UI · 58 tok",
+            "Clic · Champ recherche",
+            "Clic · Bouton Valider",
+            "Delta UI · Terminé (19 tok)",
+        ],
+        Some("zh") => [
+            "读取 UI 树 · 58 tok",
+            "点击 · 搜索框",
+            "点击 · 确认按钮",
+            "UI 增量 · 完成 (19 tok)",
+        ],
+        _ => [
+            "Read UI tree · 58 tok",
+            "Click · Search input",
+            "Click · Submit button",
+            "UI delta · Done (19 tok)",
+        ],
+    }
+}
+
 #[tauri::command]
-fn run_cursor_demo(app: AppHandle, state: State<SharedState>) -> Result<(), String> {
+fn run_cursor_demo(
+    app: AppHandle,
+    state: State<SharedState>,
+    locale: Option<String>,
+) -> Result<(), String> {
     state.stop_flag.store(false, Ordering::SeqCst);
     let stop_flag = Arc::clone(&state.stop_flag);
     let screen = configure_overlay_window(&app)?;
     if let Some(overlay) = app.get_webview_window("overlay") {
         overlay.show().map_err(|e| e.to_string())?;
         let _ = overlay.set_visible_on_all_workspaces(true);
-    let _ = overlay.set_always_on_top(true);
-    let _ = overlay.set_ignore_cursor_events(true);
+        let _ = overlay.set_always_on_top(true);
+        let _ = overlay.set_ignore_cursor_events(true);
     }
 
     let w = screen.width;
     let h = screen.height;
+    let labels = demo_step_labels(locale.as_deref());
 
     thread::spawn(move || {
         let steps = vec![
             (
                 w * 0.28,
                 h * 0.30,
-                "Lecture arbre UI · 58 tok",
+                labels[0],
                 Some(RectPayload {
                     x: w * 0.22,
                     y: h * 0.25,
@@ -1510,7 +1548,7 @@ fn run_cursor_demo(app: AppHandle, state: State<SharedState>) -> Result<(), Stri
             (
                 w * 0.56,
                 h * 0.36,
-                "Clic · Champ recherche",
+                labels[1],
                 Some(RectPayload {
                     x: w * 0.48,
                     y: h * 0.33,
@@ -1522,7 +1560,7 @@ fn run_cursor_demo(app: AppHandle, state: State<SharedState>) -> Result<(), Stri
             (
                 w * 0.68,
                 h * 0.58,
-                "Clic · Bouton Valider",
+                labels[2],
                 Some(RectPayload {
                     x: w * 0.63,
                     y: h * 0.55,
@@ -1531,13 +1569,7 @@ fn run_cursor_demo(app: AppHandle, state: State<SharedState>) -> Result<(), Stri
                 }),
                 true,
             ),
-            (
-                w * 0.42,
-                h * 0.66,
-                "Delta UI · Terminé (19 tok)",
-                None,
-                false,
-            ),
+            (w * 0.42, h * 0.66, labels[3], None, false),
         ];
 
         for (x, y, label, bounds, should_click) in steps {

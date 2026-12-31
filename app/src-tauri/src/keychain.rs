@@ -112,7 +112,13 @@ Add-Type -AssemblyName System.Security
 $plain = [Console]::In.ReadToEnd()
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($plain)
 $enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-[System.IO.File]::WriteAllBytes($env:CLUSER_VAULT_PATH, $enc)
+$tmp = "$env:CLUSER_VAULT_PATH.tmp"
+[System.IO.File]::WriteAllBytes($tmp, $enc)
+if ([System.IO.File]::Exists($env:CLUSER_VAULT_PATH)) {
+    [System.IO.File]::Replace($tmp, $env:CLUSER_VAULT_PATH, [NullString]::Value)
+} else {
+    [System.IO.File]::Move($tmp, $env:CLUSER_VAULT_PATH)
+}
 "#;
     let mut child = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", ps])
@@ -219,6 +225,15 @@ mod windows_dpapi_tests {
             .expect("DPAPI unprotect failed")
             .expect("missing decrypted payload");
         assert_eq!(decrypted, sample);
+
+        let updated = r#"{"gemini":"sk-updated-éàç-67890","deepseek":"sk-ds-999"}"#;
+        protect_payload_to_path(&temp_vault, updated).expect("DPAPI atomic overwrite failed");
+        let tmp_vault = std::path::PathBuf::from(format!("{}.tmp", temp_vault.display()));
+        assert!(!tmp_vault.exists(), "temporary DPAPI file must be cleaned up");
+        let decrypted_updated = unprotect_payload_from_path(&temp_vault)
+            .expect("DPAPI unprotect after overwrite failed")
+            .expect("missing updated payload");
+        assert_eq!(decrypted_updated, updated);
 
         let _ = std::fs::remove_file(&temp_vault);
     }
