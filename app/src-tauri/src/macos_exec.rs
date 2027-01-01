@@ -434,6 +434,20 @@ fn parse_win_hwnd_id(id: &str) -> Option<isize> {
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn detect_focus_interference(front: &str, target: &str) -> bool {
+    let f = front.trim();
+    let t = target.trim();
+    if f.is_empty() || t.is_empty() {
+        return false;
+    }
+    let f_low = f.to_lowercase();
+    if f_low == "cluser" || f_low.contains("cluser") {
+        return false;
+    }
+    !target_matches_frontmost(f, t)
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn target_matches_frontmost(front: &str, target: &str) -> bool {
     let f = front.trim().to_lowercase();
     let t = target.trim().to_lowercase();
@@ -685,9 +699,11 @@ if ($p) { [CF]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [CF]::SetForegrou
         }
     }
 
-    /// Reclaims focus briefly on `target_app_name` ONLY if the user clicked into another app
-    /// while Cluser is working. Returns `Some(previous_user_app)` so the caller can immediately
-    /// restore the user's app right after the atomic shortcut/paste/type completes.
+    /// Protects the user's active focus when a single-focus OS action needs `target_app_name`:
+    /// - If the user switched into another app (not Cluser itself), **auto-pauses cleanly** via the
+    ///   floating HUD Continue button so Cluser NEVER steals focus or leaks keystrokes mid-sentence!
+    /// - Once the user clicks Continue, briefly activates `target_app_name` and returns
+    ///   `Some(previous_user_app)` so focus is restored right after the atomic shortcut/paste/type.
     #[cfg(target_os = "macos")]
     fn acquire_target_focus_guard(&mut self) -> Option<String> {
         let target = self.target_app_name.clone()?;
@@ -697,6 +713,20 @@ if ($p) { [CF]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [CF]::SetForegrou
                 self.target_app_pid = Self::resolve_macos_app_pid(&target);
             }
             return None;
+        }
+        if detect_focus_interference(&front, &target) && !self.is_stopped() {
+            let reason = format!("En pause — tu as repris la main ({front})");
+            let instructions = format!(
+                "Cluser a suspendu son action sur « {target} » pour ne pas interrompre ton travail dans « {front} ». Clique sur Continuer quand tu veux qu'il reprenne."
+            );
+            // If user stops instead of continuing, don't reclaim focus.
+            if self
+                .perm_gate
+                .request_user_takeover(&self.app, &self.stop_flag, &reason, &instructions)
+                .is_err()
+            {
+                return None;
+            }
         }
         Self::activate_macos_app(&target);
         thread::sleep(Duration::from_millis(120));
@@ -3844,6 +3874,9 @@ if (procs.length === 0) {
         //    prevents Cluser from ever leaking keystrokes into the user's chat/app
         //    even if the user clicks elsewhere mid-sentence!
         let prev_user_app = self.acquire_target_focus_guard();
+        if self.is_stopped() {
+            return Err("Emergency stop".into());
+        }
         if let Some(pid) = self.target_app_pid {
             macos_cg::type_unicode_to_pid(pid, text);
             if submit {
@@ -3891,6 +3924,9 @@ if (procs.length === 0) {
         // Focus Guard: if the user switched to another app while Cluser is working,
         // briefly send the shortcut to the target app and immediately restore the user's app.
         let prev_user_app = self.acquire_target_focus_guard();
+        if self.is_stopped() {
+            return Err("Emergency stop".into());
+        }
 
         let mut modifiers = Vec::new();
         let mut main_key: Option<String> = None;
@@ -6168,6 +6204,13 @@ mod common_tests {
         assert!(super::target_matches_frontmost("Google Chrome", "chrome"));
         assert!(!super::target_matches_frontmost("Discord", "Microsoft Word"));
         assert!(!super::target_matches_frontmost("Cluser", "Microsoft Word"));
+
+        // Auto-Pause on User Interference: trigger only on a DIFFERENT user app, never on Cluser or target itself.
+        assert!(super::detect_focus_interference("Antigravity", "Google Chrome"));
+        assert!(super::detect_focus_interference("Discord", "Microsoft Word"));
+        assert!(!super::detect_focus_interference("Microsoft Word", "word"));
+        assert!(!super::detect_focus_interference("Cluser", "Google Chrome"));
+        assert!(!super::detect_focus_interference("", "Google Chrome"));
     }
 
     #[test]
