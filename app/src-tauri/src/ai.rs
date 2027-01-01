@@ -73,6 +73,8 @@ pub struct AiPromptRequest {
     #[serde(default)]
     pub user_memory: String,
     #[serde(default)]
+    pub conversation_memory: String,
+    #[serde(default)]
     pub attachments: Vec<ChatAttachment>,
 }
 
@@ -884,6 +886,7 @@ fn build_system_instruction(
     active_tab_ctx: Option<&str>,
     disabled_extensions: &[String],
     user_memory: &str,
+    conversation_memory: &str,
 ) -> String {
     let os_hint = if cfg!(target_os = "windows") {
         "OS actuel : Windows (raccourcis Ctrl ; respecte TOUJOURS l'application exacte demandée par l'utilisateur : Word/winword, notepad, calc, explorer, msedge, chrome ; bureau virtuel via manage_desktop)."
@@ -895,12 +898,18 @@ fn build_system_instruction(
         None => user_prompt.to_string(),
     };
     let skills_block = match_skills_for_prompt(&skill_query, disabled_extensions);
-    let memory_block = if user_memory.trim().is_empty() {
+    let mut memory_block = if user_memory.trim().is_empty() {
         String::new()
     } else {
         let trimmed: String = user_memory.trim().chars().take(1200).collect();
         format!("\nPRÉFÉRENCES & MÉMOIRE LOCALE DE L'UTILISATEUR (opt-in) :\n{trimmed}\n")
     };
+    if !conversation_memory.trim().is_empty() {
+        let trimmed_conv: String = conversation_memory.trim().chars().take(1600).collect();
+        memory_block.push_str(&format!(
+            "\nMÉMOIRE DE LA CONVERSATION EN COURS (fil complet persistant — ne jamais oublier) :\n{trimmed_conv}\n"
+        ));
+    }
     let tab_block = match active_tab_ctx {
         Some(tab) => format!(
             "\nONGLET NAVIGATEUR ACTUELLEMENT OUVERT : {tab}\nRÈGLE 0 (CONTEXTE DE LA PAGE OUVERTE) : Tiens TOUJOURS compte de l'onglet déjà ouvert ci-dessus ! Si l'utilisateur est DÉJÀ sur Google Maps, Google Earth, Three.js, YouTube, Amazon ou Wikipédia et demande de glisser, déplacer la carte, zoomer, chercher un lieu ou continuer une action, RESTE sur cette page (ne quitte PAS le site avec `open_search(site=\"google\")` !).\n- Sur une CARTE ou SCÈNE 3D (Google Maps, Google Earth, Three.js, Sketchfab, etc.) : appelle TOUJOURS `inspect_canvas()` AVANT de prétendre voir un lieu ou une direction ! Pour glisser la carte vers l'EST (à droite) → glisse la souris vers la GAUCHE (`from_x=0.75, to_x=0.25`) ; vers l'OUEST → glisse vers la DROITE (`from_x=0.25, to_x=0.75`) ; vers le NORD → glisse vers le BAS (`from_y=0.25, to_y=0.75`) ; vers le SUD → glisse vers le HAUT (`from_y=0.75, to_y=0.25`). Si la ville demandée est loin et la carte trop zoomée, dézoome d'abord (`scroll(direction=\"down\", amount=10)`) pour la voir sur `inspect_canvas()` puis glisse dessus — OU utilise la barre de recherche de la carte si demandé. Ne dis JAMAIS que la carte est centrée sur une ville si tu ne l'as pas réellement vérifié via `inspect_canvas()` !"
@@ -2170,6 +2179,7 @@ fn call_gemini_agent_loop(
         active_tab_ctx.as_deref(),
         &req.disabled_extensions,
         &req.user_memory,
+        &req.conversation_memory,
     );
     let mut executor = DesktopExecutor::new(
         app.clone(),
@@ -2474,6 +2484,7 @@ fn call_claude_agent_loop(
         active_tab_ctx.as_deref(),
         &req.disabled_extensions,
         &req.user_memory,
+        &req.conversation_memory,
     );
     let mut executor = DesktopExecutor::new(
         app.clone(),
@@ -2806,6 +2817,7 @@ fn call_openai_agent_loop(
         active_tab_ctx.as_deref(),
         &req.disabled_extensions,
         &req.user_memory,
+        &req.conversation_memory,
     );
     let mut executor = DesktopExecutor::new(
         app.clone(),
@@ -3165,6 +3177,7 @@ fn call_ollama_agent_loop(
         active_tab_ctx.as_deref(),
         &req.disabled_extensions,
         &req.user_memory,
+        &req.conversation_memory,
     );
     let mut executor = DesktopExecutor::new(
         app.clone(),
@@ -3844,5 +3857,23 @@ mod tests {
         let enriched = enrich_prompt_with_text_attachments("met moi ca dans mon panier amazon", &atts);
         assert!(enriched.contains("STATIC reference image"));
         assert!(enriched.contains("NEVER call click_element"));
+    }
+
+    #[test]
+    fn conversation_memory_persists_in_system_instruction() {
+        let sys = build_system_instruction(
+            "Base prompt",
+            "ajoute-le aussi en noir",
+            true,
+            None,
+            &[],
+            "Prefere le francais",
+            "- Sujet initial : DualSense Camouflage\n- Fichiers/images déjà partagés : manette.png",
+        );
+        assert!(sys.contains("PRÉFÉRENCES & MÉMOIRE LOCALE"));
+        assert!(sys.contains("Prefere le francais"));
+        assert!(sys.contains("MÉMOIRE DE LA CONVERSATION EN COURS"));
+        assert!(sys.contains("DualSense Camouflage"));
+        assert!(sys.contains("manette.png"));
     }
 }

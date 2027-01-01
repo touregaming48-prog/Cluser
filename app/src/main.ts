@@ -137,6 +137,7 @@ interface ConversationThread {
   updatedAt: number;
   modelId: string;
   messages: ChatMessage[];
+  memorySummary?: string;
 }
 
 interface PermissionAuditEntry {
@@ -1779,9 +1780,75 @@ async function stopAndTranscribeVoice(autoSubmitOverride = false): Promise<void>
   }
 }
 
+function buildConversationMemorySummary(allMsgs: ChatMessage[]): string {
+  const valid = allMsgs.filter(
+    (m) => !m.isLive && !m.needsSetup && !m.isOffline && m.text.trim().length > 0
+  );
+  if (valid.length === 0) return "";
+  const lines: string[] = [];
+
+  const firstUser = valid.find((m) => m.role === "user");
+  if (firstUser) {
+    lines.push(`- Sujet initial : ${firstUser.text.replace(/\s+/g, " ").trim().slice(0, 160)}`);
+  }
+
+  // Unique attachments sent across the ENTIRE conversation (even 50+ msgs ago)
+  const attSet = new Set<string>();
+  for (const m of valid) {
+    for (const name of m.attachmentNames ?? []) {
+      const cleaned = name.trim();
+      if (cleaned) attSet.add(cleaned);
+    }
+  }
+  if (attSet.size > 0) {
+    lines.push(`- Fichiers/images déjà partagés : ${Array.from(attSet).slice(-10).join(", ")}`);
+  }
+
+  // Unique recent tool actions across older messages so the AI remembers apps/sites/files used
+  const older = valid.length > 14 ? valid.slice(0, -14) : valid.slice(0, Math.max(0, valid.length - 1));
+  const actionList: string[] = [];
+  const seenActions = new Set<string>();
+  for (const m of older) {
+    for (const tr of m.traces ?? []) {
+      const raw = tr.summary ? `${tr.tool}: ${tr.summary.slice(0, 55)}` : tr.tool;
+      const key = raw.toLowerCase();
+      if (!seenActions.has(key)) {
+        seenActions.add(key);
+        actionList.push(raw);
+      }
+    }
+  }
+  if (actionList.length > 0) {
+    lines.push(`- Actions déjà exécutées : ${actionList.slice(-8).join(" | ")}`);
+  }
+
+  // Digest of messages that already scrolled past the 14-message sliding window
+  if (valid.length > 14) {
+    const olderUsers = valid
+      .slice(0, -14)
+      .filter((m) => m.role === "user")
+      .slice(-6)
+      .map((m) => m.text.replace(/\s+/g, " ").trim().slice(0, 90));
+    if (olderUsers.length > 0) {
+      lines.push(`- Demandes antérieures (hors fenêtre récente) : ${olderUsers.join(" • ")}`);
+    }
+    const olderAsst = valid
+      .slice(0, -14)
+      .filter((m) => m.role === "assistant")
+      .slice(-3)
+      .map((m) => m.text.replace(/[#*`]/g, "").replace(/\s+/g, " ").trim().slice(0, 130));
+    if (olderAsst.length > 0) {
+      lines.push(`- Résultats antérieurs : ${olderAsst.join(" • ")}`);
+    }
+  }
+
+  return lines.join("\n").slice(0, 1500);
+}
+
 function syncActiveConversation(firstPromptText?: string): void {
   if (messages.length === 0) return;
   const now = Date.now();
+  const memorySummary = buildConversationMemorySummary(messages);
   if (!activeConversationId) {
     const id = `conv-${now}`;
     const rawTitle = firstPromptText ?? messages[0]?.text ?? "Discussion";
@@ -1794,13 +1861,14 @@ function syncActiveConversation(firstPromptText?: string): void {
         updatedAt: now,
         modelId: selectedModelId,
         messages: [...messages],
+        memorySummary,
       },
       ...conversations,
     ];
   } else {
     conversations = conversations.map((c) =>
       c.id === activeConversationId
-        ? { ...c, updatedAt: now, modelId: selectedModelId, messages: [...messages] }
+        ? { ...c, updatedAt: now, modelId: selectedModelId, messages: [...messages], memorySummary }
         : c
     );
     conversations.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -2133,6 +2201,7 @@ async function executePromptWithModel(
           allowed_monitors: [...allowedMonitors],
           show_active_border: showActiveBorder,
           user_memory: memoryEnabled ? userMemoryText : "",
+          conversation_memory: buildConversationMemorySummary(messages.slice(0, -1)),
           attachments: attachmentsSnapshot.map((a) => ({
             name: a.name,
             kind: a.kind,
@@ -2800,7 +2869,7 @@ function renderPromptPage(): string {
             <button class="seg-btn ${controlMode === "supervised" ? "active" : ""}" data-mode="supervised">${dict.prompt.supervised}</button>
             <button class="seg-btn ${controlMode === "autonomous" ? "active" : ""}" data-mode="autonomous">${dict.prompt.autonomous}</button>
           </div>
-          ${messages.length > 0 ? `<button id="btn-export-md" class="text-btn" title="${L("Exporter en Markdown", "Export as Markdown")}">.md</button><button id="btn-new-chat" class="text-btn">${dict.prompt.newChat}</button>` : ""}
+          ${messages.length > 0 ? `<button id="btn-conv-memory" class="text-btn" title="${L("Voir la mémoire active de cette conversation", "View active conversation memory")}">${L("Mémoire", "Memory")}</button><button id="btn-export-md" class="text-btn" title="${L("Exporter en Markdown", "Export as Markdown")}">.md</button><button id="btn-new-chat" class="text-btn">${dict.prompt.newChat}</button>` : ""}
         </div>
       </div>
 
@@ -6307,6 +6376,15 @@ function bindEvents(): void {
     render();
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>("#cmdk-input")?.focus());
   });
+  document.querySelector("#btn-conv-memory")?.addEventListener("click", () => {
+    const mem = buildConversationMemorySummary(messages);
+    showToast(
+      mem
+        ? mem.replace(/\n/g, "  ·  ").slice(0, 260)
+        : L("Aucune mémoire pour cette discussion pour l'instant.", "No memory captured for this thread yet.")
+    );
+  });
+
   document.querySelector("#btn-export-md")?.addEventListener("click", () => {
     void exportConversationMarkdown();
   });
