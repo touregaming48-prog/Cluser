@@ -710,7 +710,7 @@ fn canonical_tools() -> Vec<CanonicalTool> {
         },
         CanonicalTool {
             name: "request_user_takeover",
-            description: "Pauses Cluser cleanly and hands control back to the user whenever a sensitive or human-only step appears (login, password, 2FA, CAPTCHA, final checkout/payment confirmation, or personal choice). Shows a clear Continue button in the floating HUD so the user completes the step and Cluser resumes the exact plan.",
+            description: "Pauses Cluser cleanly ONLY for strictly human-only security/auth steps: login/password/2FA, CAPTCHA, or final checkout/payment confirmation. NEVER call this to ask the user to read/describe an image, take a screenshot, or do work you can perform yourself!",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -909,7 +909,7 @@ fn build_system_instruction(
     };
 
     format!(
-        "{}\n\n{}{}{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub quand tu n'es PAS déjà sur le bon site, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe. Si tu rencontres une connexion (login/2FA), un CAPTCHA ou une étape de paiement, appelle `request_user_takeover(reason, instructions)` pour laisser l'utilisateur faire cette étape puis reprendre automatiquement dès qu'il clique Continuer !\n4) Après `open_search` ou `launch_app` (qui attendent déjà le chargement), NE gaspille PAS de tour sur `wait_ms` seul : appelle directement `browser_extract()` ou enchaîne plusieurs actions en 1 seul tour avec `batch_actions` !\n5) État de l'extension navigateur DOM : {}. Privilégie toujours le DOM 5 ms (`browser_extract` / `get_ui_tree`) en premier pour aller vite et économiser les tokens — mais si l'extension est absente ou si l'arbre UI ne montre pas l'élément voulu, tu peux faire un `inspect_screen(scope=\"window\")` ciblé plutôt que d'abandonner à l'aveugle !\n6) INTELLIGENCE ADAPTATIVE, VISION DE SECOURS & FICHIERS LOCAUX : Pour lister, chercher (`recursive=true`), lire (TXT/CSV/JSON/PDF/DOCX/ODT/XLSX/PPTX) ou trier des fichiers locaux (Téléchargements, Bureau, Documents), utilise directement `list_files`, `read_file` et `organize_files`. Pour toute tâche nouvelle, complexe, app ou page inconnue, app créative (FL Studio, Ableton, GarageBand, Blender, Photoshop, Figma, jeux), glisser-déposer entre 2 fenêtres, ou si un clic échoue / `get_ui_tree` renvoie peu de boutons utiles → autorise-toi un aperçu visuel ciblé via `inspect_screen(scope=\"window\")` (ou `scope=\"monitor\"`) pour voir exactement l'écran et cliquer/glisser avec précision en coordonnées `0.0..1.0` ! Les anciennes captures sont automatiquement purgées au tour suivant pour garder une faible consommation de tokens.
+        "{}\n\n{}{}{}\n\nRÈGLES STRICTES NAVIGATION & SÉCURITÉ :\n1) Pour chercher un PRODUIT, ARTICLE ou VIDÉO sur Wikipédia, Amazon, YouTube, Google ou GitHub quand tu n'es PAS déjà sur le bon site, utilise `open_search(site, query)` avec uniquement les mots-clés du produit/sujet (n'utilise JAMAIS `open_search` pour ouvrir une page système comme \"panier\", \"compte\" ou \"commandes\" — utilise `open_url` ou clique dans la page actuelle !).\n2) Pour interagir avec les boutons d'une application (Calculatrice, menus, formulaires), appelle `get_ui_tree()` puis `click_element(id)` afin que le curseur IA clique réellement sur les boutons.\n3) Ne fais JAMAIS d'action dangereuse : aucun paiement, achat en 1 clic, validation de commande, suppression de fichier/compte, ni modification de mot de passe. Appelle `request_user_takeover(reason, instructions)` **UNIQUEMENT** face à un login/mot de passe/2FA, un CAPTCHA ou une confirmation finale de paiement — **JAMAIS** pour demander à l'utilisateur de lire une image, faire une capture d'écran ou effectuer une action que tu peux faire toi-même !\n4) Après `open_search` ou `launch_app` (qui attendent déjà le chargement), NE gaspille PAS de tour sur `wait_ms` seul : appelle directement `browser_extract()` ou enchaîne plusieurs actions en 1 seul tour avec `batch_actions` !\n5) État de l'extension navigateur DOM : {}. Privilégie toujours le DOM 5 ms (`browser_extract` / `get_ui_tree`) en premier pour aller vite et économiser les tokens — mais si l'extension est absente ou si l'arbre UI ne montre pas l'élément voulu, tu peux faire un `inspect_screen(scope=\"window\")` ciblé plutôt que d'abandonner à l'aveugle !\n6) INTELLIGENCE ADAPTATIVE, CURSEUR PRIORITAIRE & VISION EN DERNIER RECOURS : Pour lister, chercher (`recursive=true`), lire (TXT/CSV/JSON/PDF/DOCX/ODT/XLSX/PPTX) ou trier des fichiers locaux, utilise `list_files`, `read_file` et `organize_files`. Atteins toujours ton objectif toi-même en pilotant le navigateur/l'app via le DOM 5 ms (`browser_extract`, `get_ui_tree`) et le curseur visible (`click_element`, `type_text`, `drag_mouse`). Si l'onglet actif affiche déjà un autre site (ex. YouTube, GitHub, Snapchat), `open_search` / `open_url` ouvre automatiquement un nouvel onglet pour préserver la page de l'utilisateur. **N'appelle `inspect_screen` QU'EN DERNIER RECOURS** (si le DOM et `get_ui_tree` échouent ou sont insuffisants, sur une app purement graphique/canvas, ou si l'utilisateur demande explicitement une capture) ! Les anciennes captures temporaires sont automatiquement purgées au tour suivant (mais les photos jointes par l'utilisateur restent toujours visibles).
 7) DÉBRIEF FINAL STRUCTURÉ & DÉTAILLÉ (OBLIGATOIRE après toute tâche avec actions) : Quand tu as exécuté une ou plusieurs actions sur le bureau ou le navigateur, ne te contente JAMAIS d'une seule phrase vague et ne cite JAMAIS les noms internes de tes outils techniques (`clipboard`, `browser_extract`, `open_search`, `get_ui_tree`, `click_element`, `list_files`, etc.). Rédige un débrief clair, pro et structuré en Markdown dans la langue de l'utilisateur :
    - Commence par un court titre ou résumé clair en **gras** confirmant uniquement ce qui a **réellement** été exécuté (ne prétends JAMAIS qu'une app a été ouverte ou qu'une musique joue si la sortie de l'outil ne le confirme pas !).
    - Ajoute une liste à puces (`- ...`) détaillant concrètement chaque étape clé réalisée (site ou app ouverte, recherche effectuée, contenu/image trouvé, élément cliqué, fichier lu/trié, texte ou image copié, etc.).
@@ -1728,12 +1728,14 @@ fn finalize_agent_response(
     }
 }
 
-/// Remplace les anciens snapshots `get_ui_tree` et frames 3D dans l'historique Gemini (-60 à -75 % de tokens).
+/// Remplace les anciens snapshots `get_ui_tree` et frames 3D/vision (tool responses uniquement)
+/// dans l'historique Gemini (-60 à -75 % de tokens), tout en PRÉSERVANT toujours les photos jointes par l'utilisateur !
 fn prune_old_ui_trees_gemini(contents: &mut [Value]) {
     for turn in contents.iter_mut() {
         if let Some(parts) = turn.get_mut("parts").and_then(Value::as_array_mut) {
+            let is_tool_response_turn = parts.iter().any(|p| p.get("functionResponse").is_some());
             for part in parts.iter_mut() {
-                if part.get("inlineData").is_some() {
+                if is_tool_response_turn && part.get("inlineData").is_some() {
                     *part = json!({ "text": "[previous 3D viewport frame pruned]" });
                     continue;
                 }
@@ -1784,20 +1786,37 @@ fn prune_old_ui_trees_claude(messages: &mut [Value], ui_tree_ids: &HashSet<Strin
     }
 }
 
-/// Remplace les anciens snapshots `get_ui_tree` et frames 3D dans l'historique OpenAI / DeepSeek / Mistral / OpenRouter / Ollama.
+/// Remplace les anciens snapshots `get_ui_tree` et frames 3D/vision synthétiques
+/// dans l'historique OpenAI / DeepSeek / Mistral / OpenRouter / Ollama,
+/// tout en PRÉSERVANT toujours les photos jointes par l'utilisateur !
 fn prune_old_ui_trees_openai(messages: &mut [Value]) {
     for msg in messages.iter_mut() {
         let role = msg.get("role").and_then(Value::as_str);
         if role == Some("user") {
-            let has_image_array = msg
+            let is_synthetic_frame_array = msg
                 .get("content")
                 .and_then(Value::as_array)
-                .is_some_and(|arr| arr.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("image_url")));
-            if has_image_array {
+                .is_some_and(|arr| {
+                    let has_img = arr
+                        .iter()
+                        .any(|p| p.get("type").and_then(Value::as_str) == Some("image_url"));
+                    let is_tool_frame = arr.iter().any(|p| {
+                        p.get("text")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.starts_with("3D/Canvas viewport frame ("))
+                    });
+                    has_img && is_tool_frame
+                });
+            if is_synthetic_frame_array {
                 msg["content"] = Value::String("[previous 3D viewport frame pruned]".to_string());
                 continue;
             }
-            if msg.get("images").is_some() {
+            let is_synthetic_ollama_frame = msg.get("images").is_some()
+                && msg
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.starts_with("3D/Canvas viewport frame ("));
+            if is_synthetic_ollama_frame {
                 if let Some(obj) = msg.as_object_mut() {
                     obj.remove("images");
                 }
@@ -3625,33 +3644,55 @@ mod tests {
 
     #[test]
     fn pruning_strips_old_3d_canvas_frames() {
-        let mut gemini = vec![json!({
-            "role": "user",
-            "parts": [
-                { "functionResponse": { "name": "inspect_canvas", "response": { "ok": true, "result": "frame" } } },
-                { "inlineData": { "mimeType": "image/jpeg", "data": "BASE64DATA" } }
-            ]
-        })];
+        let mut gemini = vec![
+            // User prompt turn with attached photo MUST be preserved across turns!
+            json!({
+                "role": "user",
+                "parts": [
+                    { "text": "met moi ca dans mon panier amazon" },
+                    { "inlineData": { "mimeType": "image/png", "data": "USER_PHOTO_DATA" } }
+                ]
+            }),
+            // Tool response turn with temporary 3D/screen frame MUST be pruned.
+            json!({
+                "role": "user",
+                "parts": [
+                    { "functionResponse": { "name": "inspect_canvas", "response": { "ok": true, "result": "frame" } } },
+                    { "inlineData": { "mimeType": "image/jpeg", "data": "BASE64DATA" } }
+                ]
+            }),
+        ];
         prune_old_ui_trees_gemini(&mut gemini);
-        assert!(gemini[0]["parts"][1].get("inlineData").is_none());
+        assert!(gemini[0]["parts"][1].get("inlineData").is_some());
+        assert!(gemini[1]["parts"][1].get("inlineData").is_none());
 
         let mut openai = vec![
+            // User prompt with attached photo MUST be preserved!
             json!({
                 "role": "user",
                 "content": [
-                    { "type": "text", "text": "3D frame" },
+                    { "type": "text", "text": "Find this on Amazon" },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,USER" } }
+                ]
+            }),
+            // Synthetic tool frame MUST be pruned.
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "3D/Canvas viewport frame (640x360) from inspect_canvas:" },
                     { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,ABC" } }
                 ]
             }),
             json!({
                 "role": "user",
-                "content": "3D frame",
+                "content": "3D/Canvas viewport frame (640x360) from inspect_canvas:",
                 "images": ["ABC"]
             }),
         ];
         prune_old_ui_trees_openai(&mut openai);
-        assert!(openai[0]["content"].is_string());
-        assert!(openai[1].get("images").is_none());
+        assert!(openai[0]["content"].is_array());
+        assert!(openai[1]["content"].is_string());
+        assert!(openai[2].get("images").is_none());
         assert!(ollama_model_supports_vision("qwen2.5vl:7b"));
         assert!(!ollama_model_supports_vision("qwen2.5:7b"));
     }

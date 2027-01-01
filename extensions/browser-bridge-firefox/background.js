@@ -68,13 +68,38 @@ async function handleCommand(cmd) {
         throw new Error("URL invalide");
       }
       const tab = await getActiveTab();
+      const isBlankTab = (u) => {
+        if (!u) return true;
+        const low = u.toLowerCase();
+        return (
+          low === "about:blank" ||
+          low.startsWith("chrome://newtab") ||
+          low.startsWith("chrome://new-tab-page") ||
+          low.startsWith("edge://newtab") ||
+          low.startsWith("brave://newtab") ||
+          low.startsWith("comet://newtab") ||
+          low.startsWith("about:newtab")
+        );
+      };
+      const sameHost = (a, b) => {
+        try {
+          const ha = new URL(a).hostname.replace(/^www\./, "");
+          const hb = new URL(b).hostname.replace(/^www\./, "");
+          return ha === hb;
+        } catch {
+          return false;
+        }
+      };
+      if (args.new_tab === true || (tab && tab.id && !isBlankTab(tab.url) && !sameHost(tab.url, url))) {
+        await chrome.tabs.create({ url, active: true });
+        return { req_id, ok: true, result: { message: `Nouvel onglet ouvert : ${url} (onglet existant conservé).` } };
+      }
       if (tab && tab.id) {
         await chrome.tabs.update(tab.id, { url });
         return { req_id, ok: true, result: { message: `Navigation vers ${url} dans l'onglet actif.` } };
-      } else {
-        await chrome.tabs.create({ url });
-        return { req_id, ok: true, result: { message: `Nouvel onglet ouvert : ${url}` } };
       }
+      await chrome.tabs.create({ url, active: true });
+      return { req_id, ok: true, result: { message: `Nouvel onglet ouvert : ${url}` } };
     }
 
     if (action === "list_tabs") {
