@@ -2242,8 +2242,15 @@ async function executePromptWithModel(
 }
 
 function submitPrompt(rawText: string): void {
-  const text = rawText.trim();
-  if (!text || sendingPrompt) return;
+  const trimmed = rawText.trim();
+  const hasAttachments = pendingAttachments.length > 0;
+  if ((!trimmed && !hasAttachments) || sendingPrompt) return;
+  const text =
+    trimmed ||
+    L(
+      "Analyse et résume ce(s) fichier(s) / image(s).",
+      "Analyze and summarize the attached file(s) / image(s)."
+    );
 
   const dict = t();
   const model = getSelectedModel();
@@ -2754,6 +2761,32 @@ function renderPromptPage(): string {
           >
             <span>${runtimeInfo.platform === "macos" ? "⌘K" : "Ctrl+K"}</span>
           </button>
+          ${
+            monitors.length > 1
+              ? (() => {
+                  const pinnedIdx = allowedMonitors.length === 1 ? allowedMonitors[0] : null;
+                  const pinnedMon = pinnedIdx
+                    ? monitors.find((m) => m.index === pinnedIdx)
+                    : null;
+                  const shortName = pinnedMon
+                    ? pinnedMon.name.replace(/\s+Display$/i, "").split(/\s+/)[0].slice(0, 10)
+                    : "";
+                  const label = pinnedMon
+                    ? L(`Écran ${pinnedMon.index} · ${shortName}`, `Screen ${pinnedMon.index} · ${shortName}`)
+                    : allowedMonitors.length > 1
+                      ? L(`${allowedMonitors.length} écrans`, `${allowedMonitors.length} screens`)
+                      : L("Tous écrans", "All screens");
+                  return `<button
+                    id="btn-pin-monitor"
+                    class="btn ${allowedMonitors.length > 0 ? "btn-primary" : ""}"
+                    type="button"
+                    title="${L("Verrouiller Cluser sur un seul écran (clic pour changer)", "Lock Cluser to a single monitor (click to cycle)")}"
+                  >
+                    <span>${escapeHtml(label)}</span>
+                  </button>`;
+                })()
+              : ""
+          }
           <button
             id="btn-voice-handsfree"
             class="btn ${handsFreeVoiceMode ? "btn-primary" : ""}"
@@ -4674,6 +4707,38 @@ function getPaletteItems(): PaletteItem[] {
       },
     },
     {
+      id: "pin-all-monitors",
+      group: L("Écrans", "Displays"),
+      label: L("Autoriser Cluser sur tous les écrans", "Allow Cluser on all displays"),
+      hint: allowedMonitors.length === 0 ? "✓" : "",
+      run: () => {
+        allowedMonitors = [];
+        saveAllowedMonitors();
+        showToast(L("Cluser autorisé sur tous les écrans.", "Cluser allowed on all displays."));
+        render();
+      },
+    },
+    ...monitors.map((m) => ({
+      id: `pin-monitor-${m.index}`,
+      group: L("Écrans", "Displays"),
+      label: L(
+        `Épingler Cluser uniquement sur Écran ${m.index} (${m.name})`,
+        `Pin Cluser to Screen ${m.index} (${m.name})`
+      ),
+      hint: allowedMonitors.length === 1 && allowedMonitors[0] === m.index ? "✓" : `${m.width}×${m.height}`,
+      run: () => {
+        allowedMonitors = [m.index];
+        saveAllowedMonitors();
+        showToast(
+          L(
+            `Cluser travaille maintenant uniquement sur Écran ${m.index} (${m.name}).`,
+            `Cluser locked to Screen ${m.index} (${m.name}).`
+          )
+        );
+        render();
+      },
+    })),
+    {
       id: "toggle-voice",
       group: L("Actions", "Actions"),
       label: handsFreeVoiceMode
@@ -6179,6 +6244,35 @@ function bindEvents(): void {
 
   document.querySelector("#btn-voice-cancel")?.addEventListener("click", () => {
     void cancelVoiceRecording();
+  });
+
+  document.querySelector("#btn-pin-monitor")?.addEventListener("click", () => {
+    if (monitors.length === 0) return;
+    if (allowedMonitors.length === 0) {
+      allowedMonitors = [monitors[0].index];
+    } else if (allowedMonitors.length === 1) {
+      const curPos = monitors.findIndex((m) => m.index === allowedMonitors[0]);
+      if (curPos >= 0 && curPos + 1 < monitors.length) {
+        allowedMonitors = [monitors[curPos + 1].index];
+      } else {
+        allowedMonitors = [];
+      }
+    } else {
+      allowedMonitors = [];
+    }
+    saveAllowedMonitors();
+    if (allowedMonitors.length === 1) {
+      const m = monitors.find((x) => x.index === allowedMonitors[0]);
+      showToast(
+        L(
+          `Cluser épinglé uniquement sur Écran ${m?.index ?? allowedMonitors[0]}${m ? ` (${m.name})` : ""}.`,
+          `Cluser pinned to Screen ${m?.index ?? allowedMonitors[0]}${m ? ` (${m.name})` : ""}.`
+        )
+      );
+    } else {
+      showToast(L("Cluser autorisé sur tous les écrans.", "Cluser allowed on all displays."));
+    }
+    render();
   });
 
   document.querySelector("#btn-voice-handsfree")?.addEventListener("click", () => {

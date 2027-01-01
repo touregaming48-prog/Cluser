@@ -1970,4 +1970,37 @@ EMPTY_KEY=\n";
         assert!(load_chat_attachment_from_path("/Users/test/.env").is_err());
         assert!(load_chat_attachment_from_path("/Users/test/.ssh/id_rsa").is_err());
     }
+
+    #[test]
+    fn stress_test_corrupted_office_pdf_and_unicode_attachments() {
+        // Uppercase extension + invalid payload must either error cleanly or (via macOS textutil) return safe text, never panic
+        if let Ok(att) = load_chat_attachment_from_bytes("BROKEN.DOCX", b"not a zip at all") {
+            assert_eq!(att.badge, "DOCX");
+            assert!(att.data.contains("not a zip at all"));
+        }
+        assert!(load_chat_attachment_from_bytes("EMPTY.PDF", b"").is_err());
+        assert!(load_chat_attachment_from_bytes("WEIRD.XLSX", b"\x00\xFF\xFE\xFD").is_err());
+        assert!(load_chat_attachment_from_bytes("SLIDES.PPTX", b"garbage").is_err());
+        if let Ok(att) = load_chat_attachment_from_bytes("TEXT.ODT", b"bad") {
+            assert_eq!(att.badge, "ODT");
+            assert!(att.data.contains("bad"));
+        }
+
+        // Path traversal / blank filename sanitized safely
+        let clean = load_chat_attachment_from_bytes("../../evil.TXT", b"Bonjour \xF0\x9F\x9A\x80 Cluser!").unwrap();
+        assert_eq!(clean.name, "evil.TXT");
+        assert_eq!(clean.badge, "TXT");
+        assert!(clean.data.contains("Bonjour"));
+
+        // Secrets in dragged text files are ALWAYS redacted
+        let leaked = load_chat_attachment_from_bytes("notes.md", b"token=sk-1234567890abcdefghijklmnop\nHello").unwrap();
+        assert!(!leaked.data.contains("sk-1234567890"));
+        assert!(leaked.data.contains("Hello"));
+
+        // Uppercase image extension works seamlessly
+        let upper_img = load_chat_attachment_from_bytes("PHOTO.JPG", b"\xFF\xD8\xFF\xE0").unwrap();
+        assert_eq!(upper_img.kind, "image");
+        assert_eq!(upper_img.mime_type, "image/jpeg");
+        assert_eq!(upper_img.badge, "IMG");
+    }
 }

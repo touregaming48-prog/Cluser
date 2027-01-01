@@ -1947,6 +1947,17 @@ end run
                     )
                 })?
         } else if !self.allowed_monitors.is_empty() {
+            let has_valid_allowed = monitors
+                .iter()
+                .any(|m| self.allowed_monitors.contains(&m.index));
+            if !has_valid_allowed {
+                // Stale screen index (e.g. external display unplugged) -> gracefully pick primary
+                return Ok(monitors
+                    .iter()
+                    .find(|m| m.is_primary)
+                    .cloned()
+                    .unwrap_or_else(|| monitors[0].clone()));
+            }
             monitors
                 .iter()
                 .find(|m| self.allowed_monitors.contains(&m.index))
@@ -6109,6 +6120,44 @@ mod common_tests {
             }
             other => panic!("unexpected target: {other:?}"),
         }
+    }
+
+    #[test]
+    fn stress_test_weird_window_and_search_inputs() {
+        use super::{
+            classify_app_window_placement, compute_window_layout_rect, resolve_open_search_target,
+            SearchTarget, WindowPlacementPolicy,
+        };
+
+        // Massive Unicode + emoji query must never panic and must percent-encode cleanly
+        let wild_query = "🎧 Ninho & Beyoncé — été 2027 / 100% #top?!";
+        match resolve_open_search_target("SPOTIFY", wild_query) {
+            SearchTarget::Spotify { uri, web_fallback } => {
+                assert!(uri.starts_with("spotify:search:"));
+                assert!(!uri.contains(' '));
+                assert!(web_fallback.starts_with("https://open.spotify.com/search/"));
+            }
+            other => panic!("expected Spotify target, got {other:?}"),
+        }
+
+        // Empty site / empty query must still produce safe URL
+        match resolve_open_search_target("", "   ") {
+            SearchTarget::Web { url, fallback_from } => {
+                assert!(url.starts_with("https://www.google.com/search?q="));
+                assert!(fallback_from.is_none());
+            }
+            other => panic!("expected Google web target, got {other:?}"),
+        }
+
+        // Tiny / degenerate monitor dims must clamp safely without panics or NaN
+        let tiny = compute_window_layout_rect(-1470.0, -425.0, 10.0, 10.0, "center", 28.0, 6.0).unwrap();
+        assert!(tiny.w.is_finite() && tiny.h.is_finite() && tiny.w >= 320.0 && tiny.h >= 240.0);
+
+        // Weird app names with case/spaces/accents
+        assert_eq!(classify_app_window_placement("  CALCULATRICE  "), WindowPlacementPolicy::FixedUtility);
+        assert_eq!(classify_app_window_placement("fl studio 2025"), WindowPlacementPolicy::PreferLarge);
+        assert_eq!(classify_app_window_placement(""), WindowPlacementPolicy::Tileable);
+        assert!(compute_window_layout_rect(0.0, 0.0, 1920.0, 1080.0, "💥", 0.0, 0.0).is_none());
     }
 
     #[test]

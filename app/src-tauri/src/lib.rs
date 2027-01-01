@@ -1591,6 +1591,29 @@ $s.Speak($env:CLUSER_TTS_TEXT)
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn cleanup_stale_tts_wavs() {
+    let tmp = std::env::temp_dir();
+    if let Ok(entries) = std::fs::read_dir(&tmp) {
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("cluser_tts_") && s.ends_with(".wav") {
+                let is_old = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| now.duration_since(t).ok())
+                    .is_some_and(|d| d.as_secs() > 25);
+                if is_old {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 fn stop_tts(state: State<SharedState>) -> Result<(), String> {
     state.tts_gen.fetch_add(1, Ordering::SeqCst);
@@ -1600,6 +1623,8 @@ fn stop_tts(state: State<SharedState>) -> Result<(), String> {
             let _ = child.wait();
         }
     }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    cleanup_stale_tts_wavs();
     Ok(())
 }
 
