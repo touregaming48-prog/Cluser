@@ -275,6 +275,7 @@ fn is_resize_window_layout(action: &str) -> bool {
     )
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn compute_natural_anchor_position(
     screen: &UiRect,
     win_size: (f64, f64),
@@ -1994,6 +1995,75 @@ end run
     }
 
     #[cfg(target_os = "macos")]
+    fn macos_usable_screen_rect(&self, mon: &crate::MonitorDto) -> UiRect {
+        use std::process::Command;
+        let fallback = UiRect {
+            x: mon.x as f64,
+            y: mon.y as f64 + 28.0,
+            w: (mon.width as f64).max(320.0),
+            h: (mon.height as f64 - 34.0).max(240.0),
+        };
+        let jxa = format!(
+            r#"ObjC.import("AppKit");
+const screens = $.NSScreen.screens;
+const count = screens.count;
+if (count === 0) {{ ""; }} else {{
+  const primaryH = screens.objectAtIndex(0).frame.size.height;
+  const tx = {mx};
+  const ty = {my};
+  const tw = {mw};
+  const th = {mh};
+  let best = null;
+  let bestDist = 1e18;
+  for (let i = 0; i < count; i++) {{
+    const s = screens.objectAtIndex(i);
+    const f = s.frame;
+    const v = s.visibleFrame;
+    const fx = f.origin.x;
+    const fy = primaryH - (f.origin.y + f.size.height);
+    const d = Math.abs(fx - tx) + Math.abs(fy - ty) + Math.abs(f.size.width - tw) + Math.abs(f.size.height - th);
+    if (d < bestDist) {{
+      bestDist = d;
+      const vx = v.origin.x;
+      const vy = primaryH - (v.origin.y + v.size.height);
+      best = [Math.round(vx), Math.round(vy), Math.round(v.size.width), Math.round(v.size.height)].join(",");
+    }}
+  }}
+  best || "";
+}}"#,
+            mx = mon.x,
+            my = mon.y,
+            mw = mon.width,
+            mh = mon.height
+        );
+        let Ok(out) = Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", &jxa])
+            .output()
+        else {
+            return fallback;
+        };
+        if !out.status.success() {
+            return fallback;
+        }
+        let txt = String::from_utf8_lossy(&out.stdout);
+        let parts: Vec<f64> = txt
+            .trim()
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f64>().ok())
+            .collect();
+        if parts.len() == 4 && parts[2] >= 320.0 && parts[3] >= 240.0 {
+            UiRect {
+                x: parts[0],
+                y: parts[1],
+                w: parts[2],
+                h: parts[3],
+            }
+        } else {
+            fallback
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     fn set_macos_window_bounds(&self, app_name: &str, rect: &UiRect) -> Result<WindowBoundsOutcome, String> {
         use std::process::Command;
         let safe_app = app_name.replace('"', "\\\"");
@@ -2002,6 +2072,8 @@ end run
         let w = rect.w.round().max(320.0) as i32;
         let h = rect.h.round().max(240.0) as i32;
 
+        // Rectangle-style 2-pass set (position -> size -> position) prevents macOS / Electron
+        // from clamping or drifting windows when moving across displays with different sizes.
         let script = format!(
             r#"
 tell application "System Events"
@@ -2026,6 +2098,8 @@ tell application "System Events"
         if canResize then
             try
                 set size of window 1 to {{{w}, {h}}}
+                delay 0.04
+                set position of window 1 to {{{x}, {y}}}
                 set actualSz to size of window 1
                 return "RESIZED:" & (item 1 of actualSz as text) & "," & (item 2 of actualSz as text)
             on error
@@ -2207,24 +2281,25 @@ end tell
                 thread::sleep(Duration::from_millis(350));
             }
 
+            let usable = self.macos_usable_screen_rect(&mon);
             let left_rect = compute_window_layout_rect(
-                mon.x as f64,
-                mon.y as f64,
-                mon.width as f64,
-                mon.height as f64,
+                usable.x,
+                usable.y,
+                usable.w,
+                usable.h,
                 "left",
-                28.0,
-                6.0,
+                0.0,
+                0.0,
             )
             .ok_or_else(|| "Layout left invalide".to_string())?;
             let right_rect = compute_window_layout_rect(
-                mon.x as f64,
-                mon.y as f64,
-                mon.width as f64,
-                mon.height as f64,
+                usable.x,
+                usable.y,
+                usable.w,
+                usable.h,
                 "right",
-                28.0,
-                6.0,
+                0.0,
+                0.0,
             )
             .ok_or_else(|| "Layout right invalide".to_string())?;
 
@@ -2239,13 +2314,7 @@ end tell
                     .as_ref()
                     .map(|b| (b.w, b.h))
                     .unwrap_or((360.0, 480.0));
-                let screen_rect = UiRect {
-                    x: mon.x as f64,
-                    y: mon.y as f64,
-                    w: mon.width as f64,
-                    h: mon.height as f64,
-                };
-                let (px, py) = compute_natural_anchor_position(&screen_rect, (nw, nh), "left", 28.0, 6.0);
+                let (px, py) = compute_natural_anchor_position(&usable, (nw, nh), "left", 0.0, 0.0);
                 self.show_cursor(px + nw / 2.0, py + 24.0, &format!("Position · {resolved_target}"), None);
                 self.set_macos_window_position_only(&resolved_target, px, py)?;
                 notes.push(format!("'{resolved_target}' gardé à sa taille naturelle"));
@@ -2253,7 +2322,7 @@ end tell
                 let mut target_left = left_rect.clone();
                 if right_policy == WindowPlacementPolicy::FixedUtility {
                     let rw = right_bounds.as_ref().map(|b| b.w).unwrap_or(360.0);
-                    let main_w = (mon.width as f64 - rw - 48.0).max(left_rect.w);
+                    let main_w = (usable.w - rw - 24.0).max(left_rect.w);
                     target_left.w = main_w;
                 }
                 let lc_x = target_left.x + target_left.w / 2.0;
@@ -2273,13 +2342,7 @@ end tell
                     .as_ref()
                     .map(|b| (b.w, b.h))
                     .unwrap_or((360.0, 480.0));
-                let screen_rect = UiRect {
-                    x: mon.x as f64,
-                    y: mon.y as f64,
-                    w: mon.width as f64,
-                    h: mon.height as f64,
-                };
-                let (px, py) = compute_natural_anchor_position(&screen_rect, (nw, nh), "right", 28.0, 6.0);
+                let (px, py) = compute_natural_anchor_position(&usable, (nw, nh), "right", 0.0, 0.0);
                 self.show_cursor(px + nw / 2.0, py + 24.0, &format!("Position · {right_app}"), None);
                 self.set_macos_window_position_only(&right_app, px, py)?;
                 notes.push(format!("'{right_app}' gardé à sa taille naturelle"));
@@ -2287,8 +2350,8 @@ end tell
                 let mut target_right = right_rect.clone();
                 if left_policy == WindowPlacementPolicy::FixedUtility {
                     let lw = left_bounds.as_ref().map(|b| b.w).unwrap_or(360.0);
-                    let x_start = mon.x as f64 + lw + 36.0;
-                    let main_w = (mon.x as f64 + mon.width as f64 - x_start - 12.0).max(right_rect.w);
+                    let x_start = usable.x + lw + 24.0;
+                    let main_w = (usable.x + usable.w - x_start).max(right_rect.w);
                     target_right.x = x_start;
                     target_right.w = main_w;
                 }
@@ -2302,6 +2365,9 @@ end tell
                 }
             }
 
+            // Bring BOTH tiled windows visibly above background apps
+            Self::activate_macos_app(&right_app);
+            thread::sleep(Duration::from_millis(80));
             Self::activate_macos_app(&resolved_target);
             self.set_target_app(Some(resolved_target.clone()));
 
@@ -2363,15 +2429,16 @@ end tell
 
         // Tile / snap / move_to_screen
         let mon = self.resolve_target_monitor(screen_idx)?;
+        let usable = self.macos_usable_screen_rect(&mon);
         let layout_key = if action == "move_to_screen" { "center" } else { action };
         let rect = compute_window_layout_rect(
-            mon.x as f64,
-            mon.y as f64,
-            mon.width as f64,
-            mon.height as f64,
+            usable.x,
+            usable.y,
+            usable.w,
+            usable.h,
             layout_key,
-            28.0,
-            6.0,
+            0.0,
+            0.0,
         )
         .ok_or_else(|| {
             format!("Action manage_window inconnue : '{action}'. Valides : list, focus, left, right, top, bottom, top_left, top_right, bottom_left, bottom_right, center, maximize, minimize, fullscreen, side_by_side, move_to_screen, move_to_desktop.")
@@ -2388,13 +2455,7 @@ end tell
         if policy == WindowPlacementPolicy::FixedUtility && is_resize_window_layout(layout_key) {
             let cur = self.macos_window_bounds(&resolved_target);
             let (nw, nh) = cur.as_ref().map(|b| (b.w, b.h)).unwrap_or((360.0, 480.0));
-            let screen_rect = UiRect {
-                x: mon.x as f64,
-                y: mon.y as f64,
-                w: mon.width as f64,
-                h: mon.height as f64,
-            };
-            let (px, py) = compute_natural_anchor_position(&screen_rect, (nw, nh), layout_key, 28.0, 6.0);
+            let (px, py) = compute_natural_anchor_position(&usable, (nw, nh), layout_key, 0.0, 0.0);
             self.show_cursor(px + nw / 2.0, py + 24.0, &format!("Position · {resolved_target}"), None);
             self.set_macos_window_position_only(&resolved_target, px, py)?;
             self.set_target_app(Some(resolved_target.clone()));
@@ -2410,13 +2471,13 @@ end tell
         let effective_rect = if should_upgrade_large {
             // Keep creative/DAW/IDE apps usable instead of squeezing them into tiny quadrants
             compute_window_layout_rect(
-                mon.x as f64,
-                mon.y as f64,
-                mon.width as f64,
-                mon.height as f64,
+                usable.x,
+                usable.y,
+                usable.w,
+                usable.h,
                 "maximize",
-                28.0,
-                6.0,
+                0.0,
+                0.0,
             )
             .unwrap_or(rect)
         } else {
