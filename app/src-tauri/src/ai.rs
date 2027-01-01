@@ -936,7 +936,8 @@ fn build_system_instruction(
      1. Identifie d'abord l'objet, le titre ou la référence visible dans la photo.
      2. Ouvre d'abord le bon site ou la bonne app (**ex. `open_search(site=\"amazon\", query=\"<produit exact>\")`**, `open_url` ou `launch_app`).
      3. Lis la **vraie page en direct** (`browser_extract()` / `get_ui_tree()` / `inspect_screen(scope=\"window\")`) avant de cliquer.
-   - Ne prétends JAMAIS qu'un article a été ajouté au panier sans avoir réellement ouvert Amazon et cliqué sur le vrai bouton **« Ajouter au panier »** visible sur la page live !{}",
+   - Ne prétends JAMAIS qu'un article a été ajouté au panier sans avoir réellement ouvert Amazon et cliqué sur le vrai bouton **« Ajouter au panier »** visible sur la page live !
+13) CONTINUITÉ DE CONVERSATION : Garde toujours en mémoire TOUT l'historique de la discussion en cours (produits, sites, apps, fichiers, pièces jointes, actions et résultats précédents) pour résoudre naturellement les références implicites (« ça », « celui-là », « le même », « ajoute-le », « change », « continue », « montre-le moi »). Ne redemande JAMAIS une info déjà donnée plus haut dans le fil !{}",
         base_prompt,
         os_hint,
         memory_block,
@@ -2188,12 +2189,12 @@ fn call_gemini_agent_loop(
         .history
         .iter()
         .rev()
-        .take(6)
+        .take(14)
         .rev()
         .filter(|h| !h.text.trim().is_empty())
         .map(|h| {
             let role = if h.role == "assistant" { "model" } else { "user" };
-            let snippet: String = h.text.chars().take(400).collect();
+            let snippet: String = h.text.chars().take(1400).collect();
             json!({ "role": role, "parts": [{ "text": snippet }] })
         })
         .collect();
@@ -2492,12 +2493,12 @@ fn call_claude_agent_loop(
         .history
         .iter()
         .rev()
-        .take(6)
+        .take(14)
         .rev()
         .filter(|h| !h.text.trim().is_empty())
         .map(|h| {
             let role = if h.role == "assistant" { "assistant" } else { "user" };
-            let snippet: String = h.text.chars().take(400).collect();
+            let snippet: String = h.text.chars().take(1400).collect();
             json!({ "role": role, "content": snippet })
         })
         .collect();
@@ -2822,10 +2823,10 @@ fn call_openai_agent_loop(
     let auth_header = format!("Bearer {}", req.api_key.trim());
 
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_instruction })];
-    for h in req.history.iter().rev().take(6).rev() {
+    for h in req.history.iter().rev().take(14).rev() {
         if !h.text.trim().is_empty() {
             let role = if h.role == "assistant" { "assistant" } else { "user" };
-            let snippet: String = h.text.chars().take(400).collect();
+            let snippet: String = h.text.chars().take(1400).collect();
             messages.push(json!({ "role": role, "content": snippet }));
         }
     }
@@ -3180,10 +3181,10 @@ fn call_ollama_agent_loop(
     );
 
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_instruction })];
-    for h in req.history.iter().rev().take(6).rev() {
+    for h in req.history.iter().rev().take(14).rev() {
         if !h.text.trim().is_empty() {
             let role = if h.role == "assistant" { "assistant" } else { "user" };
-            let snippet: String = h.text.chars().take(400).collect();
+            let snippet: String = h.text.chars().take(1400).collect();
             messages.push(json!({ "role": role, "content": snippet }));
         }
     }

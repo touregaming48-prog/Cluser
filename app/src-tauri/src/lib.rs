@@ -14,7 +14,7 @@ use permissions::PermissionGate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -27,7 +27,8 @@ struct SharedState {
     browser: BrowserBridge,
     perm_gate: PermissionGate,
     mic_recorder: Mutex<Option<(Child, std::path::PathBuf)>>,
-    tts_child: Mutex<Option<Child>>,
+    tts_child: Arc<Mutex<Option<Child>>>,
+    tts_gen: Arc<AtomicU64>,
 }
 
 #[derive(Serialize)]
@@ -1353,8 +1354,246 @@ fn get_keychain_status() -> String {
     keychain::vault_label().to_string()
 }
 
+fn extract_gemini_tts_audio_b64(resp: &serde_json::Value) -> Option<String> {
+    if let Some(data) = resp
+        .get("output_audio")
+        .and_then(|o| o.get("data"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(data.to_string());
+    }
+    let steps = resp.get("steps")?.as_array()?;
+    let mut last_audio: Option<String> = None;
+    for step in steps {
+        if step.get("type").and_then(serde_json::Value::as_str) != Some("model_output") {
+            continue;
+        }
+        if let Some(contents) = step.get("content").and_then(serde_json::Value::as_array) {
+            for item in contents {
+                if item.get("type").and_then(serde_json::Value::as_str) == Some("audio") {
+                    if let Some(d) = item
+                        .get("data")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        last_audio = Some(d.to_string());
+                    }
+                }
+            }
+        }
+    }
+    last_audio
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn pick_best_macos_voice_from_list(list_output: &str, locale: &str) -> Option<String> {
+    let lang = locale.trim().to_lowercase();
+    let (lang_prefixes, preferred_bases): (&[&str], &[&str]) = match lang.as_str() {
+        "fr" => (
+            &["fr_FR", "fr_CA", "fr_BE", "fr_CH"],
+            &["Audrey", "Aurélie", "Thomas", "Amélie", "Nicolas", "Chantal"],
+        ),
+        "zh" => (&["zh_CN", "zh_TW", "zh_HK"], &["Tingting", "Meijia", "Sinji"]),
+        _ => (
+            &["en_US", "en_GB", "en_AU"],
+            &["Ava", "Zoe", "Allison", "Samantha", "Daniel", "Serena"],
+        ),
+    };
+
+    let mut best: Option<(i32, String)> = None;
+    for line in list_output.lines() {
+        let trimmed = line.trim();
+        let Some(hash_idx) = trimmed.find('#') else {
+            continue;
+        };
+        let header = trimmed[..hash_idx].trim();
+        let matches_lang = lang_prefixes.iter().any(|p| header.contains(p));
+        if !matches_lang {
+            continue;
+        }
+        // Voice name is everything before the locale code (e.g. "Audrey (Premium)    fr_FR")
+        let mut voice_name = header.to_string();
+        for p in lang_prefixes {
+            if let Some(pos) = header.rfind(p) {
+                voice_name = header[..pos].trim().to_string();
+                break;
+            }
+        }
+        if voice_name.is_empty() {
+            continue;
+        }
+        let low = voice_name.to_lowercase();
+        let mut score = 10;
+        if low.contains("premium") {
+            score += 100;
+        } else if low.contains("enhanced") || low.contains("améliorée") {
+            score += 70;
+        }
+        // Prefer natural human voices over Eloquence novelty voices
+        if ["grandma", "grandpa", "rocko", "eddy", "flo", "reed", "sandy", "shelley", "jacques"]
+            .iter()
+            .any(|bad| low.contains(bad))
+        {
+            score -= 40;
+        }
+        for (idx, base) in preferred_bases.iter().enumerate() {
+            if low.contains(&base.to_lowercase()) {
+                score += 40 - (idx as i32 * 4);
+                break;
+            }
+        }
+        if best.as_ref().is_none_or(|(b, _)| score > *b) {
+            best = Some((score, voice_name));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn fetch_neural_tts_wav(text: &str, locale: &str) -> Option<Vec<u8>> {
+    let keys = keychain::load_api_keys_secure().ok().flatten()?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(8))
+        .build();
+
+    let style_hint = match locale.trim().to_lowercase().as_str() {
+        "fr" => "warm, natural, friendly French conversation",
+        "zh" => "warm, natural, friendly conversational tone",
+        _ => "warm, natural, friendly conversational tone",
+    };
+
+    if let Some(gemini_key) = keys.get("gemini").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let body = json!({
+            "model": "gemini-3.8-flash-tts",
+            "input": [{
+                "type": "user_input",
+                "content": [{
+                    "type": "text",
+                    "text": text,
+                    "annotations": [{
+                        "type": "speech_metadata",
+                        "style": style_hint
+                    }]
+                }]
+            }],
+            "response_format": { "type": "audio" },
+            "generation_config": {
+                "speech_config": [{ "voice": "Kore" }]
+            }
+        });
+        if let Ok(resp) = agent
+            .post("https://generativelanguage.googleapis.com/v1beta/interactions")
+            .set("x-goog-api-key", gemini_key)
+            .set("Content-Type", "application/json")
+            .send_json(body)
+        {
+            if let Ok(val) = resp.into_json::<serde_json::Value>() {
+                if let Some(b64) = extract_gemini_tts_audio_b64(&val) {
+                    if let Ok(bytes) = macos_exec::decode_base64_bytes(&b64) {
+                        if bytes.len() > 256 {
+                            return Some(bytes);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(openai_key) = keys.get("openai").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let body = json!({
+            "model": "tts-1",
+            "voice": "nova",
+            "input": text,
+            "response_format": "wav"
+        });
+        if let Ok(resp) = agent
+            .post("https://api.openai.com/v1/audio/speech")
+            .set("Authorization", &format!("Bearer {openai_key}"))
+            .set("Content-Type", "application/json")
+            .send_json(body)
+        {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            if resp.into_reader().take(6 * 1024 * 1024).read_to_end(&mut bytes).is_ok()
+                && bytes.len() > 256
+            {
+                return Some(bytes);
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn spawn_local_tts_fallback(clean: &str, locale: &str) -> Option<Child> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        let voice = Command::new("say")
+            .args(["-v", "?"])
+            .output()
+            .ok()
+            .and_then(|out| {
+                let txt = String::from_utf8_lossy(&out.stdout);
+                pick_best_macos_voice_from_list(&txt, locale)
+            })
+            .unwrap_or_else(|| match locale.trim().to_lowercase().as_str() {
+                "fr" => "Amélie".to_string(),
+                "zh" => "Tingting".to_string(),
+                _ => "Samantha".to_string(),
+            });
+        Command::new("say")
+            .args(["-v", &voice, "-r", "174", clean])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .or_else(|_| {
+                Command::new("say")
+                    .args(["-r", "174", clean])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            })
+            .ok()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let lang_tag = match locale.trim().to_lowercase().as_str() {
+            "fr" => "fr-",
+            "zh" => "zh-",
+            _ => "en-",
+        };
+        let ps = r#"
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try {
+    $v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name.ToLower().StartsWith($env:CLUSER_TTS_LOCALE) } | Select-Object -First 1
+    if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }
+} catch {}
+$s.Rate = 0
+$s.Speak($env:CLUSER_TTS_TEXT)
+"#;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .env("CLUSER_TTS_TEXT", clean)
+            .env("CLUSER_TTS_LOCALE", lang_tag)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .ok()
+    }
+}
+
 #[tauri::command]
 fn stop_tts(state: State<SharedState>) -> Result<(), String> {
+    state.tts_gen.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut guard) = state.tts_child.lock() {
         if let Some(mut child) = guard.take() {
             let _ = child.kill();
@@ -1378,72 +1617,75 @@ fn speak_tts(state: State<SharedState>, text: String, locale: String) -> Result<
         return Ok(());
     }
     let _ = stop_tts(state.clone());
+    let my_gen = state.tts_gen.load(Ordering::SeqCst);
+    let tts_gen = state.tts_gen.clone();
+    let tts_child = state.tts_child.clone();
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        use std::process::{Command, Stdio};
-        let voice = match locale.trim().to_lowercase().as_str() {
-            "fr" => "Thomas",
-            "zh" => "Tingting",
-            _ => "Samantha",
-        };
-        let child = Command::new("say")
-            .args(["-v", voice, "-r", "195", &clean])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .or_else(|_| {
-                Command::new("say")
-                    .args(["-r", "195", &clean])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-            })
-            .map_err(|e| format!("macOS TTS failed: {e}"))?;
-        if let Ok(mut guard) = state.tts_child.lock() {
-            *guard = Some(child);
-        }
-        Ok(())
-    }
+        thread::spawn(move || {
+            let neural_wav = fetch_neural_tts_wav(&clean, &locale);
+            if tts_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let spawned: Option<Child> = if let Some(wav_bytes) = neural_wav {
+                let wav_path = std::env::temp_dir().join(format!("cluser_tts_{my_gen}.wav"));
+                if std::fs::write(&wav_path, &wav_bytes).is_ok() {
+                    #[cfg(target_os = "macos")]
+                    {
+                        use std::process::{Command, Stdio};
+                        Command::new("afplay")
+                            .arg(&wav_path)
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                            .ok()
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        use std::process::{Command, Stdio};
+                        const CREATE_NO_WINDOW: u32 = 0x08000000;
+                        Command::new("powershell")
+                            .args([
+                                "-NoProfile",
+                                "-NonInteractive",
+                                "-Command",
+                                "$p = New-Object System.Media.SoundPlayer($env:CLUSER_TTS_WAV); $p.PlaySync()",
+                            ])
+                            .env("CLUSER_TTS_WAV", wav_path.to_string_lossy().to_string())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .spawn()
+                            .ok()
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let lang_tag = match locale.trim().to_lowercase().as_str() {
-            "fr" => "fr-",
-            "zh" => "zh-",
-            _ => "en-",
-        };
-        let ps = r#"
-Add-Type -AssemblyName System.Speech
-$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-try {
-    $v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name.ToLower().StartsWith($env:CLUSER_TTS_LOCALE) } | Select-Object -First 1
-    if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }
-} catch {}
-$s.Rate = 1
-$s.Speak($env:CLUSER_TTS_TEXT)
-"#;
-        let child = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
-            .env("CLUSER_TTS_TEXT", &clean)
-            .env("CLUSER_TTS_LOCALE", lang_tag)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Windows TTS failed: {e}"))?;
-        if let Ok(mut guard) = state.tts_child.lock() {
-            *guard = Some(child);
-        }
+            let child_opt = spawned.or_else(|| spawn_local_tts_fallback(&clean, &locale));
+            if let Some(child) = child_opt {
+                if tts_gen.load(Ordering::SeqCst) != my_gen {
+                    let mut c = child;
+                    let _ = c.kill();
+                    let _ = c.wait();
+                    return;
+                }
+                if let Ok(mut guard) = tts_child.lock() {
+                    *guard = Some(child);
+                }
+            }
+        });
         Ok(())
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (state, locale);
+        let _ = (my_gen, tts_gen, tts_child, locale);
         Ok(())
     }
 }
@@ -2061,7 +2303,8 @@ pub fn run() {
                 browser,
                 perm_gate: PermissionGate::new(),
                 mic_recorder: Mutex::new(None),
-                tts_child: Mutex::new(None),
+                tts_child: Arc::new(Mutex::new(None)),
+                tts_gen: Arc::new(AtomicU64::new(0)),
             });
             let _ = configure_overlay_window(app.handle());
             let _ = setup_app_menu(app);
@@ -2395,5 +2638,54 @@ mod replay_macro_tests {
                 "meta tool '{blocked}' must be blocked in replay_macro"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tts_tests {
+    use super::*;
+
+    #[test]
+    fn extract_gemini_tts_audio_supports_both_shapes() {
+        let shorthand = json!({ "output_audio": { "data": "UklGRg==" } });
+        assert_eq!(extract_gemini_tts_audio_b64(&shorthand).as_deref(), Some("UklGRg=="));
+
+        let rest_steps = json!({
+            "steps": [
+                { "type": "user_input", "content": [{ "type": "text", "text": "hi" }] },
+                { "type": "model_output", "content": [{ "type": "audio", "data": "OLD" }] },
+                { "type": "model_output", "content": [{ "type": "audio", "data": "FINAL_WAV" }] }
+            ]
+        });
+        assert_eq!(extract_gemini_tts_audio_b64(&rest_steps).as_deref(), Some("FINAL_WAV"));
+        assert!(extract_gemini_tts_audio_b64(&json!({})).is_none());
+    }
+
+    #[test]
+    fn pick_best_macos_voice_prefers_premium_and_avoids_novelty() {
+        let sample = "\
+Jacques             fr_FR    # Bonjour\n\
+Eddy (Français (France)) fr_FR    # Bonjour\n\
+Amélie              fr_CA    # Bonjour\n\
+Thomas (Français (France)) fr_FR    # Bonjour\n\
+Audrey (Premium)    fr_FR    # Bonjour\n\
+Samantha            en_US    # Hello\n";
+        assert_eq!(
+            pick_best_macos_voice_from_list(sample, "fr").as_deref(),
+            Some("Audrey (Premium)")
+        );
+        assert_eq!(
+            pick_best_macos_voice_from_list(sample, "en").as_deref(),
+            Some("Samantha")
+        );
+
+        let basic_only = "\
+Jacques             fr_FR    # Bonjour\n\
+Thomas (Français (France)) fr_FR    # Bonjour\n\
+Amélie              fr_CA    # Bonjour\n";
+        assert_eq!(
+            pick_best_macos_voice_from_list(basic_only, "fr").as_deref(),
+            Some("Thomas (Français (France))")
+        );
     }
 }

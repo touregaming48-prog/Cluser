@@ -1049,6 +1049,8 @@ function saveMemoryPrefs(): void {
 function speakResponseText(text: string): void {
   const clean = text
     .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, " ")
     .replace(/[`*#_>-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -2095,8 +2097,26 @@ async function executePromptWithModel(
     try {
       const recentHistory = messages
         .slice(0, -1)
-        .slice(-6)
-        .map((m) => ({ role: m.role, text: m.text.slice(0, 400) }));
+        .filter((m) => !m.isLive && !m.needsSetup && !m.isOffline && m.text.trim().length > 0)
+        .slice(-14)
+        .map((m) => {
+          const extras: string[] = [];
+          if (m.attachmentNames && m.attachmentNames.length > 0) {
+            extras.push(`[Pièces jointes : ${m.attachmentNames.join(", ")}]`);
+          }
+          if (m.traces && m.traces.length > 0) {
+            const topTools = m.traces
+              .slice(0, 5)
+              .map((tr) => (tr.summary ? `${tr.tool}: ${tr.summary.slice(0, 60)}` : tr.tool))
+              .join(" | ");
+            extras.push(`[Actions : ${topTools}]`);
+          }
+          const body = m.text.slice(0, 1200);
+          return {
+            role: m.role,
+            text: extras.length > 0 ? `${body}\n${extras.join("\n")}`.slice(0, 1400) : body,
+          };
+        });
 
       const resp = await invoke<AiPromptResponse>("send_ai_prompt", {
         request: {
