@@ -422,6 +422,171 @@ pub fn read_local_file(raw_path: &str, max_chars: usize) -> Result<String, Strin
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LoadedChatAttachment {
+    pub name: String,
+    pub kind: String,
+    pub mime_type: String,
+    pub data: String,
+    pub badge: String,
+}
+
+const MAX_CHAT_IMAGE_RAW_BYTES: u64 = 6 * 1024 * 1024;
+const MAX_CHAT_DOC_RAW_BYTES: u64 = 15 * 1024 * 1024;
+const MAX_CHAT_EXTRACTED_CHARS: usize = 12_000;
+
+fn supported_image_mime(ext: &str) -> Option<&'static str> {
+    match ext {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn attachment_badge_for_ext(ext: &str, is_image: bool) -> String {
+    if is_image {
+        return "IMG".to_string();
+    }
+    match ext {
+        "pdf" | "docx" | "odt" | "xlsx" | "pptx" | "rtf" | "doc" | "html" | "htm" | "csv"
+        | "json" | "md" | "txt" | "xml" | "yaml" | "yml" | "rs" | "ts" | "js" | "py" | "css" => {
+            ext.to_ascii_uppercase()
+        }
+        "" => "FILE".to_string(),
+        other => other.chars().take(5).collect::<String>().to_ascii_uppercase(),
+    }
+}
+
+fn is_rich_or_binary_doc_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "docx" | "odt" | "xlsx" | "pptx" | "rtf" | "doc" | "html" | "htm" | "pdf"
+    )
+}
+
+pub fn load_chat_attachment_from_path(raw_path: &str) -> Result<LoadedChatAttachment, String> {
+    let target = ensure_safe_path(&resolve_user_path(raw_path)?)?;
+    if !target.is_file() {
+        return Err(format!(
+            "'{}' n'est pas un fichier valide.",
+            display_clean_path(&target)
+        ));
+    }
+    let meta = fs::metadata(&target).map_err(|e| format!("Erreur métadonnées : {e}"))?;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("fichier")
+        .to_string();
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if let Some(mime) = supported_image_mime(&ext) {
+        if meta.len() > MAX_CHAT_IMAGE_RAW_BYTES {
+            return Err(format!("{name} dépasse 6 Mo (limite image pour le chat)."));
+        }
+        let bytes = fs::read(&target).map_err(|e| format!("Lecture image impossible : {e}"))?;
+        let b64 = crate::macos_exec::encode_base64_bytes(&bytes);
+        return Ok(LoadedChatAttachment {
+            name,
+            kind: "image".to_string(),
+            mime_type: mime.to_string(),
+            data: b64,
+            badge: "IMG".to_string(),
+        });
+    }
+
+    if meta.len() > MAX_CHAT_DOC_RAW_BYTES {
+        return Err(format!("{name} dépasse 15 Mo (limite document)."));
+    }
+
+    let text = read_local_file(raw_path, MAX_CHAT_EXTRACTED_CHARS)?;
+    if text.starts_with("Binary file \"") {
+        return Err(format!("Format binaire non pris en charge pour le chat : {name}"));
+    }
+
+    Ok(LoadedChatAttachment {
+        name,
+        kind: "text".to_string(),
+        mime_type: "text/plain".to_string(),
+        data: text,
+        badge: attachment_badge_for_ext(&ext, false),
+    })
+}
+
+pub fn load_chat_attachment_from_bytes(
+    filename: &str,
+    bytes: &[u8],
+) -> Result<LoadedChatAttachment, String> {
+    let clean_name = Path::new(filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("attachment.txt")
+        .to_string();
+    let ext = Path::new(&clean_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if let Some(mime) = supported_image_mime(&ext) {
+        if bytes.len() as u64 > MAX_CHAT_IMAGE_RAW_BYTES {
+            return Err(format!("{clean_name} dépasse 6 Mo (limite image)."));
+        }
+        return Ok(LoadedChatAttachment {
+            name: clean_name,
+            kind: "image".to_string(),
+            mime_type: mime.to_string(),
+            data: crate::macos_exec::encode_base64_bytes(bytes),
+            badge: "IMG".to_string(),
+        });
+    }
+
+    if bytes.len() as u64 > MAX_CHAT_DOC_RAW_BYTES {
+        return Err(format!("{clean_name} dépasse 15 Mo (limite document)."));
+    }
+
+    let raw_text = if is_rich_or_binary_doc_ext(&ext) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_dir = std::env::temp_dir().join("cluser-chat-att");
+        fs::create_dir_all(&tmp_dir).map_err(|e| format!("Temp dir error: {e}"))?;
+        let tmp_path = tmp_dir.join(format!("att_{}_{}.{}", std::process::id(), stamp, ext));
+        fs::write(&tmp_path, bytes).map_err(|e| format!("Temp write error: {e}"))?;
+        let extracted = match ext.as_str() {
+            "docx" | "odt" | "xlsx" | "pptx" => extract_office_zip_text(&tmp_path, &ext),
+            "rtf" | "doc" | "html" | "htm" => extract_rich_doc_text(&tmp_path),
+            "pdf" => extract_pdf_text(&tmp_path),
+            _ => Err("Unsupported document format".to_string()),
+        };
+        let _ = fs::remove_file(&tmp_path);
+        extracted?
+    } else {
+        String::from_utf8_lossy(bytes).to_string()
+    };
+
+    let safe_text = redact_file_secrets(&raw_text);
+    let snippet: String = safe_text.chars().take(MAX_CHAT_EXTRACTED_CHARS).collect();
+    if snippet.trim().is_empty() {
+        return Err(format!("Aucun texte exploitable extrait de {clean_name}."));
+    }
+    Ok(LoadedChatAttachment {
+        name: clean_name,
+        kind: "text".to_string(),
+        mime_type: "text/plain".to_string(),
+        data: snippet,
+        badge: attachment_badge_for_ext(&ext, false),
+    })
+}
+
 #[cfg(any(target_os = "windows", test))]
 fn extract_html_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
@@ -1778,5 +1943,31 @@ EMPTY_KEY=\n";
         assert!(!redacted.contains("test-secret-value"));
         assert!(!redacted.contains("xyz-secret"));
         assert!(!redacted.contains("super-secret-pgp-body"));
+    }
+
+    #[test]
+    fn chat_attachment_loader_handles_images_docs_and_blocks_secrets() {
+        let img = load_chat_attachment_from_bytes("photo.png", b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(img.kind, "image");
+        assert_eq!(img.mime_type, "image/png");
+        assert_eq!(img.badge, "IMG");
+        assert!(!img.data.is_empty());
+
+        let html = load_chat_attachment_from_bytes(
+            "notes.html",
+            b"<html><body><h1>Rapport Q1</h1><script>evil()</script><p>Tout va bien.</p></body></html>",
+        )
+        .unwrap();
+        assert_eq!(html.kind, "text");
+        assert_eq!(html.badge, "HTML");
+        assert!(html.data.contains("Rapport Q1"));
+        assert!(html.data.contains("Tout va bien."));
+        assert!(!html.data.contains("evil()"));
+
+        let huge_img = vec![0u8; (MAX_CHAT_IMAGE_RAW_BYTES + 1) as usize];
+        assert!(load_chat_attachment_from_bytes("huge.jpg", &huge_img).is_err());
+
+        assert!(load_chat_attachment_from_path("/Users/test/.env").is_err());
+        assert!(load_chat_attachment_from_path("/Users/test/.ssh/id_rsa").is_err());
     }
 }

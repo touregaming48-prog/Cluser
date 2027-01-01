@@ -1287,6 +1287,19 @@ fn save_text_export(filename: String, content: String) -> Result<String, String>
 }
 
 #[tauri::command]
+fn read_chat_attachment_path(path: String) -> Result<fs_tools::LoadedChatAttachment, String> {
+    fs_tools::load_chat_attachment_from_path(&path)
+}
+
+#[tauri::command]
+fn read_chat_attachment_bytes(
+    name: String,
+    bytes: Vec<u8>,
+) -> Result<fs_tools::LoadedChatAttachment, String> {
+    fs_tools::load_chat_attachment_from_bytes(&name, &bytes)
+}
+
+#[tauri::command]
 fn trigger_emergency_stop(
     app: AppHandle,
     state: State<SharedState>,
@@ -2086,6 +2099,8 @@ pub fn run() {
             open_external_url,
             download_and_launch_update,
             save_text_export,
+            read_chat_attachment_path,
+            read_chat_attachment_bytes,
             trigger_emergency_stop,
             send_permission_decision,
             resolve_user_takeover,

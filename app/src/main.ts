@@ -1,6 +1,7 @@
 import "./styles.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { CoreToAppEvent, PermissionScope } from "../../protocol/ipc-events";
 import { LOCALE_LABELS, TRANSLATIONS, type Locale } from "./i18n";
 import {
@@ -102,6 +103,7 @@ interface ChatAttachmentItem {
   mime_type: string;
   data: string;
   previewUrl?: string;
+  badge?: string;
 }
 
 interface PendingTakeover {
@@ -1084,6 +1086,63 @@ function stopSpeaking(): void {
   }
 }
 
+interface LoadedChatAttachmentDto {
+  name: string;
+  kind: "image" | "text";
+  mime_type: string;
+  data: string;
+  badge: string;
+}
+
+const RICH_DOC_EXT_RE = /\.(pdf|docx|odt|xlsx|pptx|rtf|doc|html|htm)$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+
+function attachmentBadgeFromName(name: string, kind: "image" | "text"): string {
+  if (kind === "image") return "IMG";
+  const m = /\.([a-z0-9]{1,5})$/i.exec(name);
+  return m ? m[1].toUpperCase() : "FILE";
+}
+
+async function addAttachmentPaths(paths: string[]): Promise<void> {
+  if (paths.length === 0) return;
+  let added = 0;
+  for (const path of paths) {
+    if (pendingAttachments.length >= 4) {
+      showToast(L("Maximum 4 pièces jointes par message.", "Maximum 4 attachments per prompt."));
+      break;
+    }
+    try {
+      const dto = await invoke<LoadedChatAttachmentDto>("read_chat_attachment_path", { path });
+      pendingAttachments = [
+        ...pendingAttachments,
+        {
+          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: dto.name,
+          kind: dto.kind,
+          mime_type: dto.mime_type,
+          data: dto.data,
+          badge: dto.badge,
+          previewUrl:
+            dto.kind === "image" ? `data:${dto.mime_type};base64,${dto.data}` : undefined,
+        },
+      ];
+      added += 1;
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+  if (added > 0) {
+    if (activeTab !== "prompt") activeTab = "prompt";
+    showToast(
+      L(
+        `${added} fichier${added > 1 ? "s" : ""} ajouté${added > 1 ? "s" : ""} au prompt.`,
+        `${added} attachment${added > 1 ? "s" : ""} added.`
+      )
+    );
+  }
+  render();
+}
+
 async function addFilesAsAttachments(fileList: FileList | File[]): Promise<void> {
   const files = Array.from(fileList);
   for (const file of files) {
@@ -1091,16 +1150,19 @@ async function addFilesAsAttachments(fileList: FileList | File[]): Promise<void>
       showToast(L("Maximum 4 pièces jointes par message.", "Maximum 4 attachments per prompt."));
       break;
     }
-    if (file.size > 4 * 1024 * 1024) {
+    const isImg = file.type.startsWith("image/") || IMAGE_EXT_RE.test(file.name);
+    const isRichDoc = RICH_DOC_EXT_RE.test(file.name);
+    const maxBytes = isImg ? 6 * 1024 * 1024 : 15 * 1024 * 1024;
+    if (file.size > maxBytes) {
       showToast(
         L(
-          `${file.name} dépasse 4 Mo (trop lourd pour le chat).`,
-          `${file.name} exceeds 4 MB limit.`
+          `${file.name} dépasse ${isImg ? "6 Mo" : "15 Mo"} (limite pour le chat).`,
+          `${file.name} exceeds ${isImg ? "6 MB" : "15 MB"} limit.`
         )
       );
       continue;
     }
-    if (file.type.startsWith("image/")) {
+    if (isImg) {
       const dataUrl = await new Promise<string>((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result ?? ""));
@@ -1118,8 +1180,30 @@ async function addFilesAsAttachments(fileList: FileList | File[]): Promise<void>
             mime_type: file.type || "image/png",
             data: dataUrl.slice(comma + 1),
             previewUrl: dataUrl,
+            badge: "IMG",
           },
         ];
+      }
+    } else if (isRichDoc) {
+      try {
+        const buf = await file.arrayBuffer();
+        const dto = await invoke<LoadedChatAttachmentDto>("read_chat_attachment_bytes", {
+          name: file.name,
+          bytes: Array.from(new Uint8Array(buf)),
+        });
+        pendingAttachments = [
+          ...pendingAttachments,
+          {
+            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: dto.name,
+            kind: "text",
+            mime_type: dto.mime_type,
+            data: dto.data,
+            badge: dto.badge,
+          },
+        ];
+      } catch (err) {
+        showToast(String(err));
       }
     } else {
       const text = await file.text().catch(() => "");
@@ -1132,8 +1216,16 @@ async function addFilesAsAttachments(fileList: FileList | File[]): Promise<void>
             kind: "text",
             mime_type: file.type || "text/plain",
             data: text.slice(0, 12_000),
+            badge: attachmentBadgeFromName(file.name || "document.txt", "text"),
           },
         ];
+      } else {
+        showToast(
+          L(
+            `Impossible de lire ${file.name} comme texte.`,
+            `Unable to read ${file.name} as text.`
+          )
+        );
       }
     }
   }
@@ -2892,7 +2984,7 @@ function renderPromptPage(): string {
                             <button type="button" class="att-del" data-del-att="${att.id}">×</button>
                           </div>`
                         : `<div class="att-chip">
-                            ${ICONS.paperclip}
+                            <span class="att-badge">${escapeHtml(att.badge ?? attachmentBadgeFromName(att.name, "text"))}</span>
                             <span>${escapeHtml(att.name)}</span>
                             <button type="button" class="att-del" data-del-att="${att.id}">×</button>
                           </div>`
@@ -2901,7 +2993,8 @@ function renderPromptPage(): string {
                 </div>`
               : ""
           }
-          <input id="chat-file-input" type="file" multiple accept="image/*,.txt,.md,.csv,.json,.js,.ts,.py,.rs,.html,.css,.xml,.yaml,.yml,.log" style="display:none;" />
+          <div class="composer-drop-hint">${L("Dépose tes photos, PDF, Word, Excel, PowerPoint, ODT, RTF ou texte", "Drop photos, PDF, Word, Excel, PowerPoint, ODT, RTF or text files")}</div>
+          <input id="chat-file-input" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.odt,.xlsx,.pptx,.rtf,.doc,.html,.htm,.txt,.md,.csv,.json,.js,.ts,.py,.rs,.css,.xml,.yaml,.yml,.log" style="display:none;" />
           <textarea
             id="prompt-input"
             class="composer-input"
@@ -6842,6 +6935,26 @@ async function bootstrap(): Promise<void> {
       }
     }),
   ]);
+
+  // Native Tauri v2 OS drag-and-drop (Finder / Windows Explorer -> photos, PDF, DOCX, ODT, XLSX, PPTX, HTML, RTF, TXT)
+  try {
+    await getCurrentWebview().onDragDropEvent((event) => {
+      const dz = document.querySelector<HTMLDivElement>("#composer-dropzone");
+      if (event.payload.type === "enter" || event.payload.type === "over") {
+        dz?.classList.add("is-dragover");
+      } else if (event.payload.type === "leave") {
+        dz?.classList.remove("is-dragover");
+      } else if (event.payload.type === "drop") {
+        dz?.classList.remove("is-dragover");
+        const paths = event.payload.paths ?? [];
+        if (paths.length > 0) {
+          void addAttachmentPaths(paths);
+        }
+      }
+    });
+  } catch (err) {
+    console.error("[cluser] onDragDropEvent error:", err);
+  }
 
   // 2) Charger les infos initiales en parallèle sans qu'un appel lent ou en erreur ne bloque les autres
   await Promise.allSettled([
