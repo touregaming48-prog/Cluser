@@ -432,7 +432,6 @@ fn parse_win_hwnd_id(id: &str) -> Option<isize> {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn detect_focus_interference(front: &str, target: &str) -> bool {
     let f = front.trim();
     let t = target.trim();
@@ -446,7 +445,6 @@ fn detect_focus_interference(front: &str, target: &str) -> bool {
     !target_matches_frontmost(f, t)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn target_matches_frontmost(front: &str, target: &str) -> bool {
     let f = front.trim().to_lowercase();
     let t = target.trim().to_lowercase();
@@ -461,6 +459,11 @@ fn target_matches_frontmost(front: &str, target: &str) -> bool {
         ("apple music", "music"),
         ("google chrome", "chrome"),
         ("visual studio code", "code"),
+        ("bloc-notes", "notepad"),
+        ("calculatrice", "calc"),
+        ("explorateur", "explorer"),
+        ("microsoft edge", "edge"),
+        ("msedge", "edge"),
     ];
     aliases.iter().any(|(a, b)| {
         (f.contains(a) && t.contains(b)) || (f.contains(b) && t.contains(a))
@@ -492,7 +495,7 @@ pub struct DesktopExecutor {
     allowed_monitors: Vec<usize>,
     show_active_border: bool,
     cursor_speed: f64,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     target_app_name: Option<String>,
     #[cfg(target_os = "macos")]
     target_app_pid: Option<i32>,
@@ -528,7 +531,7 @@ impl DesktopExecutor {
             allowed_monitors: Vec::new(),
             show_active_border: true,
             cursor_speed: 1.0,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             target_app_name: None,
             #[cfg(target_os = "macos")]
             target_app_pid: None,
@@ -561,9 +564,40 @@ impl DesktopExecutor {
             self.target_app_pid = name.as_deref().and_then(Self::resolve_macos_app_pid);
             self.target_app_name = name;
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            self.target_app_name = name;
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = name;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn acquire_target_focus_guard(&mut self) {
+        use noname_os_adapter::OsAdapter;
+        let Some(target) = self.target_app_name.clone() else {
+            return;
+        };
+        let Ok(wins) = self.win_adapter.list_windows() else {
+            return;
+        };
+        let Some(fg) = wins.into_iter().find(|w| w.is_foreground) else {
+            return;
+        };
+        let front = fg.title.trim().to_string();
+        if detect_focus_interference(&front, &target) && !self.is_stopped() {
+            let reason = format!("En pause — tu as repris la main ({front})");
+            let instructions = format!(
+                "Cluser a suspendu son action sur « {target} » pour ne pas interrompre ton travail dans « {front} ». Clique sur Continuer quand tu veux qu'il reprenne."
+            );
+            let _ = self.perm_gate.request_user_takeover(
+                &self.app,
+                &self.stop_flag,
+                &reason,
+                &instructions,
+            );
         }
     }
 
@@ -2664,7 +2698,7 @@ if (-not $canResize) {
         Ok(WindowBoundsOutcome::Resized)
     }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 fn format_windows_list_deduped(wins: &[noname_os_adapter::WindowInfo]) -> String {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut lines: Vec<String> = Vec::new();
@@ -3932,6 +3966,10 @@ if (procs.length === 0) {
     fn type_text_native(&mut self, text: &str, submit: bool) -> Result<String, String> {
         use noname_os_adapter::OsAdapter;
 
+        self.acquire_target_focus_guard();
+        if self.is_stopped() {
+            return Err("Emergency stop".into());
+        }
         self.win_adapter.type_text(text, submit)?;
         thread::sleep(Duration::from_millis(80));
         Ok(format!("Texte saisi sur Windows : \"{text}\" (submit={submit})"))
@@ -4026,6 +4064,10 @@ if (procs.length === 0) {
             return Err("Liste keys vide".into());
         }
         let normalized_keys = normalize_windows_hotkey_keys(keys);
+        self.acquire_target_focus_guard();
+        if self.is_stopped() {
+            return Err("Emergency stop".into());
+        }
         let label = format!("Raccourci · {}", normalized_keys.join("+"));
         let (ax, ay) = self.active_window_anchor(0.50, 0.26, 480.0, 240.0);
         self.show_cursor(ax, ay, &label, None);
@@ -6243,7 +6285,13 @@ mod common_tests {
         assert!(super::detect_focus_interference("Discord", "Microsoft Word"));
         assert!(!super::detect_focus_interference("Microsoft Word", "word"));
         assert!(!super::detect_focus_interference("Cluser", "Google Chrome"));
+        assert!(!super::detect_focus_interference("Cluser — AI Desktop", "Notepad"));
         assert!(!super::detect_focus_interference("", "Google Chrome"));
+        // Windows localized FR/EN app pairs
+        assert!(super::detect_focus_interference("Discord", "Bloc-notes"));
+        assert!(!super::detect_focus_interference("Bloc-notes", "notepad"));
+        assert!(!super::detect_focus_interference("Calculatrice", "calc"));
+        assert!(!super::detect_focus_interference("Microsoft Edge", "edge"));
     }
 
     #[test]
@@ -6353,6 +6401,7 @@ mod common_tests {
         assert!(super::validate_remote_image_url("https://user@127.0.0.1/a.png").is_err());
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn windows_list_formatter_deduplicates_uwp_frames_and_skips_shell_chrome() {
         use noname_os_adapter::WindowInfo;
