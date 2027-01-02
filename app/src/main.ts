@@ -1795,6 +1795,18 @@ async function stopAndTranscribeVoice(autoSubmitOverride = false): Promise<void>
   }
 }
 
+function formatCompactTraceSummary(
+  tr: { tool: string; summary?: string },
+  maxLen = 65
+): string {
+  const summary = (tr.summary ?? "").trim();
+  if (!summary) return tr.tool;
+  if (summary.toLowerCase().startsWith(tr.tool.toLowerCase())) {
+    return summary.slice(0, maxLen);
+  }
+  return `${tr.tool}: ${summary.slice(0, Math.max(20, maxLen - tr.tool.length - 2))}`;
+}
+
 function buildConversationMemorySummary(allMsgs: ChatMessage[]): string {
   const valid = allMsgs.filter(
     (m) => !m.needsSetup && !m.isOffline && m.text.trim().length > 0
@@ -1804,7 +1816,9 @@ function buildConversationMemorySummary(allMsgs: ChatMessage[]): string {
 
   const firstUser = valid.find((m) => m.role === "user");
   if (firstUser) {
-    lines.push(`- Sujet initial : ${firstUser.text.replace(/\s+/g, " ").trim().slice(0, 160)}`);
+    lines.push(
+      `- ${L("Sujet initial", "Initial topic")} : ${firstUser.text.replace(/\s+/g, " ").trim().slice(0, 160)}`
+    );
   }
 
   // Unique attachments sent across the ENTIRE conversation (even 50+ msgs ago)
@@ -1816,7 +1830,9 @@ function buildConversationMemorySummary(allMsgs: ChatMessage[]): string {
     }
   }
   if (attSet.size > 0) {
-    lines.push(`- Fichiers/images déjà partagés : ${Array.from(attSet).slice(-10).join(", ")}`);
+    lines.push(
+      `- ${L("Fichiers/images déjà partagés", "Shared files/images")} : ${Array.from(attSet).slice(-10).join(", ")}`
+    );
   }
 
   // Unique recent tool actions across older messages so the AI remembers apps/sites/files used
@@ -1825,7 +1841,7 @@ function buildConversationMemorySummary(allMsgs: ChatMessage[]): string {
   const seenActions = new Set<string>();
   for (const m of older) {
     for (const tr of m.traces ?? []) {
-      const raw = tr.summary ? `${tr.tool}: ${tr.summary.slice(0, 55)}` : tr.tool;
+      const raw = formatCompactTraceSummary(tr, 60);
       const key = raw.toLowerCase();
       if (!seenActions.has(key)) {
         seenActions.add(key);
@@ -1834,7 +1850,9 @@ function buildConversationMemorySummary(allMsgs: ChatMessage[]): string {
     }
   }
   if (actionList.length > 0) {
-    lines.push(`- Actions déjà exécutées : ${actionList.slice(-8).join(" | ")}`);
+    lines.push(
+      `- ${L("Actions déjà exécutées", "Executed actions")} : ${actionList.slice(-8).join(" | ")}`
+    );
   }
 
   // Digest of messages that already scrolled past the 14-message sliding window
@@ -1845,7 +1863,9 @@ function buildConversationMemorySummary(allMsgs: ChatMessage[]): string {
       .slice(-6)
       .map((m) => m.text.replace(/\s+/g, " ").trim().slice(0, 90));
     if (olderUsers.length > 0) {
-      lines.push(`- Demandes antérieures (hors fenêtre récente) : ${olderUsers.join(" • ")}`);
+      lines.push(
+        `- ${L("Demandes antérieures (hors fenêtre récente)", "Earlier requests (outside recent window)")} : ${olderUsers.join(" • ")}`
+      );
     }
     const olderAsst = valid
       .slice(0, -14)
@@ -1853,7 +1873,9 @@ function buildConversationMemorySummary(allMsgs: ChatMessage[]): string {
       .slice(-3)
       .map((m) => m.text.replace(/[#*`]/g, "").replace(/\s+/g, " ").trim().slice(0, 130));
     if (olderAsst.length > 0) {
-      lines.push(`- Résultats antérieurs : ${olderAsst.join(" • ")}`);
+      lines.push(
+        `- ${L("Résultats antérieurs", "Earlier results")} : ${olderAsst.join(" • ")}`
+      );
     }
   }
 
@@ -2185,7 +2207,7 @@ async function executePromptWithModel(
           if (m.traces && m.traces.length > 0) {
             const topTools = m.traces
               .slice(0, 5)
-              .map((tr) => (tr.summary ? `${tr.tool}: ${tr.summary.slice(0, 60)}` : tr.tool))
+              .map((tr) => formatCompactTraceSummary(tr, 65))
               .join(" | ");
             extras.push(`[Actions : ${topTools}]`);
           }
