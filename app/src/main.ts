@@ -454,7 +454,6 @@ function L(fr: string, en: string): string {
 let toastMessage: string | null = null;
 let onboardingStep: number | null = onboardingDone ? null : 1;
 let pendingPermission: PermissionReqEvent | null = null;
-let pendingPromptCallback: (() => void) | null = null;
 
 let policies: Record<PermissionScope, ScopePolicy> = {
   read_ui_tree: "session",
@@ -2115,11 +2114,6 @@ function resolvePermission(granted: boolean, remember: boolean): void {
     rememberForSession: remember,
   }).catch(() => {});
 
-  const cb = pendingPromptCallback;
-  pendingPromptCallback = null;
-  if (granted && cb) {
-    cb();
-  }
   render();
 }
 
@@ -2361,35 +2355,19 @@ function submitPrompt(rawText: string): void {
     void executePromptWithModel(text, model, attachmentsToSend);
   };
 
-  const launchOrAskPermission = () => {
-    if (controlMode === "supervised" && policies.mouse_keyboard === "ask") {
-      pendingPromptCallback = runAction;
-      pendingPermission = {
-        type: "permission_request",
-        request_id: `local-${now}`,
-        scope: "mouse_keyboard",
-        tool_name: "click_element / type_text",
-        description: text,
-      };
-      render();
-      return;
-    }
-    runAction();
-  };
-
   // Proposition intelligente lors de la 1re requête Web si l'extension navigateur n'est pas encore connectée
   const hasAiReady = isProviderConfigured(model.provider);
   const webOfferSeen = localStorage.getItem("noname_web_ext_offer_seen_v1") === "1";
   if (hasAiReady && !runtimeInfo.browser_connected && !webOfferSeen && looksLikeWebPrompt(text)) {
     pendingWebExtOffer = {
       promptText: text,
-      proceed: launchOrAskPermission,
+      proceed: runAction,
     };
     render();
     return;
   }
 
-  launchOrAskPermission();
+  runAction();
 }
 
 function cliSnippets(): Array<{ key: string; title: string; code: string }> {

@@ -1073,13 +1073,20 @@ end run
 
         // B8 : Gardien de permissions bloquant (respecte Supervisé/Autonome + politiques Paramètres)
         if name != "batch_actions" {
+            let is_readonly_list = matches!(name, "manage_window" | "manage_desktop")
+                && args.get("action").and_then(Value::as_str) == Some("list");
+            let perm_tool = if is_readonly_list {
+                "get_ui_tree"
+            } else {
+                name
+            };
             let desc = Self::describe_tool_action(name, args);
             self.perm_gate.ensure_allowed(
                 &self.app,
                 &self.stop_flag,
                 &self.control_mode,
                 &self.policies,
-                name,
+                perm_tool,
                 &desc,
             )?;
         }
@@ -2657,6 +2664,43 @@ if (-not $canResize) {
         Ok(WindowBoundsOutcome::Resized)
     }
 
+#[cfg(any(target_os = "windows", test))]
+fn format_windows_list_deduped(wins: &[noname_os_adapter::WindowInfo]) -> String {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut lines: Vec<String> = Vec::new();
+    for w in wins {
+        let title = w.title.trim();
+        let low = title.to_lowercase();
+        if low.is_empty()
+            || matches!(
+                low.as_str(),
+                "program manager"
+                    | "expérience d'entrée windows"
+                    | "expérience d’entrée windows"
+                    | "windows input experience"
+                    | "microsoft text input application"
+            )
+        {
+            continue;
+        }
+        let key = format!(
+            "{low}|{}x{}@{},{}",
+            w.bounds.w, w.bounds.h, w.bounds.x, w.bounds.y
+        );
+        if !seen.insert(key) || !seen.insert(format!("title:{low}")) {
+            continue;
+        }
+        lines.push(format!(
+            "{} ({},{} {}x{})",
+            title, w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h
+        ));
+        if lines.len() >= 20 {
+            break;
+        }
+    }
+    format!("FENÊTRES OUVERTES :\n{}", lines.join("\n"))
+}
+
     #[cfg(target_os = "windows")]
     fn manage_window_native(
         &mut self,
@@ -2669,17 +2713,7 @@ if (-not $canResize) {
         use noname_os_adapter::OsAdapter;
         if action == "list" {
             let wins = self.win_adapter.list_windows()?;
-            let lines: Vec<String> = wins
-                .into_iter()
-                .take(20)
-                .map(|w| {
-                    format!(
-                        "{} ({},{} {}x{})",
-                        w.title, w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h
-                    )
-                })
-                .collect();
-            return Ok(format!("FENÊTRES OUVERTES :\n{}", lines.join("\n")));
+            return Ok(Self::format_windows_list_deduped(&wins));
         }
         if action == "focus" {
             let target = app_name.ok_or_else(|| "Paramètre manquant : app".to_string())?;
@@ -6317,6 +6351,49 @@ mod common_tests {
         assert!(super::validate_remote_image_url("http://[fe80::1]/x.png").is_err());
         assert!(super::validate_remote_image_url("http://printer.local/logo.png").is_err());
         assert!(super::validate_remote_image_url("https://user@127.0.0.1/a.png").is_err());
+    }
+
+    #[test]
+    fn windows_list_formatter_deduplicates_uwp_frames_and_skips_shell_chrome() {
+        use noname_os_adapter::WindowInfo;
+        use noname_protocol::Rect;
+        let wins = vec![
+            WindowInfo {
+                id: "1".into(),
+                title: "Cluser — AI Desktop".into(),
+                bounds: Rect { x: 0, y: 0, w: 1200, h: 800 },
+                is_foreground: true,
+            },
+            WindowInfo {
+                id: "2".into(),
+                title: "Paramètres".into(),
+                bounds: Rect { x: 10, y: 10, w: 900, h: 700 },
+                is_foreground: false,
+            },
+            WindowInfo {
+                id: "3".into(),
+                title: "Paramètres".into(),
+                bounds: Rect { x: 20, y: 20, w: 900, h: 700 },
+                is_foreground: false,
+            },
+            WindowInfo {
+                id: "4".into(),
+                title: "Expérience d’entrée Windows".into(),
+                bounds: Rect { x: 0, y: 0, w: 1920, h: 1080 },
+                is_foreground: false,
+            },
+            WindowInfo {
+                id: "5".into(),
+                title: "Program Manager".into(),
+                bounds: Rect { x: 0, y: 0, w: 1920, h: 1080 },
+                is_foreground: false,
+            },
+        ];
+        let out = super::DesktopExecutor::format_windows_list_deduped(&wins);
+        assert!(out.contains("Cluser — AI Desktop"));
+        assert_eq!(out.matches("Paramètres").count(), 1, "got: {out}");
+        assert!(!out.contains("Program Manager"), "got: {out}");
+        assert!(!out.contains("Expérience"), "got: {out}");
     }
 }
 
