@@ -6709,11 +6709,21 @@ function bindEvents(): void {
   });
 }
 
+let lastRenderedViewKey = "";
+
 function render(): void {
   const dict = t();
   document.documentElement.setAttribute("lang", locale);
   applyVisualTheme(visualTheme);
   const effectiveDark = resolveEffectiveMode(visualTheme.displayMode) === "dark";
+
+  const viewKey = `${activeTab}:${settingsSubTab}:${activeConversationId ?? ""}`;
+  const sameView = viewKey === lastRenderedViewKey;
+  const prevMainScroll = sameView ? (document.querySelector<HTMLElement>(".main")?.scrollTop ?? 0) : 0;
+  const prevThreadScroll = sameView ? (document.querySelector<HTMLElement>(".prompt-thread")?.scrollTop ?? 0) : 0;
+  const prevHistScroll = document.querySelector<HTMLElement>(".history-list")?.scrollTop ?? 0;
+  const prevConvChanged = !sameView && activeTab === "prompt" && activeConversationId !== null;
+  lastRenderedViewKey = viewKey;
 
   const statusText =
     agentState === "stopped"
@@ -6843,6 +6853,18 @@ function render(): void {
   `;
 
   bindEvents();
+
+  if (sameView) {
+    const mainEl = document.querySelector<HTMLElement>(".main");
+    if (mainEl && prevMainScroll > 0) mainEl.scrollTop = prevMainScroll;
+    const threadEl = document.querySelector<HTMLElement>(".prompt-thread");
+    if (threadEl && prevThreadScroll > 0) threadEl.scrollTop = prevThreadScroll;
+  } else if (prevConvChanged) {
+    const threadEl = document.querySelector<HTMLElement>(".prompt-thread");
+    if (threadEl) threadEl.scrollTop = threadEl.scrollHeight;
+  }
+  const histEl = document.querySelector<HTMLElement>(".history-list");
+  if (histEl && prevHistScroll > 0) histEl.scrollTop = prevHistScroll;
 }
 
 window.addEventListener("keydown", (e) => {

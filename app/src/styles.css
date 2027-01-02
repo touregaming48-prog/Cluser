@@ -1690,7 +1690,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 6px 2px 18px;
+  padding: 6px 2px 32px;
   user-select: text;
 }
 
