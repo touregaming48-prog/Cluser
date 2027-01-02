@@ -41,6 +41,20 @@ async function getActiveTab() {
   return tabs[0] || null;
 }
 
+function isBlankTab(u) {
+  if (!u) return true;
+  const low = u.toLowerCase();
+  return (
+    low === "about:blank" ||
+    low.startsWith("chrome://newtab") ||
+    low.startsWith("chrome://new-tab-page") ||
+    low.startsWith("edge://newtab") ||
+    low.startsWith("brave://newtab") ||
+    low.startsWith("comet://newtab") ||
+    low.startsWith("about:newtab")
+  );
+}
+
 function waitForTabComplete(tabId, timeoutMs = 2500) {
   if (!tabId || !chrome.tabs?.onUpdated) return Promise.resolve();
   return new Promise((resolve) => {
@@ -52,9 +66,12 @@ function waitForTabComplete(tabId, timeoutMs = 2500) {
       chrome.tabs.onUpdated.removeListener(onUpdate);
       resolve();
     };
-    const onUpdate = (id, info) => {
+    const onUpdate = (id, info, tab) => {
       if (id === tabId && info.status === "complete") {
-        done();
+        const curUrl = tab?.url || info.url || "";
+        if (!curUrl || !isBlankTab(curUrl)) {
+          done();
+        }
       }
     };
     const timer = setTimeout(done, timeoutMs);
@@ -62,11 +79,52 @@ function waitForTabComplete(tabId, timeoutMs = 2500) {
     chrome.tabs.get(tabId, (t) => {
       if (chrome.runtime.lastError) {
         done();
-      } else if (t && t.status === "complete") {
+      } else if (t && t.status === "complete" && !isBlankTab(t.url)) {
         done();
       }
     });
   });
+}
+
+async function awaitTabNavigation(tabId, triggerFn, timeoutMs = 2500, prevUrl = "") {
+  if (!tabId || !chrome.tabs?.onUpdated) {
+    await triggerFn();
+    return;
+  }
+  let settled = false;
+  let sawLoading = false;
+  let timer = null;
+  let resolveWait = null;
+  const onUpdate = (id, info, updatedTab) => {
+    if (id !== tabId) return;
+    if (info.status === "loading") {
+      sawLoading = true;
+    } else if (info.status === "complete") {
+      const curUrl = updatedTab?.url || info.url || "";
+      if (sawLoading || (curUrl && curUrl !== prevUrl && !isBlankTab(curUrl))) {
+        done();
+      }
+    }
+  };
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    chrome.tabs.onUpdated.removeListener(onUpdate);
+    if (resolveWait) resolveWait();
+  };
+  const waitPromise = new Promise((resolve) => {
+    resolveWait = resolve;
+    timer = setTimeout(done, timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdate);
+  });
+  try {
+    await triggerFn();
+  } catch (err) {
+    done();
+    throw err;
+  }
+  await waitPromise;
 }
 
 async function sendToTab(tabId, message) {
@@ -96,19 +154,6 @@ async function handleCommand(cmd) {
         throw new Error("URL invalide");
       }
       const tab = await getActiveTab();
-      const isBlankTab = (u) => {
-        if (!u) return true;
-        const low = u.toLowerCase();
-        return (
-          low === "about:blank" ||
-          low.startsWith("chrome://newtab") ||
-          low.startsWith("chrome://new-tab-page") ||
-          low.startsWith("edge://newtab") ||
-          low.startsWith("brave://newtab") ||
-          low.startsWith("comet://newtab") ||
-          low.startsWith("about:newtab")
-        );
-      };
       const sameHost = (a, b) => {
         try {
           const ha = new URL(a).hostname.replace(/^www\./, "");
@@ -124,8 +169,12 @@ async function handleCommand(cmd) {
         return { req_id, ok: true, result: { message: `Nouvel onglet ouvert : ${url} (onglet existant conservé).` } };
       }
       if (tab && tab.id) {
-        await chrome.tabs.update(tab.id, { url });
-        await waitForTabComplete(tab.id, 2500);
+        await awaitTabNavigation(
+          tab.id,
+          () => chrome.tabs.update(tab.id, { url }),
+          2500,
+          tab.url || ""
+        );
         return { req_id, ok: true, result: { message: `Navigation vers ${url} dans l'onglet actif.` } };
       }
       const created = await chrome.tabs.create({ url, active: true });
@@ -174,10 +223,20 @@ async function handleCommand(cmd) {
       if (!tab || !tab.id) throw new Error("Aucun onglet actif.");
       const dir = String(args.direction || "back").toLowerCase();
       if (dir === "forward") {
-        await chrome.tabs.goForward(tab.id);
+        await awaitTabNavigation(
+          tab.id,
+          () => chrome.tabs.goForward(tab.id),
+          2500,
+          tab.url || ""
+        );
         return { req_id, ok: true, result: { message: "Page suivante chargée." } };
       }
-      await chrome.tabs.goBack(tab.id);
+      await awaitTabNavigation(
+        tab.id,
+        () => chrome.tabs.goBack(tab.id),
+        2500,
+        tab.url || ""
+      );
       return { req_id, ok: true, result: { message: "Page précédente chargée." } };
     }
 

@@ -1836,6 +1836,18 @@ fn finalize_agent_response(
     }
 }
 
+fn is_prunable_snapshot_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "get_ui_tree"
+            | "browser_extract"
+            | "inspect_canvas"
+            | "inspect_screen"
+            | "list_files"
+            | "read_file"
+    )
+}
+
 /// Remplace les anciens snapshots `get_ui_tree` et frames 3D/vision (tool responses uniquement)
 /// dans l'historique Gemini (-60 à -75 % de tokens), tout en PRÉSERVANT toujours les photos jointes par l'utilisateur !
 fn prune_old_ui_trees_gemini(contents: &mut [Value]) {
@@ -1849,13 +1861,7 @@ fn prune_old_ui_trees_gemini(contents: &mut [Value]) {
                 }
                 if let Some(fr) = part.get_mut("functionResponse") {
                     let fname = fr.get("name").and_then(Value::as_str);
-                    if fname == Some("get_ui_tree")
-                        || fname == Some("browser_extract")
-                        || fname == Some("inspect_canvas")
-                        || fname == Some("inspect_screen")
-                        || fname == Some("list_files")
-                        || fname == Some("read_file")
-                    {
+                    if fname.is_some_and(is_prunable_snapshot_tool) {
                         if let Some(resp) = fr.get_mut("response") {
                             *resp = json!({
                                 "ok": true,
@@ -1939,13 +1945,7 @@ fn prune_old_ui_trees_openai(messages: &mut [Value]) {
             .get("name")
             .or_else(|| msg.get("tool_name"))
             .and_then(Value::as_str);
-        if tool_name == Some("get_ui_tree")
-            || tool_name == Some("browser_extract")
-            || tool_name == Some("inspect_canvas")
-            || tool_name == Some("inspect_screen")
-            || tool_name == Some("list_files")
-            || tool_name == Some("read_file")
-        {
+        if tool_name.is_some_and(is_prunable_snapshot_tool) {
             msg["content"] = Value::String(PRUNED_UI_TREE_NOTE.to_string());
         }
     }
@@ -2677,7 +2677,7 @@ fn call_claude_agent_loop(
 
         let body = json!({
             "model": req.model,
-            "max_tokens": 1536,
+            "max_tokens": 2048,
             "system": system_instruction,
             "tools": tools,
             "messages": messages
@@ -2846,11 +2846,7 @@ fn call_claude_agent_loop(
 
         let mut tool_result_blocks: Vec<Value> = Vec::with_capacity(results.len());
         for r in results {
-            if r.name == "get_ui_tree"
-                || r.name == "browser_extract"
-                || r.name == "inspect_canvas"
-                || r.name == "inspect_screen"
-            {
+            if is_prunable_snapshot_tool(&r.name) {
                 ui_tree_tool_ids.insert(r.id.clone());
             }
             let content_val = if let Some(img) = r.image {
@@ -3041,7 +3037,9 @@ fn call_openai_agent_loop(
                     "messages": messages
                 });
                 api_calls += 1;
-                post_json_with_retry(
+                post_json_with_smart_retry(
+                    &app,
+                    executor.stop_flag(),
                     provider_label,
                     &url,
                     &[("Authorization", auth_header.as_str())],
@@ -3331,7 +3329,7 @@ fn call_ollama_agent_loop(
         "INFO",
         &format!(
             "Prompt Ollama local démarré ({}, max {} tours)",
-            req.model, max_turns
+            active_model, max_turns
         ),
     );
 
@@ -3386,7 +3384,14 @@ fn call_ollama_agent_loop(
         };
 
         api_calls += 1;
-        let val = match post_json_with_retry("Ollama", &url, &[], &body) {
+        let val = match post_json_with_smart_retry(
+            &app,
+            executor.stop_flag(),
+            "Ollama",
+            &url,
+            &[],
+            &body,
+        ) {
             Ok(v) => v,
             Err(err) if send_tools && err.looks_like_unsupported_tools() => {
                 emit_debug_log(
@@ -3394,7 +3399,7 @@ fn call_ollama_agent_loop(
                     "WARN",
                     &format!(
                         "Modèle Ollama '{}' sans support tools — bascule en mode texte seul",
-                        req.model
+                        active_model
                     ),
                 );
                 send_tools = false;
@@ -3408,8 +3413,15 @@ fn call_ollama_agent_loop(
                     }
                 });
                 api_calls += 1;
-                post_json_with_retry("Ollama", &url, &[], &fallback_body)
-                    .map_err(|e| format_friendly_api_error("Ollama", &e.into_string()))?
+                post_json_with_smart_retry(
+                    &app,
+                    executor.stop_flag(),
+                    "Ollama",
+                    &url,
+                    &[],
+                    &fallback_body,
+                )
+                .map_err(|e| format_friendly_api_error("Ollama", &e.into_string()))?
             }
             Err(err) => {
                 let msg = format_friendly_api_error("Ollama", &err.into_string());
@@ -3627,18 +3639,33 @@ mod tests {
 
     #[test]
     fn pruning_compacts_only_ui_tree_turns_across_providers() {
+        for tool in [
+            "get_ui_tree",
+            "browser_extract",
+            "inspect_canvas",
+            "inspect_screen",
+            "list_files",
+            "read_file",
+        ] {
+            assert!(is_prunable_snapshot_tool(tool), "expected {tool} to be prunable");
+        }
+        assert!(!is_prunable_snapshot_tool("click_element"));
+
         let mut claude_msgs = vec![json!({
             "role": "user",
             "content": [
                 { "type": "tool_result", "tool_use_id": "t_tree", "content": "LONG TREE" },
+                { "type": "tool_result", "tool_use_id": "t_read", "content": "LONG FILE" },
                 { "type": "tool_result", "tool_use_id": "t_click", "content": "Clicked ok" }
             ]
         })];
         let mut ids = HashSet::new();
         ids.insert("t_tree".to_string());
+        ids.insert("t_read".to_string());
         prune_old_ui_trees_claude(&mut claude_msgs, &ids);
         assert_eq!(claude_msgs[0]["content"][0]["content"], PRUNED_UI_TREE_NOTE);
-        assert_eq!(claude_msgs[0]["content"][1]["content"], "Clicked ok");
+        assert_eq!(claude_msgs[0]["content"][1]["content"], PRUNED_UI_TREE_NOTE);
+        assert_eq!(claude_msgs[0]["content"][2]["content"], "Clicked ok");
 
         let mut openai_msgs = vec![
             json!({ "role": "tool", "tool_call_id": "c1", "name": "get_ui_tree", "content": "BIG TREE" }),
