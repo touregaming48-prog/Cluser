@@ -1275,13 +1275,45 @@ fn parse_plan_steps(args: &Value) -> Vec<PlanStep> {
         .unwrap_or_default()
 }
 
+fn finalize_trailing_in_progress_steps(plan: &mut [PlanStep], reply_text: &str) -> bool {
+    if reply_text.trim().chars().count() < 40 {
+        return false;
+    }
+    let has_pending = plan.iter().any(|s| s.status == "pending");
+    let has_in_progress = plan.iter().any(|s| s.status == "in_progress");
+    if has_pending || !has_in_progress {
+        return false;
+    }
+    for step in plan.iter_mut() {
+        if step.status == "in_progress" {
+            step.status = "done".to_string();
+        }
+    }
+    true
+}
+
+/// If the model already produced a substantive final answer and no `pending` subtasks
+/// remain (only trailing `in_progress` reporting step(s)), mark them `done` locally
+/// instead of burning extra API turns solely for checkbox bookkeeping.
+fn auto_finish_trailing_in_progress_steps(
+    app: &AppHandle,
+    plan: &mut [PlanStep],
+    reply_text: &str,
+) -> bool {
+    if !finalize_trailing_in_progress_steps(plan, reply_text) {
+        return false;
+    }
+    let _ = app.emit_to("main", "agent-plan-updated", json!({ "steps": plan }));
+    true
+}
+
 fn check_incomplete_plan_nudge(
     plan: &[PlanStep],
     plan_nudges: &mut usize,
     turn: usize,
     turn_limit: usize,
 ) -> Option<String> {
-    if plan.is_empty() || *plan_nudges >= 2 || turn + 2 >= turn_limit {
+    if plan.is_empty() || *plan_nudges >= 1 || turn + 2 >= turn_limit {
         return None;
     }
     let remaining: Vec<&str> = plan
@@ -2425,6 +2457,7 @@ fn call_gemini_agent_loop(
 
         if pending_calls.is_empty() {
             let candidate_text = text_chunks.join("\n");
+            auto_finish_trailing_in_progress_steps(&app, &mut current_plan, &candidate_text);
             if let Some(nudge_msg) =
                 check_incomplete_plan_nudge(&current_plan, &mut plan_nudges, turn, turn_limit)
             {
@@ -2740,6 +2773,7 @@ fn call_claude_agent_loop(
 
         if pending_calls.is_empty() {
             let candidate_text = text_chunks.join("\n");
+            auto_finish_trailing_in_progress_steps(&app, &mut current_plan, &candidate_text);
             if let Some(nudge_msg) =
                 check_incomplete_plan_nudge(&current_plan, &mut plan_nudges, turn, turn_limit)
             {
@@ -3085,6 +3119,7 @@ fn call_openai_agent_loop(
         messages.push(assistant_msg);
 
         if pending_calls.is_empty() {
+            auto_finish_trailing_in_progress_steps(&app, &mut current_plan, &assistant_text);
             if let Some(nudge_msg) =
                 check_incomplete_plan_nudge(&current_plan, &mut plan_nudges, turn, turn_limit)
             {
@@ -3437,6 +3472,7 @@ fn call_ollama_agent_loop(
         messages.push(assistant_msg);
 
         if pending_calls.is_empty() {
+            auto_finish_trailing_in_progress_steps(&app, &mut current_plan, &assistant_text);
             if let Some(nudge_msg) =
                 check_incomplete_plan_nudge(&current_plan, &mut plan_nudges, turn, turn_limit)
             {
@@ -3694,6 +3730,42 @@ mod tests {
             PlanStep { title: "B".into(), status: "failed".into() },
         ];
         assert!(check_incomplete_plan_nudge(&all_done, &mut nudges, 4, 20).is_none());
+    }
+
+    #[test]
+    fn trailing_in_progress_plan_steps_autofinish_on_substantive_reply() {
+        let substantive = "Here is a complete summary of the document after reading all required lines cleanly.";
+
+        let mut trailing = vec![
+            PlanStep { title: "Read file".into(), status: "done".into() },
+            PlanStep { title: "Write final summary".into(), status: "in_progress".into() },
+        ];
+        assert!(finalize_trailing_in_progress_steps(&mut trailing, substantive));
+        assert_eq!(trailing[0].status, "done");
+        assert_eq!(trailing[1].status, "done");
+        let mut nudges = 0;
+        assert!(check_incomplete_plan_nudge(&trailing, &mut nudges, 2, 20).is_none());
+
+        let mut with_pending = vec![
+            PlanStep { title: "Read file".into(), status: "done".into() },
+            PlanStep { title: "Step 2".into(), status: "in_progress".into() },
+            PlanStep { title: "Step 3".into(), status: "pending".into() },
+        ];
+        assert!(!finalize_trailing_in_progress_steps(&mut with_pending, substantive));
+        assert_eq!(with_pending[1].status, "in_progress");
+        assert_eq!(with_pending[2].status, "pending");
+
+        // Cap nudges at 1 max
+        assert!(check_incomplete_plan_nudge(&with_pending, &mut nudges, 2, 20).is_some());
+        assert_eq!(nudges, 1);
+        assert!(check_incomplete_plan_nudge(&with_pending, &mut nudges, 3, 20).is_none());
+
+        let mut short_reply = vec![
+            PlanStep { title: "Read file".into(), status: "done".into() },
+            PlanStep { title: "Write final summary".into(), status: "in_progress".into() },
+        ];
+        assert!(!finalize_trailing_in_progress_steps(&mut short_reply, "ok"));
+        assert_eq!(short_reply[1].status, "in_progress");
     }
 
     #[test]
