@@ -69,7 +69,31 @@ fn display_clean_path(path: &Path) -> String {
 }
 
 /// Hard-coded fail-closed security check blocking OS system paths and credential files.
-pub fn ensure_safe_path(path: &Path) -> Result<PathBuf, String> {
+pub fn is_blocked_secret_filename(fname: &str) -> bool {
+    let fl = fname.to_lowercase();
+    fl == ".env"
+        || fl.starts_with(".env.")
+        || fl == ".npmrc"
+        || fl == ".netrc"
+        || fl == ".pypirc"
+        || fl == ".git-credentials"
+        || fl == "id_rsa"
+        || fl == "id_ed25519"
+        || fl == "id_ecdsa"
+        || fl == "id_dsa"
+        || fl == "vault.dpapi"
+        || fl == "cookies.sqlite"
+        || fl == "login data"
+        || fl == "wallet.dat"
+        || fl.contains("seedphrase")
+        || fl.ends_with(".pem")
+        || fl.ends_with(".p12")
+        || fl.ends_with(".pfx")
+        || fl.ends_with(".key")
+        || fl.ends_with(".kdbx")
+}
+
+fn ensure_safe_path(path: &Path) -> Result<PathBuf, String> {
     // Reject explicit parent traversal components before canonicalizing
     for comp in path.components() {
         if matches!(comp, Component::ParentDir) {
@@ -175,8 +199,7 @@ pub fn ensure_safe_path(path: &Path) -> Result<PathBuf, String> {
     }
 
     if let Some(fname) = resolved.file_name().and_then(|n| n.to_str()) {
-        let fl = fname.to_lowercase();
-        if fl == ".env" || fl.starts_with(".env.") || fl.ends_with(".pem") || fl.ends_with(".p12") || fl.ends_with(".key") {
+        if is_blocked_secret_filename(fname) {
             return Err(format!(
                 "Security guard: reading or modifying sensitive file '{fname}' is blocked."
             ));
@@ -568,6 +591,11 @@ pub fn load_chat_attachment_from_bytes(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("attachment.txt")
         .to_string();
+    if is_blocked_secret_filename(&clean_name) {
+        return Err(format!(
+            "Security guard: attaching sensitive file '{clean_name}' is blocked."
+        ));
+    }
     let ext = Path::new(&clean_name)
         .extension()
         .and_then(|e| e.to_str())
@@ -2046,6 +2074,12 @@ EMPTY_KEY=\n";
 
         assert!(load_chat_attachment_from_path("/Users/test/.env").is_err());
         assert!(load_chat_attachment_from_path("/Users/test/.ssh/id_rsa").is_err());
+        for blocked in [".env", ".env.local", "id_rsa", "cert.pem", "vault.dpapi"] {
+            assert!(
+                load_chat_attachment_from_bytes(blocked, b"SECRET=123").is_err(),
+                "expected secret filename guard to block {blocked}"
+            );
+        }
     }
 
     #[test]
