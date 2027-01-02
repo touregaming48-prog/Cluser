@@ -451,6 +451,40 @@ let copiedKey: string | null = null;
 function L(fr: string, en: string): string {
   return locale === "fr" ? fr : en;
 }
+
+function localizeAgentStatus(raw: string, lang: Locale): string {
+  const s = raw.trim();
+  if (!s || lang === "fr") return s;
+  const isZh = lang === "zh";
+  if (s.startsWith("Exécution · ")) {
+    return `${isZh ? "执行中 · " : "Running · "}${s.slice("Exécution · ".length)}`;
+  }
+  if (s.startsWith("Recherche · tour ")) {
+    return `${isZh ? "分析中 · 第 " : "Thinking · turn "}${s.slice("Recherche · tour ".length)}${isZh ? " 轮" : ""}`;
+  }
+  if (s === "Vérification finale...") {
+    return isZh ? "最终验证中..." : "Final verification...";
+  }
+  if (s.startsWith("Pause quota API · reprise dans ")) {
+    const rest = s.slice("Pause quota API · reprise dans ".length);
+    return isZh ? `API 配额暂停 · ${rest}后恢复` : `API quota pause · resuming in ${rest}`;
+  }
+  if (s.startsWith("Étape ")) {
+    return `${isZh ? "步骤 " : "Step "}${s.slice("Étape ".length)}`;
+  }
+  if (s.startsWith("Plan · ") && s.endsWith(" terminées")) {
+    const count = s.slice("Plan · ".length, -" terminées".length);
+    return isZh ? `计划 · 已完成 ${count}` : `Plan · ${count} done`;
+  }
+  if (s.startsWith("En pause — tu as repris la main (")) {
+    const app = s.slice("En pause — tu as repris la main (".length).replace(/\)$/, "");
+    return isZh ? `已暂停 — 你已接管 (${app})` : `Paused — you took control (${app})`;
+  }
+  if (s.startsWith("Arrêt d'urgence")) {
+    return isZh ? "紧急停止" : "Emergency stop";
+  }
+  return s;
+}
 let toastMessage: string | null = null;
 let onboardingStep: number | null = onboardingDone ? null : 1;
 let pendingPermission: PermissionReqEvent | null = null;
@@ -3024,7 +3058,7 @@ function renderPromptPage(): string {
             <div class="working-bubble">
               <div class="working-head">
                 <span class="spinner-ring"></span>
-                <span class="working-shimmer">${escapeHtml(workingStatusText || dict.prompt.workingDefault)}</span>
+                <span class="working-shimmer">${escapeHtml(localizeAgentStatus(workingStatusText || dict.prompt.workingDefault, locale))}</span>
               </div>
               ${renderSubtaskPlanCard(livePlanSteps, true)}
               ${

@@ -1151,7 +1151,12 @@ where
         let Some(name_bytes) = bytes.get(name_start..name_start + name_len) else {
             break;
         };
-        let name = String::from_utf8_lossy(name_bytes).to_string();
+        let raw_name = String::from_utf8_lossy(name_bytes);
+        let name = raw_name
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_string();
         pos = name_start + name_len + extra_len + comment_len;
 
         if !want(&name) {
@@ -1836,6 +1841,21 @@ mod tests {
         let docx_txt = extract_office_zip_bytes(&docx, "docx").unwrap();
         assert!(docx_txt.contains("Bonjour & Cluser"));
         assert!(docx_txt.contains("Ligne deux é"));
+
+        // Windows/.NET ZipFile::CreateFromDirectory stores backslashes inside ZIP headers
+        let win_docx = build_zip(&[(
+            r"word\document.xml",
+            br#"<w:document><w:body><w:p><w:r><w:t>Windows ZIP &#xE9;&#xE0;&#xE7;</w:t></w:r></w:p></w:body></w:document>"#,
+        )]);
+        let win_docx_txt = extract_office_zip_bytes(&win_docx, "docx").unwrap();
+        assert!(win_docx_txt.contains("Windows ZIP éàç"), "got: {win_docx_txt}");
+
+        let win_pptx = build_zip(&[(
+            r"ppt\slides\slide1.xml",
+            br#"<a:p><a:r><a:t>Win Slide</a:t></a:r></a:p>"#,
+        )]);
+        let win_pptx_txt = extract_office_zip_bytes(&win_pptx, "pptx").unwrap();
+        assert!(win_pptx_txt.contains("Win Slide"), "got: {win_pptx_txt}");
 
         let odt = build_zip(&[(
             "content.xml",

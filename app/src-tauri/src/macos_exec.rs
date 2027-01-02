@@ -8,9 +8,23 @@ use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
+fn looks_like_windows_path(s: &str) -> bool {
+    let trimmed = s.trim_start();
+    let bytes = trimmed.as_bytes();
+    let has_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    let is_unc = trimmed.starts_with("\\\\");
+    has_drive || is_unc
+}
+
 fn normalize_typed_text(raw: &str) -> String {
-    raw.replace("\r\n", "\n")
-        .replace("\\r\\n", "\n")
+    let base = raw.replace("\r\n", "\n");
+    if looks_like_windows_path(&base) {
+        return base;
+    }
+    base.replace("\\r\\n", "\n")
         .replace("\\n", "\n")
         .replace("\\t", "    ")
 }
@@ -6125,6 +6139,16 @@ mod common_tests {
             "Titre\n\nParagraphe 1\n    Puce"
         );
         assert_eq!(normalize_typed_text("A\r\nB\\r\\nC"), "A\nB\nC");
+    }
+
+    #[test]
+    fn normalize_typed_text_preserves_windows_paths_with_t_n_r() {
+        let p1 = r"C:\Users\elies\Documents\Cluser_E2E_Test\test_cluser.docx";
+        assert_eq!(normalize_typed_text(p1), p1);
+        let p2 = r"C:\new\repo\target\notes.txt";
+        assert_eq!(normalize_typed_text(p2), p2);
+        let p3 = r"\\fileserver\temp\notes.md";
+        assert_eq!(normalize_typed_text(p3), p3);
     }
 
     #[test]
