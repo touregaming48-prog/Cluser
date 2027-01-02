@@ -33,9 +33,12 @@ pub fn resolve_user_path(raw: &str) -> Result<PathBuf, String> {
         return Ok(home.join(rest));
     }
 
-    // Friendly folder aliases (FR & EN)
-    let lower = trimmed.to_lowercase();
-    let alias = match lower.as_str() {
+    // Friendly folder aliases (FR & EN), including subpaths like "Bureau/Factures" or "Téléchargements\2027"
+    let (head, rest) = match trimmed.find(['/', '\\']) {
+        Some(idx) => (&trimmed[..idx], trimmed[idx + 1..].trim_start_matches(['/', '\\'])),
+        None => (trimmed, ""),
+    };
+    let alias = match head.to_lowercase().as_str() {
         "downloads" | "téléchargements" | "telechargements" => Some("Downloads"),
         "desktop" | "bureau" => Some("Desktop"),
         "documents" => Some("Documents"),
@@ -45,7 +48,11 @@ pub fn resolve_user_path(raw: &str) -> Result<PathBuf, String> {
         _ => None,
     };
     if let Some(folder) = alias {
-        return Ok(home.join(folder));
+        return Ok(if rest.is_empty() {
+            home.join(folder)
+        } else {
+            home.join(folder).join(rest)
+        });
     }
 
     let candidate = PathBuf::from(trimmed);
@@ -1625,6 +1632,22 @@ fn category_for_extension(ext: &str) -> &'static str {
 
 /// Non-destructive file organization (mkdir, move/rename, copy, sort_by_type).
 /// NEVER deletes files and NEVER overwrites an existing destination!
+fn should_skip_in_sort_by_type(fname: &str) -> bool {
+    if fname.starts_with('.') {
+        return true;
+    }
+    let fl = fname.to_lowercase();
+    matches!(fl.as_str(), "desktop.ini" | "thumbs.db" | "ntuser.dat" | "ntuser.ini")
+        || fl.ends_with(".lnk")
+        || fl.ends_with(".url")
+        || fl.ends_with(".webloc")
+        || fl.ends_with(".crdownload")
+        || fl.ends_with(".part")
+        || fl.ends_with(".download")
+        || fl.ends_with(".opdownload")
+        || fl.ends_with(".tmp")
+}
+
 pub fn organize_files(
     action: &str,
     raw_path: &str,
@@ -1693,6 +1716,16 @@ pub fn organize_files(
             if !src.is_dir() {
                 return Err(format!("'{}' is not a directory.", src.display()));
             }
+            if let Some(home) = user_home_dir() {
+                let home_canon = fs::canonicalize(&home).unwrap_or(home);
+                let src_canon = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
+                if src_canon == home_canon {
+                    return Err(
+                        "Safety guard: refusing to run sort_by_type on your home root directory. Target a subfolder such as Downloads or Desktop."
+                            .into(),
+                    );
+                }
+            }
             let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
             let mut skipped = 0usize;
             let entries = fs::read_dir(&src)
@@ -1706,7 +1739,8 @@ pub fn organize_files(
                 let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                if fname.starts_with('.') {
+                if should_skip_in_sort_by_type(fname) {
+                    skipped += 1;
                     continue;
                 }
                 // Skip sensitive files even inside Downloads
@@ -1807,6 +1841,70 @@ mod tests {
         assert!(found.contains("Audio/beat.wav"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn organize_files_skips_os_metadata_shortcuts_and_partial_downloads() {
+        let dir = std::env::temp_dir().join(format!("cluser_fs_skip_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        for keep in [
+            "desktop.ini",
+            "Thumbs.db",
+            "App.lnk",
+            "site.url",
+            "file.crdownload",
+            "dl.part",
+            ".env",
+        ] {
+            fs::write(dir.join(keep), b"keep").unwrap();
+        }
+        fs::write(dir.join("photo.png"), b"png").unwrap();
+        fs::write(dir.join("doc.pdf"), b"pdf").unwrap();
+        fs::write(dir.join("song.mp3"), b"mp3").unwrap();
+
+        let summary = organize_files("sort_by_type", &dir.to_string_lossy(), None).unwrap();
+        assert!(summary.contains("Organized 3 file(s)"));
+        assert!(dir.join("Images/photo.png").is_file());
+        assert!(dir.join("Documents/doc.pdf").is_file());
+        assert!(dir.join("Audio/song.mp3").is_file());
+
+        for keep in [
+            "desktop.ini",
+            "Thumbs.db",
+            "App.lnk",
+            "site.url",
+            "file.crdownload",
+            "dl.part",
+            ".env",
+        ] {
+            assert!(
+                dir.join(keep).is_file(),
+                "expected '{keep}' to remain untouched at root"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn organize_files_refuses_home_root_and_resolves_fr_subpath_aliases() {
+        assert!(organize_files("sort_by_type", "~", None).is_err());
+
+        let bureau_sub = resolve_user_path("Bureau/Factures").unwrap();
+        let bureau_s = bureau_sub.to_string_lossy().replace('\\', "/");
+        assert!(
+            bureau_s.ends_with("/Desktop/Factures"),
+            "unexpected resolved path: {bureau_s}"
+        );
+
+        let dl_sub = resolve_user_path("Téléchargements/2027").unwrap();
+        let dl_s = dl_sub.to_string_lossy().replace('\\', "/");
+        assert!(
+            dl_s.ends_with("/Downloads/2027"),
+            "unexpected resolved path: {dl_s}"
+        );
     }
 
     #[test]
