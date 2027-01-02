@@ -33,7 +33,9 @@ Traditional Computer Use agents stream full-screen screenshots to cloud vision m
 
 ### Built for Trust, Control & Speed
 - **120 fps Minimum-Jerk Human Cursor & Dock / Taskbar Launch**: Smooth human-like cursor motion with expressive click sparks, dynamic speed (`0.5x` / `1x` / `2x`), automatic **Dock (macOS)** & **Taskbar (Windows 11)** click-to-launch (plus universal Start Menu launcher), automatic physical cursor restoration, and a floating **Pause / Stop HUD**.
-- **Live Voice Dictation & Global Hotkeys**: Built-in speech-to-text dictation (Gemini / OpenAI Whisper / Apple Speech) plus global shortcuts from any app — **`Ctrl+Shift+Space` / `⌘⇧Space`** (summon Cluser), **`Ctrl+Alt+Space` / `⌥⇧Space`** (summon + voice dictation), and **`Ctrl+Alt+Esc`** (fail-closed emergency stop < 50 ms).
+- **Live Voice Dictation, Neural TTS & Global Hotkeys**: Built-in speech-to-text dictation (Gemini / OpenAI Whisper / Apple Speech), natural neural spoken replies (Gemini / OpenAI TTS with smart OS voice fallback), plus global shortcuts from any app — **`Ctrl+Shift+Space` / `⌘⇧Space`** (summon Cluser), **`Ctrl+Alt+Space` / `⌥⇧Space`** (summon + voice dictation), and **`Ctrl+Alt+Esc`** (fail-closed emergency stop < 50 ms).
+- **Focus-Interference Auto-Pause (macOS & Windows 11)**: Switching into another app while Cluser is typing or running shortcuts automatically pauses execution via the floating HUD **Continue** bar so it never steals focus or leaks keystrokes mid-sentence.
+- **Native Drag-and-Drop Chat Attachments & Rolling Memory**: Drop photos, PDFs, or Office files (`DOCX`/`ODT`/`XLSX`/`PPTX`) straight into the prompt with static-reference coordinate protection, plus a persistent rolling conversation memory card and 1-click Screen Pin.
 - **0-Token Macro Replay & Command Palette (`Ctrl+K` / `⌘K`)**: Save any completed multi-step task via **`⚡ Macro`** for deterministic local replay with zero LLM calls, manage/run/delete macros in **Settings**, pin 1-click routines, and export sessions natively to `Downloads` as Markdown (`.md`) or JSON.
 - **Pure-Rust Sandboxed File & Office Readers (`read_file`)**: Read `TXT`, `MD`, `CSV`, `PDF` (`ASCII85 + FlateDecode`), **`DOCX`**, **`ODT`**, **`XLSX`**, and **`PPTX`** in pure Rust (zero PowerShell, zip-bomb capped) with strict `\\?\` sandbox prefix normalization and secret redaction.
 - **Native Desktop Vision & Creative Apps (`inspect_screen`)**: DPI-aware bounded window/monitor vision + cross-window drag-and-drop for opaque canvas apps (**FL Studio, Ableton, Blender, Photoshop**) and **real OS image clipboard (`copy_image`)** with automatic WebP/JPEG/BMP → PNG conversion on Windows.
@@ -76,8 +78,8 @@ Measured on Windows 11 (`0.96 MB` LTO/strip release binary, local OCR included).
      *Note: If Windows SmartScreen warns on an unsigned open-source installer, click **More info → Run anyway**.*
 2. Launch **Cluser** and complete the 30-second onboarding.
 3. Choose your AI engine in **Settings → Models & API**:
-   - **100% Local & Free (Ollama)**: Install [Ollama](https://ollama.com), run `ollama pull qwen2.5:7b`, and select **Ollama (Local)** — Cluser automatically detects installed local models and configures a 16K context window.
-   - **Cloud API Keys (Stored Locally Only)**: Google Gemini, Anthropic Claude, OpenAI, DeepSeek, Mistral, or OpenRouter.
+   - **100% Local & Free (Ollama)**: Install [Ollama](https://ollama.com), run `ollama pull qwen2.5:7b` (copyable right inside Settings), and click **Detect models** under **Ollama (Local)** — Cluser automatically lists installed local models as clickable chips with a 16K context window.
+   - **Cloud API Keys (Stored Locally Only)**: Google Gemini (1-click link to a free key at `aistudio.google.com/apikey`), Anthropic Claude, OpenAI, DeepSeek, Mistral, or OpenRouter.
    - **External Coding CLIs (MCP)**: Go to **Settings → CLI** for 1-click copy-paste configs for Claude Code, Cursor, Codex CLI, Gemini CLI, and Antigravity — plus a built-in **`--doctor`** check.
 
 ### Option 2 — Build & Run from Source (1 Command)
@@ -159,14 +161,15 @@ flowchart LR
 
 ```text
 Cluser/
-├── protocol/              # Shared contract (9 MCP tools, UI tree schema, IPC events)
+├── protocol/              # Shared contract (10 MCP tools incl. list_windows, UI tree schema, IPC events)
 ├── core/                  # Rust workspace (protocol, os-adapter Win/Mac/OCR, mcp-server)
 ├── app/                   # Tauri v2 desktop app (Multi-AI Prompt, Cursor Overlay, HUD, Tray)
 ├── skills/                # Lightweight Markdown app playbooks (~1 KB each)
 ├── extensions/
-│   └── browser-bridge/    # Manifest V3 extension (5 ms DOM, structured extract, tabs, media)
+│   ├── browser-bridge/         # Chrome/Edge/Brave MV3 extension (5 ms DOM, exponential backoff)
+│   └── browser-bridge-firefox/ # Firefox 109+ MV3 extension (SHA-256 parity)
 ├── benchmarks/            # Reproducible latency / token / RAM benchmark suite
-├── scripts/               # One-command dev scripts (dev.sh / dev.ps1)
+├── scripts/               # Dev scripts (dev.sh / dev.ps1) & store zip packager (package-extensions.ps1)
 ├── docs/                  # Architecture, Linux AT-SPI2 adapter guide, CWS kit, launch playbook
 ├── SECURITY.md            # Threat model & fail-closed security policy
 └── CONTRIBUTING.md        # Developer setup & PR guidelines
