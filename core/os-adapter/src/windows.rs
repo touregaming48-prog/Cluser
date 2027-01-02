@@ -2495,6 +2495,28 @@ impl OsAdapter for WindowsAdapter {
         if hwnd.0.is_null() {
             return Err("Aucune fenêtre active (GetForegroundWindow a renvoyé NULL)".into());
         }
+        let fg_len = unsafe { GetWindowTextLengthW(hwnd) };
+        let fg_title = if fg_len > 0 {
+            let mut buf = vec![0u16; fg_len as usize + 1];
+            let written = unsafe { GetWindowTextW(hwnd, &mut buf) };
+            if written > 0 {
+                String::from_utf16_lossy(&buf[..written as usize])
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        if is_internal_overlay_window_title(&fg_title) {
+            if let Ok(windows) = self.list_windows() {
+                if let Some(first) = windows.first() {
+                    if let Some(raw) = parse_hwnd_id(&first.id) {
+                        let fallback = HWND(raw as *mut std::ffi::c_void);
+                        return self.snapshot_hwnd(fallback, max_depth);
+                    }
+                }
+            }
+        }
         self.snapshot_hwnd(hwnd, max_depth)
     }
 
