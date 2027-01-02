@@ -219,6 +219,58 @@ fn has_env_secret_assignment(line_lower: &str) -> bool {
     false
 }
 
+fn redact_inline_secret_tokens(line: &str) -> String {
+    const INLINE_SECRET_PREFIXES: &[&str] = &[
+        "github_pat_",
+        "sk-",
+        "AIza",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "glpat-",
+        "AKIA",
+    ];
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < line.len() {
+        let boundary_ok = match line[..i].chars().next_back() {
+            Some(c) => !c.is_ascii_alphanumeric(),
+            None => true,
+        };
+        if boundary_ok {
+            if let Some(prefix) = INLINE_SECRET_PREFIXES
+                .iter()
+                .find(|p| line[i..].starts_with(**p))
+            {
+                let mut end = i + prefix.len();
+                while end < line.len() {
+                    let Some(c) = line[end..].chars().next() else {
+                        break;
+                    };
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        end += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                out.push_str("[REDACTED_SECRET]");
+                i = end;
+                continue;
+            }
+        }
+        let Some(ch) = line[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Mask obvious secrets (API keys, PEM/PGP blocks, env assignments) before returning file text to any cloud model.
 pub fn redact_file_secrets(text: &str) -> String {
     let mut out = Vec::new();
@@ -238,23 +290,10 @@ pub fn redact_file_secrets(text: &str) -> String {
             }
             continue;
         }
-        let has_token = line.contains("sk-")
-            || line.contains("AIza")
-            || line.contains("ghp_")
-            || line.contains("gho_")
-            || line.contains("ghu_")
-            || line.contains("ghs_")
-            || line.contains("github_pat_")
-            || line.contains("xoxb-")
-            || line.contains("xoxp-")
-            || line.contains("xoxa-")
-            || line.contains("glpat-")
-            || line.contains("AKIA")
-            || has_env_secret_assignment(&lower);
-        if has_token {
+        if has_env_secret_assignment(&lower) {
             out.push("[REDACTED LINE CONTAINING API KEY/SECRET]".to_string());
         } else {
-            out.push(line.to_string());
+            out.push(redact_inline_secret_tokens(line));
         }
     }
     out.join("\n")
@@ -1963,6 +2002,24 @@ EMPTY_KEY=\n";
         assert!(!redacted.contains("test-secret-value"));
         assert!(!redacted.contains("xyz-secret"));
         assert!(!redacted.contains("super-secret-pgp-body"));
+    }
+
+    #[test]
+    fn secret_redactor_preserves_surrounding_prose_around_inline_tokens() {
+        let docx_line = "Cluser v2 DOCX test éàçœ — fake secret sk-test-1234567890abcdef.";
+        assert_eq!(
+            redact_file_secrets(docx_line),
+            "Cluser v2 DOCX test éàçœ — fake secret [REDACTED_SECRET]."
+        );
+
+        let multi = "first AIzaSyDemo12345 and second ghp_AbCdEf987654.";
+        assert_eq!(
+            redact_file_secrets(multi),
+            "first [REDACTED_SECRET] and second [REDACTED_SECRET]."
+        );
+
+        let safe_words = "Finish task-123 and check disk-0.";
+        assert_eq!(redact_file_secrets(safe_words), safe_words);
     }
 
     #[test]
