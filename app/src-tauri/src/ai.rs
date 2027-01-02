@@ -103,6 +103,8 @@ pub struct ExecutedTrace {
     pub tool: String,
     pub summary: String,
     pub tokens: u64,
+    #[serde(skip)]
+    pub mutating_override: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1398,6 +1400,7 @@ fn execute_tool_batch(
         );
 
         let tool_start = Instant::now();
+        let mut batch_mutated = false;
         let res = if call.name == "batch_actions" {
             if let Some(actions) = call.args.get("actions").and_then(Value::as_array) {
                 let mut parts = Vec::new();
@@ -1428,6 +1431,9 @@ fn execute_tool_batch(
                     }
                     match executor.execute_tool(tool, &step_args) {
                         Ok(out) => {
+                            if is_mutating_tool_call(tool, &step_args) {
+                                batch_mutated = true;
+                            }
                             if is_replayable_tool(tool) {
                                 replay_steps.push(ReplayStep {
                                     tool: tool.to_string(),
@@ -1505,6 +1511,11 @@ fn execute_tool_batch(
             tool: call.name.clone(),
             summary: summary.clone(),
             tokens: est_tok,
+            mutating_override: if call.name == "batch_actions" {
+                Some(batch_mutated)
+            } else {
+                None
+            },
         });
 
         let _ = app.emit_to(
@@ -1564,7 +1575,45 @@ fn check_anti_loop(
     }
 }
 
+fn is_mutating_tool_call(tool: &str, args: &Value) -> bool {
+    match tool {
+        "manage_window" | "manage_desktop" => !args
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|a| a.eq_ignore_ascii_case("list")),
+        "clipboard" => !args
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|a| a.eq_ignore_ascii_case("read")),
+        "click_element"
+        | "type_text"
+        | "press_hotkey"
+        | "open_search"
+        | "open_url"
+        | "launch_app"
+        | "browser_media"
+        | "drag_mouse"
+        | "hold_key"
+        | "organize_files" => true,
+        "batch_actions" => args
+            .get("actions")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().any(|s| {
+                    is_mutating_tool_call(
+                        s.get("tool").and_then(Value::as_str).unwrap_or(""),
+                        s.get("args").unwrap_or(&Value::Null),
+                    )
+                })
+            }),
+        _ => false,
+    }
+}
+
 fn is_mutating_trace(t: &ExecutedTrace) -> bool {
+    if let Some(m) = t.mutating_override {
+        return m;
+    }
     let body = t
         .summary
         .split_once('→')
@@ -3566,6 +3615,7 @@ mod tests {
             tool: "get_ui_tree".into(),
             summary: "ok".into(),
             tokens: 40,
+            mutating_override: None,
         }];
         assert!(!has_mutating_trace(&read_only));
 
@@ -3573,6 +3623,7 @@ mod tests {
             tool: "click_element".into(),
             summary: "clicked".into(),
             tokens: 18,
+            mutating_override: None,
         }];
         assert!(has_mutating_trace(&mutated));
         assert_eq!(clamp_post_verification_limit(5, 20), 9);
@@ -3933,6 +3984,7 @@ mod tests {
             tool: "manage_window".into(),
             summary: "manage_window → FENÊTRES OUVERTES :".into(),
             tokens: 24,
+            mutating_override: None,
         }];
         assert!(!has_mutating_trace(&ro_window));
 
@@ -3940,6 +3992,7 @@ mod tests {
             tool: "manage_window".into(),
             summary: "FENÊTRES OUVERTES :\nCluser — AI Desktop".into(),
             tokens: 24,
+            mutating_override: None,
         }];
         assert!(!has_mutating_trace(&ro_window_raw));
 
@@ -3947,6 +4000,7 @@ mod tests {
             tool: "manage_desktop".into(),
             summary: "manage_desktop → DESKTOPS (2)".into(),
             tokens: 18,
+            mutating_override: None,
         }];
         assert!(!has_mutating_trace(&ro_desktop));
 
@@ -3954,6 +4008,7 @@ mod tests {
             tool: "clipboard".into(),
             summary: "clipboard → Clipboard (12 chars): \"hello world!\"".into(),
             tokens: 16,
+            mutating_override: None,
         }];
         assert!(!has_mutating_trace(&ro_clip));
 
@@ -3961,6 +4016,7 @@ mod tests {
             tool: "manage_window".into(),
             summary: "manage_window → Fenêtre disposée à gauche".into(),
             tokens: 20,
+            mutating_override: None,
         }];
         assert!(has_mutating_trace(&mut_window));
 
@@ -3968,7 +4024,51 @@ mod tests {
             tool: "clipboard".into(),
             summary: "clipboard → Image copiée dans le presse-papiers".into(),
             tokens: 20,
+            mutating_override: None,
         }];
         assert!(has_mutating_trace(&mut_clip));
+    }
+
+    #[test]
+    fn final_verification_skips_readonly_batch_actions() {
+        assert!(!is_mutating_tool_call(
+            "batch_actions",
+            &json!({
+                "actions": [
+                    { "tool": "update_plan", "args": {} },
+                    { "tool": "read_file", "args": { "path": "x.txt" } },
+                    { "tool": "manage_window", "args": { "action": "list" } }
+                ]
+            })
+        ));
+        assert!(is_mutating_tool_call(
+            "batch_actions",
+            &json!({
+                "actions": [
+                    { "tool": "update_plan", "args": {} },
+                    { "tool": "click_element", "args": { "id": 1 } }
+                ]
+            })
+        ));
+        assert!(is_mutating_tool_call(
+            "batch_actions",
+            &json!({
+                "actions": [
+                    { "tool": "manage_window", "args": { "action": "focus" } }
+                ]
+            })
+        ));
+        assert!(!has_mutating_trace(&[ExecutedTrace {
+            tool: "batch_actions".into(),
+            summary: "batch_actions → ok".into(),
+            tokens: 20,
+            mutating_override: Some(false),
+        }]));
+        assert!(has_mutating_trace(&[ExecutedTrace {
+            tool: "batch_actions".into(),
+            summary: "batch_actions → ok".into(),
+            tokens: 20,
+            mutating_override: Some(true),
+        }]));
     }
 }
