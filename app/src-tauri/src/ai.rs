@@ -1564,26 +1564,46 @@ fn check_anti_loop(
     }
 }
 
+fn is_mutating_trace(t: &ExecutedTrace) -> bool {
+    let body = t
+        .summary
+        .split_once('→')
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or_else(|| t.summary.trim());
+    let body_low = body.to_lowercase();
+    match t.tool.as_str() {
+        "manage_window" => {
+            !(body_low.starts_with("fenêtres ouvertes")
+                || body_low.starts_with("fenetres ouvertes")
+                || body_low.starts_with("open windows")
+                || body_low.starts_with("windows ("))
+        }
+        "manage_desktop" => {
+            !(body_low.starts_with("desktops (")
+                || body_low.starts_with("bureaux")
+                || body_low.starts_with("spaces ("))
+        }
+        "clipboard" => {
+            !(body_low.starts_with("clipboard content:")
+                || (body_low.starts_with("clipboard (") && body_low.contains("chars):")))
+        }
+        "click_element"
+        | "type_text"
+        | "press_hotkey"
+        | "open_search"
+        | "open_url"
+        | "launch_app"
+        | "batch_actions"
+        | "browser_media"
+        | "drag_mouse"
+        | "hold_key"
+        | "organize_files" => true,
+        _ => false,
+    }
+}
+
 fn has_mutating_trace(traces: &[ExecutedTrace]) -> bool {
-    traces.iter().any(|t| {
-        matches!(
-            t.tool.as_str(),
-            "click_element"
-                | "type_text"
-                | "press_hotkey"
-                | "open_search"
-                | "open_url"
-                | "launch_app"
-                | "manage_desktop"
-                | "manage_window"
-                | "batch_actions"
-                | "browser_media"
-                | "drag_mouse"
-                | "hold_key"
-                | "clipboard"
-                | "organize_files"
-        )
-    })
+    traces.iter().any(is_mutating_trace)
 }
 
 fn clamp_post_verification_limit(turn: usize, current_limit: usize) -> usize {
@@ -3905,5 +3925,50 @@ mod tests {
             "tool declarations too large: {} bytes",
             tools_json.len()
         );
+    }
+
+    #[test]
+    fn final_verification_skips_readonly_window_and_desktop_list_traces() {
+        let ro_window = vec![ExecutedTrace {
+            tool: "manage_window".into(),
+            summary: "manage_window → FENÊTRES OUVERTES :".into(),
+            tokens: 24,
+        }];
+        assert!(!has_mutating_trace(&ro_window));
+
+        let ro_window_raw = vec![ExecutedTrace {
+            tool: "manage_window".into(),
+            summary: "FENÊTRES OUVERTES :\nCluser — AI Desktop".into(),
+            tokens: 24,
+        }];
+        assert!(!has_mutating_trace(&ro_window_raw));
+
+        let ro_desktop = vec![ExecutedTrace {
+            tool: "manage_desktop".into(),
+            summary: "manage_desktop → DESKTOPS (2)".into(),
+            tokens: 18,
+        }];
+        assert!(!has_mutating_trace(&ro_desktop));
+
+        let ro_clip = vec![ExecutedTrace {
+            tool: "clipboard".into(),
+            summary: "clipboard → Clipboard (12 chars): \"hello world!\"".into(),
+            tokens: 16,
+        }];
+        assert!(!has_mutating_trace(&ro_clip));
+
+        let mut_window = vec![ExecutedTrace {
+            tool: "manage_window".into(),
+            summary: "manage_window → Fenêtre disposée à gauche".into(),
+            tokens: 20,
+        }];
+        assert!(has_mutating_trace(&mut_window));
+
+        let mut_clip = vec![ExecutedTrace {
+            tool: "clipboard".into(),
+            summary: "clipboard → Image copiée dans le presse-papiers".into(),
+            tokens: 20,
+        }];
+        assert!(has_mutating_trace(&mut_clip));
     }
 }
