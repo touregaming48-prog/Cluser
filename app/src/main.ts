@@ -4278,9 +4278,104 @@ function getExtensionIconMeta(id: string): { bg: string; color: string; svg: str
   };
 }
 
+function localizeExtensionMeta(ext: AppExtension): {
+  name: string;
+  description: string;
+  category: string;
+} {
+  if (locale === "fr") {
+    return { name: ext.name, description: ext.description, category: ext.category };
+  }
+  const isZh = locale === "zh";
+  const map: Record<string, { name: string; description: string; category: string }> = isZh
+    ? {
+        media: {
+          name: "视频与流媒体",
+          category: "网页与媒体",
+          description: "YouTube、Twitch、Vimeo 与 HTML5 播放器：精准跳转、播放/暂停、倍速与音量控制。",
+        },
+        ecommerce: {
+          name: "安全电商",
+          category: "网页与购物",
+          description: "亚马逊与商店：颜色/款式选择、加入购物车与严格拦截付款。",
+        },
+        messaging: {
+          name: "消息与聊天",
+          category: "沟通",
+          description: "Discord、Slack、WhatsApp 与 Teams：本地 OCR/AX 查找联系人及快速切换。",
+        },
+        office: {
+          name: "办公与写作",
+          category: "效率",
+          description: "Microsoft Word、TextEdit、备忘录与记事本：精准应用控制、空白文档与换行。",
+        },
+        research: {
+          name: "搜索与代码",
+          category: "网页与开发",
+          description: "维基百科、GitHub 与 Google：验证搜索与超紧凑结构化 DOM 提取（~80 tok）。",
+        },
+        system: {
+          name: "系统与工具",
+          category: "原生系统",
+          description: "计算器（显式点击按钮）、资源管理器/访达与虚拟桌面/空间。",
+        },
+        "os-workspaces": {
+          name: ext.name,
+          category: "OS",
+          description: "创建虚拟桌面/空间、并排排列窗口及管理多显示器布局。",
+        },
+      }
+    : {
+        media: {
+          name: "Video & Streaming",
+          category: "Web & Media",
+          description:
+            "YouTube, Twitch, Vimeo & HTML5 players: exact timestamps (2:34), play/pause, speed & volume via browser_media.",
+        },
+        ecommerce: {
+          name: "Safe E-commerce",
+          category: "Web & Shopping",
+          description:
+            "Amazon & stores: color/variant selection, add to cart & strict payment blocking.",
+        },
+        messaging: {
+          name: "Messaging & Chat",
+          category: "Communication",
+          description:
+            "Discord, Slack, WhatsApp & Teams: contact lookup via local OCR/AX and Quick Switcher (Ctrl/Cmd+K).",
+        },
+        office: {
+          name: "Office & Writing",
+          category: "Productivity",
+          description:
+            "Microsoft Word, TextEdit, Notes & Notepad: exact app targeting, blank doc & line breaks.",
+        },
+        research: {
+          name: "Research & Code",
+          category: "Web & Dev",
+          description:
+            "Wikipedia, GitHub & Google: verified search with ultra-compact structured DOM extraction (~80 tok).",
+        },
+        system: {
+          name: "System & Utilities",
+          category: "Native OS",
+          description:
+            "Calculator (explicit button clicks), Explorer/Finder & Virtual Desktops / Spaces.",
+        },
+        "os-workspaces": {
+          name: ext.name,
+          category: "OS",
+          description:
+            "Create Spaces / virtual desktops, snap windows side-by-side & manage multi-monitor layouts.",
+        },
+      };
+  return map[ext.id] ?? { name: ext.name, description: ext.description, category: ext.category };
+}
+
 function renderExtensionTile(ext: AppExtension): string {
   const installed = !disabledExtensions.has(ext.id);
   const icon = getExtensionIconMeta(ext.id);
+  const meta = localizeExtensionMeta(ext);
   return `
     <div class="ext-tile ${installed ? "is-enabled" : ""}" data-open-ext-detail="${escapeHtml(ext.id)}" role="button" tabindex="0">
       <div class="ext-tile-icon" style="background: ${icon.bg}; color: ${icon.color};">
@@ -4288,11 +4383,11 @@ function renderExtensionTile(ext: AppExtension): string {
       </div>
       <div class="ext-tile-body">
         <div class="ext-tile-title-row">
-          <span class="ext-tile-name">${escapeHtml(ext.name)}</span>
+          <span class="ext-tile-name">${escapeHtml(meta.name)}</span>
           ${installed ? `<span class="ext-active-dot" title="${L("Installée", "Installed")}"></span>` : ""}
           ${ext.source === "user" ? `<span class="ext-mini-tag">${L("Perso", "Custom")}</span>` : ""}
         </div>
-        <div class="ext-tile-desc">${escapeHtml(ext.description)}</div>
+        <div class="ext-tile-desc">${escapeHtml(meta.description)}</div>
       </div>
       ${
         installed
@@ -4334,9 +4429,10 @@ function renderExtensionsCatalogBody(standalone: boolean): string {
     "Navigateur"
   );
 
-  const matchingExts = appExtensions.filter((ext) =>
-    matchesQuery(ext.name, ext.description, ext.keywords, ext.category)
-  );
+  const matchingExts = appExtensions.filter((ext) => {
+    const meta = localizeExtensionMeta(ext);
+    return matchesQuery(meta.name, meta.description, ext.keywords, meta.category);
+  });
   const installedExts = matchingExts.filter((e) => !disabledExtensions.has(e.id));
   const availableExts = matchingExts.filter((e) => disabledExtensions.has(e.id));
 
@@ -4608,6 +4704,7 @@ function renderExtDetailModal(): string {
   if (!ext) return "";
   const enabled = !disabledExtensions.has(ext.id);
   const icon = getExtensionIconMeta(ext.id);
+  const meta = localizeExtensionMeta(ext);
   const sourceLabel = ext.source === "user" ? L("Perso (.md)", "Custom (.md)") : ext.source === "community" ? L("Communauté (.md)", "Community (.md)") : L("Pack intégré", "Built-in pack");
 
   return `
@@ -4616,12 +4713,12 @@ function renderExtDetailModal(): string {
         <div class="ext-detail-head">
           <div class="ext-tile-icon" style="background: ${icon.bg}; color: ${icon.color};">${icon.svg}</div>
           <div style="flex: 1; min-width: 0;">
-            <div class="modal-title">${escapeHtml(ext.name)}</div>
-            <div class="toggle-desc" style="margin-top: 2px;">${escapeHtml(ext.category)} · ${sourceLabel}</div>
+            <div class="modal-title">${escapeHtml(meta.name)}</div>
+            <div class="toggle-desc" style="margin-top: 2px;">${escapeHtml(meta.category)} · ${sourceLabel}</div>
           </div>
           <span class="${enabled ? "badge-ok" : "nav-badge"}">${enabled ? L("Installée", "Installed") : L("Disponible", "Available")}</span>
         </div>
-        <p class="modal-sub" style="margin-top: 2px;">${escapeHtml(ext.description)}</p>
+        <p class="modal-sub" style="margin-top: 2px;">${escapeHtml(meta.description)}</p>
         ${
           ext.keywords.length > 0
             ? `<div class="ext-detail-kws">
