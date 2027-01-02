@@ -275,7 +275,6 @@ fn is_resize_window_layout(action: &str) -> bool {
     )
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn compute_natural_anchor_position(
     screen: &UiRect,
     win_size: (f64, f64),
