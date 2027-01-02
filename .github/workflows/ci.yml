@@ -16,12 +16,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
       - name: Check JSON syntax
         run: |
           python3 -m json.tool protocol/mcp-tools.json > /dev/null
           python3 -m json.tool protocol/ui-tree.schema.json > /dev/null
           python3 -m json.tool extensions/browser-bridge/manifest.json > /dev/null
           python3 -m json.tool extensions/browser-bridge-firefox/manifest.json > /dev/null
+      - name: Test Browser Bridge extension & Chrome/Firefox parity
+        run: node scripts/test-extension.mjs
 
   core-rust:
     name: Rust core (${{ matrix.os }})
