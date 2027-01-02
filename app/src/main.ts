@@ -2219,7 +2219,7 @@ async function executePromptWithModel(
             data: a.data,
           })),
           system_prompt:
-            "Tu es l'agent desktop Cluser. Exécute directement la demande de l'utilisateur avec tes outils (open_search, browser_extract, launch_app, close_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, list_files, read_file, organize_files, request_user_takeover, wait_ms) puis rédige un débrief final clair et détaillé en Markdown.",
+            "Tu es l'agent desktop Cluser. Réponds directement aux questions simples ou portant sur un fichier déjà joint ; utilise tes outils (open_search, browser_extract, launch_app, close_app, get_ui_tree, click_element, type_text, press_hotkey, manage_desktop, list_files, read_file, organize_files, request_user_takeover, wait_ms) uniquement quand une action sur le PC, les fichiers disque ou le web est nécessaire, puis rédige une réponse claire en Markdown.",
         },
       });
       const durationMs = Math.max(100, Math.round(performance.now() - startedAt));
