@@ -553,6 +553,18 @@ fn validate_replay_steps(steps: &[ReplayStep]) -> Result<(), String> {
     Ok(())
 }
 
+fn summarize_macro_step_output(out: &str) -> String {
+    out.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(4)
+        .collect::<Vec<_>>()
+        .join(" · ")
+        .chars()
+        .take(220)
+        .collect()
+}
+
 /// Deterministic 0-token action replay engine (inspired by zavora-ai/computer-use-mcp & Stagehand):
 /// executes a saved sequence of tool steps directly in Rust with ZERO LLM API calls while keeping
 /// full Permission Gate, Focus Guard, auto-foreground visibility, and emergency stop protection.
@@ -591,7 +603,7 @@ async fn replay_macro(
             let _ = app_bg.emit_to("hud", "hud-status", &status);
             let _ = app_bg.emit_to("main", "agent-status", &status);
             let out = exec.execute_tool(&step.tool, &step.args)?;
-            let summary: String = out.lines().next().unwrap_or("").chars().take(120).collect();
+            let summary = summarize_macro_step_output(&out);
             let _ = app_bg.emit_to(
                 "main",
                 "agent-tool-executed",
@@ -2663,6 +2675,19 @@ mod replay_macro_tests {
                 "meta tool '{blocked}' must be blocked in replay_macro"
             );
         }
+    }
+
+    #[test]
+    fn summarize_macro_step_output_keeps_meaningful_lines() {
+        let sample = "FENÊTRES OUVERTES :\n\nCluser — AI Desktop\nParamètres\nExplorateur\nCinquième ligne";
+        let summary = super::summarize_macro_step_output(sample);
+        assert_eq!(
+            summary,
+            "FENÊTRES OUVERTES : · Cluser — AI Desktop · Paramètres · Explorateur"
+        );
+        let long_utf8 = "éàçœ ".repeat(80);
+        let capped = super::summarize_macro_step_output(&long_utf8);
+        assert_eq!(capped.chars().count(), 220);
     }
 }
 
