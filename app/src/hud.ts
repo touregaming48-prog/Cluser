@@ -63,9 +63,45 @@ let hudLocale: HudLocale = readHudLocale();
 let paused = false;
 let activeTakeoverId: string | null = null;
 let hasLiveStatus = false;
+let lastRawStatus = "";
 
 function copy() {
   return HUD_COPY[hudLocale];
+}
+
+function localizeHudStatus(raw: string, locale: HudLocale): string {
+  const s = raw.trim();
+  if (!s || locale === "fr") return s;
+
+  const isZh = locale === "zh";
+  if (s.startsWith("Exécution · ")) {
+    return `${isZh ? "执行中 · " : "Running · "}${s.slice("Exécution · ".length)}`;
+  }
+  if (s.startsWith("Recherche · tour ")) {
+    return `${isZh ? "分析中 · 第 " : "Thinking · turn "}${s.slice("Recherche · tour ".length)}${isZh ? " 轮" : ""}`;
+  }
+  if (s === "Vérification finale...") {
+    return isZh ? "最终验证中..." : "Final verification...";
+  }
+  if (s.startsWith("Pause quota API · reprise dans ")) {
+    const rest = s.slice("Pause quota API · reprise dans ".length);
+    return isZh ? `API 配额暂停 · ${rest}后恢复` : `API quota pause · resuming in ${rest}`;
+  }
+  if (s.startsWith("Étape ")) {
+    return `${isZh ? "步骤 " : "Step "}${s.slice("Étape ".length)}`;
+  }
+  if (s.startsWith("Plan · ") && s.endsWith(" terminées")) {
+    const count = s.slice("Plan · ".length, -" terminées".length);
+    return isZh ? `计划 · 已完成 ${count}` : `Plan · ${count} done`;
+  }
+  if (s.startsWith("En pause — tu as repris la main (")) {
+    const app = s.slice("En pause — tu as repris la main (".length).replace(/\)$/, "");
+    return isZh ? `已暂停 — 你已接管 (${app})` : `Paused — you took control (${app})`;
+  }
+  if (s.startsWith("Arrêt d'urgence")) {
+    return isZh ? "紧急停止" : "Emergency stop";
+  }
+  return s;
 }
 
 function setStatusText(text: string): void {
@@ -82,8 +118,8 @@ function applyHudLocale(): void {
   pauseBtn.title = c.pauseTitle;
   stopBtn.textContent = c.stop;
   stopBtn.title = c.stopTitle;
-  if (!hasLiveStatus && !activeTakeoverId) {
-    setStatusText(c.active);
+  if (!activeTakeoverId) {
+    setStatusText(hasLiveStatus ? localizeHudStatus(lastRawStatus, hudLocale) : c.active);
   }
 }
 
@@ -141,8 +177,9 @@ async function initHud(): Promise<void> {
     paused = false;
     pauseBtn.textContent = copy().pause;
     dotEl.classList.remove("paused");
-    hasLiveStatus = Boolean(event.payload);
-    setStatusText(event.payload || copy().active);
+    lastRawStatus = event.payload || "";
+    hasLiveStatus = Boolean(lastRawStatus);
+    setStatusText(hasLiveStatus ? localizeHudStatus(lastRawStatus, hudLocale) : copy().active);
   });
 
   await listen<{ request_id: string; reason: string; instructions: string }>(

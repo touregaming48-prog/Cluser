@@ -4993,6 +4993,35 @@ function renderCommandPalette(): string {
   `;
 }
 
+function localizePermissionDetail(raw: string, lang: Locale): string {
+  const s = raw.trim();
+  if (!s || lang === "fr") return s;
+  const isZh = lang === "zh";
+
+  const rules: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
+    [/^Disposer fenêtre \(([^)]+)\)\s*(.*)$/, (m) => (isZh ? `排列窗口 (${m[1]}) ${m[2]}`.trim() : `Arrange window (${m[1]}) ${m[2]}`.trim())],
+    [/^Lancer l'application "(.*)"$/, (m) => (isZh ? `启动应用 “${m[1]}”` : `Launch app "${m[1]}"`)],
+    [/^Fermer l'application "(.*)"$/, (m) => (isZh ? `关闭应用 “${m[1]}”` : `Close app "${m[1]}"`)],
+    [/^Ouvrir l'URL (.+)$/, (m) => (isZh ? `打开 URL ${m[1]}` : `Open URL ${m[1]}`)],
+    [/^Rechercher "(.*)" sur (.+)$/, (m) => (isZh ? `在 ${m[2]} 上搜索 “${m[1]}”` : `Search "${m[1]}" on ${m[2]}`)],
+    [/^Cliquer sur l'élément \[(\d+)\]$/, (m) => (isZh ? `点击元素 [${m[1]}]` : `Click element [${m[1]}]`)],
+    [/^Saisir (\d+) caractères(?: au clavier)?(.*)$/, (m) => (isZh ? `输入 ${m[1]} 个字符${m[2]}` : `Type ${m[1]} characters${m[2]}`)],
+    [/^Exécuter le raccourci (.+)$/, (m) => (isZh ? `执行快捷键 ${m[1]}` : `Press hotkey ${m[1]}`)],
+    [/^Gérer le bureau (?:virtuel|dédié) \((.+)\)$/, (m) => (isZh ? `管理虚拟桌面 (${m[1]})` : `Manage desktop (${m[1]})`)],
+    [/^Lister le dossier "(.*)"$/, (m) => (isZh ? `列出文件夹 “${m[1]}”` : `List folder "${m[1]}"`)],
+    [/^Lire le fichier local "(.*)"$/, (m) => (isZh ? `读取本地文件 “${m[1]}”` : `Read local file "${m[1]}"`)],
+    [/^Organiser fichiers \(([^)]+)\) sur "(.*)"$/, (m) => (isZh ? `整理文件 (${m[1]}) · “${m[2]}”` : `Organize files (${m[1]}) in "${m[2]}"`)],
+    [/^Changer d'onglet navigateur$/, () => (isZh ? "切换浏览器标签页" : "Switch browser tab")],
+    [/^Historique navigateur \((.+)\)$/, (m) => (isZh ? `浏览器历史 (${m[1]})` : `Browser history (${m[1]})`)],
+    [/^Passage de main utilisateur : (.+)$/, (m) => (isZh ? `等待用户操作：${m[1]}` : `User takeover: ${m[1]}`)],
+  ];
+  for (const [re, fmt] of rules) {
+    const match = s.match(re);
+    if (match) return fmt(match);
+  }
+  return s;
+}
+
 function renderPermissionModal(): string {
   if (!pendingPermission) return "";
   const dict = t();
@@ -5007,7 +5036,7 @@ function renderPermissionModal(): string {
         <p class="modal-sub">${dict.permissions.modalSub}</p>
         <div class="modal-detail">
           <div><strong>${scopeMeta?.title ?? pendingPermission.scope}</strong> · <code>${escapeHtml(pendingPermission.tool_name)}</code></div>
-          <div style="color: var(--text-secondary);">${escapeHtml(pendingPermission.description)}</div>
+          <div style="color: var(--text-secondary);">${escapeHtml(localizePermissionDetail(pendingPermission.description, locale))}</div>
         </div>
         <div class="modal-actions">
           <button id="btn-perm-deny" class="btn btn-danger">${dict.permissions.refuse}</button>
