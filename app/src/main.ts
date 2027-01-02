@@ -4109,6 +4109,17 @@ function renderSettingsModelsTab(): string {
               }
             </div>
             ${
+              p.id === "gemini" && !configured
+                ? `<div style="margin-top: 6px; font-size: 11.5px; color: var(--text-tertiary);">
+                    <button type="button" class="text-btn" style="padding: 0; font-size: 11.5px;" data-open-url-btn="https://aistudio.google.com/apikey">${
+                      locale === "zh"
+                        ? "30秒获取免费 Gemini API 密钥 ↗"
+                        : L("Obtenir une clé Gemini gratuite en 30 s ↗", "Get a free Gemini key in 30s ↗")
+                    }</button>
+                  </div>`
+                : ""
+            }
+            ${
               p.isUrl && detectedOllamaModels.length > 0
                 ? `<div class="suggestions" style="justify-content: flex-start; margin-top: 8px; max-width: 100%;">
                     ${detectedOllamaModels
@@ -4118,6 +4129,15 @@ function renderSettingsModelsTab(): string {
                         return `<button type="button" class="suggestion-chip ${active ? "btn-primary" : ""}" data-pick-ollama-model="${escapeHtml(mName)}">${active ? "✓ " : ""}${escapeHtml(mName)}</button>`;
                       })
                       .join("")}
+                  </div>`
+                : p.isUrl
+                ? `<div style="margin-top: 8px; font-size: 11.5px; color: var(--text-tertiary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span>${
+                      locale === "zh"
+                        ? "本地免费快速启动："
+                        : L("Démarrage rapide gratuit :", "Free local quick start:")
+                    }</span>
+                    <button type="button" class="text-btn" style="padding: 2px 6px; font-family: monospace; font-size: 11px; border: 1px solid var(--border-subtle); border-radius: 6px;" data-copy-snippet="ollama pull qwen2.5:7b">ollama pull qwen2.5:7b</button>
                   </div>`
                 : ""
             }
@@ -5460,6 +5480,23 @@ function bindEvents(): void {
 
   document.querySelector("#btn-detect-ollama")?.addEventListener("click", () => {
     void refreshOllamaModels(true);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-open-url-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const url = btn.dataset.openUrlBtn;
+      if (url) void invoke("open_external_url", { url }).catch(() => {});
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-snippet]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const text = btn.dataset.copySnippet ?? "";
+      if (!text) return;
+      void navigator.clipboard.writeText(text).then(() => {
+        showToast(locale === "zh" ? `已复制：${text}` : L(`Copié : ${text}`, `Copied: ${text}`));
+      }).catch(() => {});
+    });
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-pick-ollama-model]").forEach((btn) => {
