@@ -398,11 +398,21 @@
         }
       } else {
         const heading = document.querySelector("#firstHeading")?.innerText || document.title;
-        const paras = Array.from(document.querySelectorAll("#mw-content-text .mw-parser-output > p"))
-          .map((p) => cleanText(p.innerText, 240))
+        const paras = Array.from(document.querySelectorAll("#mw-content-text .mw-parser-output p"))
+          .filter(
+            (p) =>
+              !p.closest(
+                ".infobox, .infobox_v2, .infobox_v3, .navbox, .hatnote, .bandeau-article, .ambox, .metadata, .mw-empty-elt, table, figure, .reference"
+              )
+          )
+          .map((p) => cleanText(p.innerText, 300))
           .filter((t) => t.length > 40)
-          .slice(0, 2);
-        summary = `${cleanText(heading, 70)} — ${paras.join(" ")}`.slice(0, 480);
+          .slice(0, 3);
+        const bodyFallback =
+          paras.length > 0
+            ? paras.join(" ")
+            : cleanText(document.querySelector("#mw-content-text")?.innerText || "", 420);
+        summary = `${cleanText(heading, 70)} — ${bodyFallback}`.slice(0, 560);
         const tocLinks = Array.from(document.querySelectorAll("#mw-content-text a[href^='/wiki/']"))
           .filter((a) => isVisible(a) && cleanText(a.innerText, 40).length > 2)
           .slice(0, 8);
@@ -493,6 +503,22 @@
         const readme = document.querySelector("article.markdown-body")?.innerText || "";
         summary = cleanText(readme, 380);
       }
+    } else if (host.includes("google.") && location.pathname.startsWith("/search")) {
+      kind = "google";
+      const resultHeads = Array.from(document.querySelectorAll("#search a h3, #rso a h3"))
+        .filter((h3) => isVisible(h3))
+        .slice(0, 8);
+      for (const h3 of resultHeads) {
+        const link = h3.closest("a");
+        if (!link) continue;
+        const card = link.closest(".g, .MjjYud, [data-hveid]") || link.parentElement;
+        const snippet =
+          card?.querySelector(".VwiC3b, [data-sncf], .IsZvec")?.innerText || "";
+        pushClickable(link, h3.innerText, snippet);
+      }
+      const featured =
+        document.querySelector("[data-attrid='description'], .hgKElc, .VwiC3b")?.innerText || "";
+      summary = cleanText(featured, 380);
     } else {
       const headings = Array.from(document.querySelectorAll("main a h3, h2 a, h3 a, article a[href]"))
         .filter((el) => isVisible(el))
