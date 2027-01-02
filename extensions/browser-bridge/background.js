@@ -41,6 +41,34 @@ async function getActiveTab() {
   return tabs[0] || null;
 }
 
+function waitForTabComplete(tabId, timeoutMs = 2500) {
+  if (!tabId || !chrome.tabs?.onUpdated) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdate);
+      resolve();
+    };
+    const onUpdate = (id, info) => {
+      if (id === tabId && info.status === "complete") {
+        done();
+      }
+    };
+    const timer = setTimeout(done, timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdate);
+    chrome.tabs.get(tabId, (t) => {
+      if (chrome.runtime.lastError) {
+        done();
+      } else if (t && t.status === "complete") {
+        done();
+      }
+    });
+  });
+}
+
 async function sendToTab(tabId, message) {
   try {
     return await chrome.tabs.sendMessage(tabId, message);
@@ -91,14 +119,17 @@ async function handleCommand(cmd) {
         }
       };
       if (args.new_tab === true || (tab && tab.id && !isBlankTab(tab.url) && !sameHost(tab.url, url))) {
-        await chrome.tabs.create({ url, active: true });
+        const created = await chrome.tabs.create({ url, active: true });
+        await waitForTabComplete(created?.id, 2500);
         return { req_id, ok: true, result: { message: `Nouvel onglet ouvert : ${url} (onglet existant conservé).` } };
       }
       if (tab && tab.id) {
         await chrome.tabs.update(tab.id, { url });
+        await waitForTabComplete(tab.id, 2500);
         return { req_id, ok: true, result: { message: `Navigation vers ${url} dans l'onglet actif.` } };
       }
-      await chrome.tabs.create({ url, active: true });
+      const created = await chrome.tabs.create({ url, active: true });
+      await waitForTabComplete(created?.id, 2500);
       return { req_id, ok: true, result: { message: `Nouvel onglet ouvert : ${url}` } };
     }
 
