@@ -953,7 +953,13 @@ async function runSavedMacro(macro: SavedMacro): Promise<void> {
         inputTokens: 0,
         outputTokens: 0,
         durationMs,
-        traces: macro.steps.map((s) => ({ tool: s.tool, summary: L("Rejoué localement", "Replayed locally"), tokens: 0 })),
+        traces: macro.steps.map((s, idx) => ({
+          tool: s.tool,
+          summary:
+            (log[idx] ?? "").replace(/^\d+\.\s*/, "").trim() ||
+            L("Rejoué localement", "Replayed locally"),
+          tokens: 0,
+        })),
         replaySteps: macro.steps,
       },
     ];
@@ -1130,7 +1136,6 @@ interface LoadedChatAttachmentDto {
   badge: string;
 }
 
-const RICH_DOC_EXT_RE = /\.(pdf|docx|odt|xlsx|pptx|rtf|doc|html|htm)$/i;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 
 function attachmentBadgeFromName(name: string, kind: "image" | "text"): string {
@@ -1187,7 +1192,6 @@ async function addFilesAsAttachments(fileList: FileList | File[]): Promise<void>
       break;
     }
     const isImg = file.type.startsWith("image/") || IMAGE_EXT_RE.test(file.name);
-    const isRichDoc = RICH_DOC_EXT_RE.test(file.name);
     const maxBytes = isImg ? 6 * 1024 * 1024 : 15 * 1024 * 1024;
     if (file.size > maxBytes) {
       showToast(
@@ -1220,11 +1224,11 @@ async function addFilesAsAttachments(fileList: FileList | File[]): Promise<void>
           },
         ];
       }
-    } else if (isRichDoc) {
+    } else {
       try {
         const buf = await file.arrayBuffer();
         const dto = await invoke<LoadedChatAttachmentDto>("read_chat_attachment_bytes", {
-          name: file.name,
+          name: file.name || "document.txt",
           bytes: Array.from(new Uint8Array(buf)),
         });
         pendingAttachments = [
@@ -1240,28 +1244,6 @@ async function addFilesAsAttachments(fileList: FileList | File[]): Promise<void>
         ];
       } catch (err) {
         showToast(String(err));
-      }
-    } else {
-      const text = await file.text().catch(() => "");
-      if (text.trim()) {
-        pendingAttachments = [
-          ...pendingAttachments,
-          {
-            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            name: file.name || "document.txt",
-            kind: "text",
-            mime_type: file.type || "text/plain",
-            data: text.slice(0, 12_000),
-            badge: attachmentBadgeFromName(file.name || "document.txt", "text"),
-          },
-        ];
-      } else {
-        showToast(
-          L(
-            `Impossible de lire ${file.name} comme texte.`,
-            `Unable to read ${file.name} as text.`
-          )
-        );
       }
     }
   }

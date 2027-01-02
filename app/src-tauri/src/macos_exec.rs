@@ -19,6 +19,17 @@ fn looks_like_windows_path(s: &str) -> bool {
     has_drive || is_unc
 }
 
+fn extract_app_name_arg(args: &Value) -> Result<&str, String> {
+    args.get("name")
+        .or_else(|| args.get("app_name"))
+        .or_else(|| args.get("app"))
+        .or_else(|| args.get("application"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Paramètre manquant: name".to_string())
+}
+
 fn normalize_typed_text(raw: &str) -> String {
     let base = raw.replace("\r\n", "\n");
     if looks_like_windows_path(&base) {
@@ -1141,11 +1152,7 @@ end run
 
         let raw_result = match name {
             "launch_app" => {
-                let app_name = args
-                    .get("name")
-                    .or_else(|| args.get("app_name"))
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Paramètre manquant: name".to_string())?;
+                let app_name = extract_app_name_arg(args)?;
                 let lower = app_name.trim().to_lowercase();
                 let is_browser = lower.contains("chrome")
                     || lower.contains("comet")
@@ -1162,11 +1169,7 @@ end run
                 self.launch_app(app_name)
             }
             "close_app" => {
-                let app_name = args
-                    .get("name")
-                    .or_else(|| args.get("app_name"))
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Paramètre manquant: name".to_string())?;
+                let app_name = extract_app_name_arg(args)?;
                 self.close_app(app_name)
             }
             "open_url" => {
@@ -6149,6 +6152,28 @@ mod common_tests {
         assert_eq!(normalize_typed_text(p2), p2);
         let p3 = r"\\fileserver\temp\notes.md";
         assert_eq!(normalize_typed_text(p3), p3);
+    }
+
+    #[test]
+    fn extract_app_name_arg_accepts_common_llm_aliases() {
+        assert_eq!(
+            super::extract_app_name_arg(&serde_json::json!({ "name": "  Notepad  " })).unwrap(),
+            "Notepad"
+        );
+        assert_eq!(
+            super::extract_app_name_arg(&serde_json::json!({ "app_name": "Calculator" })).unwrap(),
+            "Calculator"
+        );
+        assert_eq!(
+            super::extract_app_name_arg(&serde_json::json!({ "app": "Chrome" })).unwrap(),
+            "Chrome"
+        );
+        assert_eq!(
+            super::extract_app_name_arg(&serde_json::json!({ "application": "VS Code" })).unwrap(),
+            "VS Code"
+        );
+        assert!(super::extract_app_name_arg(&serde_json::json!({})).is_err());
+        assert!(super::extract_app_name_arg(&serde_json::json!({ "app": "   " })).is_err());
     }
 
     #[test]
