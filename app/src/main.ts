@@ -4319,10 +4319,45 @@ function localizeExtensionMeta(ext: AppExtension): {
           category: "原生系统",
           description: "计算器（显式点击按钮）、资源管理器/访达与虚拟桌面/空间。",
         },
-        "os-workspaces": {
+        "os-workspace": {
           name: ext.name,
           category: "OS",
           description: "创建虚拟桌面/空间、并排排列窗口及管理多显示器布局。",
+        },
+        "apple-music": {
+          name: ext.name,
+          category: "音频与媒体",
+          description: "Apple Music 全局搜索（避开本地播放列表筛选）并开始播放。",
+        },
+        discord: {
+          name: ext.name,
+          category: "沟通",
+          description: "发送私信、通过系统剪贴板发送图片，使用快速切换（Ctrl/Cmd+K）切换频道。",
+        },
+        figma: {
+          name: ext.name,
+          category: "设计",
+          description: "通过快捷操作（Ctrl/Cmd+/）快速导航画框、组件与工具快捷键。",
+        },
+        notion: {
+          name: ext.name,
+          category: "效率",
+          description: "在 Notion 中快速搜索（Ctrl/Cmd+P）、创建页面与记录笔记。",
+        },
+        obsidian: {
+          name: ext.name,
+          category: "效率",
+          description: "通过快速切换（Ctrl/Cmd+O）与命令面板打开或创建笔记。",
+        },
+        spotify: {
+          name: ext.name,
+          category: "音乐与音频",
+          description: "在 Spotify 中播放、暂停、搜索曲目/艺术家与切换歌曲。",
+        },
+        vscode: {
+          name: ext.name,
+          category: "开发",
+          description: "打开文件（Ctrl/Cmd+P）、命令面板（Ctrl/Cmd+Shift+P）与集成终端。",
         },
       }
     : {
@@ -4362,11 +4397,53 @@ function localizeExtensionMeta(ext: AppExtension): {
           description:
             "Calculator (explicit button clicks), Explorer/Finder & Virtual Desktops / Spaces.",
         },
-        "os-workspaces": {
+        "os-workspace": {
           name: ext.name,
           category: "OS",
           description:
             "Create Spaces / virtual desktops, snap windows side-by-side & manage multi-monitor layouts.",
+        },
+        "apple-music": {
+          name: ext.name,
+          category: "Audio & Media",
+          description:
+            "Global search in Apple Music (avoiding local playlist filter) and instant playback.",
+        },
+        discord: {
+          name: ext.name,
+          category: "Communication",
+          description:
+            "Send DMs, paste real images via OS clipboard & switch channels with Quick Switcher (Ctrl/Cmd+K).",
+        },
+        figma: {
+          name: ext.name,
+          category: "Design",
+          description:
+            "Fast navigation via Quick Actions (Ctrl/Cmd+/), frames, components & tool shortcuts.",
+        },
+        notion: {
+          name: ext.name,
+          category: "Productivity",
+          description:
+            "Quick search (Ctrl/Cmd+P), page creation & note-taking in Notion.",
+        },
+        obsidian: {
+          name: ext.name,
+          category: "Productivity",
+          description:
+            "Open & create notes via Quick Switcher (Ctrl/Cmd+O) and command palette.",
+        },
+        spotify: {
+          name: ext.name,
+          category: "Music & Audio",
+          description:
+            "Play, pause, search tracks/artists & skip songs directly in Spotify.",
+        },
+        vscode: {
+          name: ext.name,
+          category: "Development",
+          description:
+            "Open files (Ctrl/Cmd+P), command palette (Ctrl/Cmd+Shift+P) & integrated terminal.",
         },
       };
   return map[ext.id] ?? { name: ext.name, description: ext.description, category: ext.category };
