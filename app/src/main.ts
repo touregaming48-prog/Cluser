@@ -1797,7 +1797,7 @@ async function stopAndTranscribeVoice(autoSubmitOverride = false): Promise<void>
 
 function buildConversationMemorySummary(allMsgs: ChatMessage[]): string {
   const valid = allMsgs.filter(
-    (m) => !m.isLive && !m.needsSetup && !m.isOffline && m.text.trim().length > 0
+    (m) => !m.needsSetup && !m.isOffline && m.text.trim().length > 0
   );
   if (valid.length === 0) return "";
   const lines: string[] = [];
@@ -2175,7 +2175,7 @@ async function executePromptWithModel(
     try {
       const recentHistory = messages
         .slice(0, -1)
-        .filter((m) => !m.isLive && !m.needsSetup && !m.isOffline && m.text.trim().length > 0)
+        .filter((m) => !m.needsSetup && !m.isOffline && m.text.trim().length > 0)
         .slice(-14)
         .map((m) => {
           const extras: string[] = [];

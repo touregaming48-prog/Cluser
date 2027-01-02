@@ -153,7 +153,7 @@ fn ensure_safe_path(path: &Path) -> Result<PathBuf, String> {
         if norm == prefix || norm.starts_with(&format!("{prefix}/")) {
             return Err(format!(
                 "Security guard: access to system directory '{}' is blocked.",
-                resolved.display()
+                display_clean_path(&resolved)
             ));
         }
     }
@@ -1659,15 +1659,15 @@ pub fn organize_files(
     match act.as_str() {
         "mkdir" | "create_folder" => {
             fs::create_dir_all(&src)
-                .map_err(|e| format!("Failed to create folder '{}': {e}", src.display()))?;
-            Ok(format!("Folder created: {}", src.display()))
+                .map_err(|e| format!("Failed to create folder '{}': {e}", display_clean_path(&src)))?;
+            Ok(format!("Folder created: {}", display_clean_path(&src)))
         }
         "move" | "rename" => {
             let dest_raw = raw_dest
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| "Missing destination path for move/rename.".to_string())?;
             if !src.exists() {
-                return Err(format!("Source path does not exist: {}", src.display()));
+                return Err(format!("Source path does not exist: {}", display_clean_path(&src)));
             }
             let mut dest = ensure_safe_path(&resolve_user_path(dest_raw)?)?;
             if dest.is_dir() {
@@ -1692,7 +1692,7 @@ pub fn organize_files(
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| "Missing destination path for copy.".to_string())?;
             if !src.is_file() {
-                return Err(format!("Source file does not exist: {}", src.display()));
+                return Err(format!("Source file does not exist: {}", display_clean_path(&src)));
             }
             let mut dest = ensure_safe_path(&resolve_user_path(dest_raw)?)?;
             if dest.is_dir() {
@@ -1714,7 +1714,7 @@ pub fn organize_files(
         }
         "sort_by_type" => {
             if !src.is_dir() {
-                return Err(format!("'{}' is not a directory.", src.display()));
+                return Err(format!("'{}' is not a directory.", display_clean_path(&src)));
             }
             if let Some(home) = user_home_dir() {
                 let home_canon = fs::canonicalize(&home).unwrap_or(home);
@@ -1729,7 +1729,7 @@ pub fn organize_files(
             let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
             let mut skipped = 0usize;
             let entries = fs::read_dir(&src)
-                .map_err(|e| format!("Failed to read '{}': {e}", src.display()))?;
+                .map_err(|e| format!("Failed to read '{}': {e}", display_clean_path(&src)))?;
 
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -1768,7 +1768,7 @@ pub fn organize_files(
             if total_moved == 0 {
                 return Ok(format!(
                     "No loose files needed sorting in '{}' (skipped {skipped}).",
-                    src.display()
+                    display_clean_path(&src)
                 ));
             }
             let breakdown = counts
@@ -1778,7 +1778,7 @@ pub fn organize_files(
                 .join(", ");
             Ok(format!(
                 "Organized {total_moved} file(s) in '{}' ({breakdown}; skipped {skipped}).",
-                src.display()
+                display_clean_path(&src)
             ))
         }
         other => Err(format!(
@@ -1833,6 +1833,7 @@ mod tests {
 
         let summary = organize_files("sort_by_type", &dir.to_string_lossy(), None).unwrap();
         assert!(summary.contains("Organized 3 file(s)"));
+        assert!(!summary.contains(r"\\?\"));
         assert!(dir.join("Images/photo.png").is_file());
         assert!(dir.join("Documents/notes.md").is_file());
         assert!(dir.join("Audio/beat.wav").is_file());
@@ -1866,6 +1867,7 @@ mod tests {
 
         let summary = organize_files("sort_by_type", &dir.to_string_lossy(), None).unwrap();
         assert!(summary.contains("Organized 3 file(s)"));
+        assert!(!summary.contains(r"\\?\"));
         assert!(dir.join("Images/photo.png").is_file());
         assert!(dir.join("Documents/doc.pdf").is_file());
         assert!(dir.join("Audio/song.mp3").is_file());
